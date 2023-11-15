@@ -43,6 +43,7 @@ type davStorageImpl struct {
 	Options
 
 	cli *gowebdav.Client
+	sharded.ImplHelper
 }
 
 func (d *davStorageImpl) GetBlobFromPath(ctx context.Context, dirPath, path string, offset, length int64, output blob.OutputBuffer) error {
