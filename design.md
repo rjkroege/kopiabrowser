@@ -101,13 +101,55 @@ These are verified against the code in this repo and shape the design:
   awkward under appex sandbox/lifecycle rules.
 - Proposal: **(a)**. Confirm?
 
-### ❓ Q2 — FFI shape
+*confirmed* Link a Go library into the Swift app.
 
-- Proposal: narrow C ABI (`kfp_call(request_json) -> response_json` plus a
-  streaming read call for file content that fills a caller-provided buffer, to
-  avoid JSON-encoding file bytes). Handles are opaque uint64 tokens.
-- Alternative: many fine-grained C functions. More type safety, much more
-  boilerplate. Preference?
+### Q2 — FFI shape *(resolved — inventory below)*
+
+**Answer: 4 exported C symbols suffice.** Only one operation moves bulk bytes
+Go→Swift (file content reads); everything else is small metadata that rides a
+single JSON-multiplexed call. Bulk bytes Swift→Go (new file content in
+`createItem`/`modifyItem`) never cross the FFI at all: FileProvider hands the
+extension a temporary *file URL*, and Swift just passes that **path** to Go,
+which reads the file itself.
+
+The C ABI (all thread-safe; Go's runtime handles concurrent entry):
+
+| # | C entry point | Purpose |
+|---|---------------|---------|
+| 1 | `char* kfp_call(const char* request_json)` | All metadata/control operations, multiplexed by an `"op"` field (inventory below). Returns response JSON or `{"error":{"code":…,"message":…}}`. |
+| 2 | `int64_t kfp_read(uint64_t repo, const char* item_id, int64_t offset, uint8_t* buf, int64_t cap)` | Fill a caller-provided buffer with file content (backs `fetchContents`; ranged-ready for Q6). Returns bytes read, 0 at EOF, negative error code. |
+| 3 | `void kfp_free(char* p)` | Release strings returned by `kfp_call`. |
+| 4 | `void kfp_set_event_callback(void (*cb)(const char* event_json))` | Registered once at extension startup. Go→Swift notifications: snapshot completed (with updated item versions), external snapshot detected, repo connection lost — Swift reacts with `signalEnumerator`. Avoids a dedicated long-poll thread. |
+
+`kfp_read` takes the **item ID**, not DirEntry JSON: the metadata store lives
+in Go (P2), so ID→DirEntry resolution is internal.
+
+Operations multiplexed over `kfp_call` (~13 — this is the real API surface;
+each maps 1:1 to a caller):
+
+| Op | Caller (Swift side) |
+|----|---------------------|
+| `repo.connect` | app UI: create config from storage params (filesystem/Storj) + password |
+| `repo.open` → repo handle | extension init |
+| `repo.close` | extension `invalidate()` |
+| `snapshot.latest` | domain bring-up; app status UI |
+| `snapshot.list` | app UI (and later `.snapshots/` history, Q3) |
+| `item.get` | `item(for:)` |
+| `dir.enumerate` (containerID, pageToken) | `enumerateItems(for:startingAt:)` |
+| `changes.since` (syncAnchor) | `enumerateChanges(for:from:)`; also performs the manifest poll (Q4) |
+| `item.create` (parentID, metadata, contentPath?) | `createItem` |
+| `item.modify` (itemID, changedFields, contentPath?) | `modifyItem` |
+| `item.delete` (itemID) | `deleteItem` |
+| `snapshot.create` | manual "Snapshot now" + shutdown flush (debounce timer itself lives in Go) |
+| `request.cancel` (requestID) | `Progress` cancellation of long `fetchContents`/enumerations |
+
+Growth (thumbnails, trash, partial fetch…) adds ops, not C symbols — the ABI
+stays frozen at 4. The alternative (one C function per operation, ~17+ symbols
+with per-field marshalling) buys compile-time type safety on the C header only;
+the JSON payloads are typed on both real sides anyway (Swift `Codable` structs,
+Go structs), so the fine-grained ABI was rejected.
+
+
 
 ## 4. Domain and data model
 
@@ -263,7 +305,7 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
 | # | Question | Proposal on the table |
 |---|----------|----------------------|
 | Q1 | Go↔Swift linkage | c-archive static lib in the appex |
-| Q2 | FFI granularity | JSON request/response + raw-buffer read call |
+| Q2 | FFI granularity | **Resolved** (§3-Q2): 4 C symbols, ~13 JSON ops over `kfp_call` |
 | Q3 | Which snapshot a domain shows; expose history? | Track latest; history deferred |
 | Q4 | External-change polling cadence | On enumerate + 5-min timer |
 | Q5 | Mirror DirEntry into on-disk xattrs? | No for v1; DB is source of truth |
@@ -332,9 +374,9 @@ Common preamble to prepend to every prompt:
 - Acceptance: `go test ./...` green; short-circuit behavior asserted, not assumed.
 
 ### P3 — C FFI layer and build packaging
-- `gokopiafp/ffi/`: `//export` functions per design §3-Q2: `kfp_call(json) *char`,
-  `kfp_read(handle, entryJSON, offset, len, buf) int`, `kfp_free(ptr)`.
-  Stable error envelope `{ "error": { "code":…, "message":… } }`.
+- `gokopiafp/ffi/`: the 4 `//export` functions per design §3-Q2 (`kfp_call`,
+  `kfp_read`, `kfp_free`, `kfp_set_event_callback`) and the ~13 `kfp_call` ops
+  listed there. Stable error envelope `{ "error": { "code":…, "message":… } }`.
 - `Makefile` target building `libkopiafp.a` + header for `darwin/arm64` (and
   `darwin/amd64` + `lipo` if Q11 says universal), `-buildmode=c-archive`.
 - Smoke test: tiny C or Swift-PM test program that opens the P0 repo, lists
