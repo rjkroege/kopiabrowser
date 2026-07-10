@@ -160,7 +160,28 @@ rm -rf "$CONTAINER/domains/<domain-id>"
 - If Finder shows a ghost domain: `killall Finder` after domain removal;
   stubborn cases: `fileproviderctl dump` to confirm the domain is really gone.
 
-## 7. End-to-end checks
+## 7. Building the FFI archive & smoke test
+
+```sh
+make libkopiafp   # build/libkopiafp.a + build/libkopiafp.h (darwin/arm64, c-archive)
+make smoke        # builds tools/ffismoke (Swift) and drives the C ABI against the test repo
+make test         # go test ./... across gokopiafp
+make clean
+```
+
+- The C ABI is 4 symbols (`kfp_call`, `kfp_read`, `kfp_free`,
+  `kfp_set_event_callback`); ops and shapes: `design.md` §3-Q2, implementation
+  `gokopiafp/session/` (unit-tested there), cgo shim `gokopiafp/ffi/ffi.go`
+  (symbol semantics documented in its package comment).
+- `kfp_call` error envelope: `{"error":{"code":…,"message":…}}` with codes
+  `invalid-request`, `unknown-op`, `bad-handle`, `not-found`, `read-only`,
+  `unimplemented`, `op-failed`. `kfp_read` negative returns: -1 internal,
+  -2 bad handle, -3 unknown item, -4 not a file, -5 I/O.
+- `repo.poll` and `changes.since` return `unimplemented` until P6.
+- Linking the archive needs `-framework CoreFoundation -framework Security
+  -lresolv` (see the `smoke` Makefile target for the working recipe).
+
+## 8. End-to-end checks
 
 - `tools/e2e.sh` **[planned P8]** — scripted mkrepo → domain → mutate → verify
   via kopia CLI cycle.

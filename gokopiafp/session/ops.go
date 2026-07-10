@@ -1,0 +1,408 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"time"
+
+	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/blob/filesystem"
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
+)
+
+// Item is the FFI-facing item shape (maps to NSFileProviderItem in Swift).
+type Item struct {
+	ID      string    `json:"id"`
+	Parent  string    `json:"parent"`
+	Name    string    `json:"name"`
+	Type    string    `json:"type"` // "f", "d", "s"
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"modTime"`
+	Dirty   bool      `json:"dirty,omitempty"`
+	// Version backs NSFileProviderItemVersion.contentVersion: the kopia
+	// object ID for clean items, "local:<generation>" for dirty ones.
+	Version string `json:"version"`
+}
+
+func itemFromRecord(rec store.Record) Item {
+	it := Item{
+		ID:      rec.ID,
+		Parent:  rec.ParentID,
+		Name:    rec.Name,
+		Type:    rec.Type,
+		Size:    rec.Size,
+		ModTime: rec.ModTime,
+		Dirty:   rec.Dirty,
+		Version: fmt.Sprintf("local:%d", rec.Generation),
+	}
+
+	if !rec.Dirty && rec.Base != nil {
+		if de, err := gokopiafp.DecodeDirEntry(rec.Base); err == nil {
+			it.Size = de.FileSize
+			it.ModTime = de.ModTime.ToTime()
+			it.Version = de.ObjectID.String()
+		}
+	}
+
+	return it
+}
+
+// itemFromDirEntry shapes a freshly registered base child.
+func itemFromDirEntry(id, parentID string, de *snapshot.DirEntry) Item {
+	return Item{
+		ID:      id,
+		Parent:  parentID,
+		Name:    de.Name,
+		Type:    string(de.Type),
+		Size:    de.FileSize,
+		ModTime: de.ModTime.ToTime(),
+		Version: de.ObjectID.String(),
+	}
+}
+
+// ---------------------------------------------------------------- repo ops
+
+func (m *Manager) opRepoConnect(ctx context.Context, args json.RawMessage) []byte {
+	var a struct {
+		ConfigPath  string `json:"configPath"`
+		Password    string `json:"password"`
+		StorageType string `json:"storageType"`
+		StoragePath string `json:"storagePath"`
+		CacheDir    string `json:"cacheDir,omitempty"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errResponse(CodeInvalidRequest, "decoding repo.connect args: %v", err)
+	}
+
+	if a.StorageType != "filesystem" {
+		// Storj and friends connect through kopia config produced elsewhere
+		// (design.md P8 validates Storj end to end).
+		return errResponse(CodeUnimplemented, "storageType %q (only filesystem for now)", a.StorageType)
+	}
+
+	st, err := filesystem.New(ctx, &filesystem.Options{Path: a.StoragePath}, false)
+	if err != nil {
+		return errResponse(CodeOpFailed, "opening storage: %v", err)
+	}
+
+	opt := &repo.ConnectOptions{}
+	opt.CacheDirectory = a.CacheDir
+
+	if err := repo.Connect(ctx, a.ConfigPath, st, a.Password, opt); err != nil {
+		return errResponse(CodeOpFailed, "connecting: %v", err)
+	}
+
+	return okResponse(map[string]any{})
+}
+
+// ------------------------------------------------------------ snapshot ops
+
+type manifestOut struct {
+	ID        string    `json:"id"`
+	Source    string    `json:"source"`
+	StartTime time.Time `json:"startTime"`
+}
+
+func manifestsOut(infos []gokopiafp.ManifestInfo) []manifestOut {
+	out := make([]manifestOut, 0, len(infos))
+	for _, m := range infos {
+		out = append(out, manifestOut{ID: m.ID, Source: m.Source, StartTime: m.StartTime})
+	}
+
+	return out
+}
+
+func (s *Session) sourceArg(args json.RawMessage) string {
+	var a struct {
+		Source string `json:"source"`
+	}
+
+	_ = json.Unmarshal(args, &a) //nolint:errcheck
+
+	if a.Source != "" {
+		return a.Source
+	}
+
+	return s.source
+}
+
+func (s *Session) opSnapshotList(ctx context.Context, args json.RawMessage) []byte {
+	infos, err := s.repo.ListSnapshotManifests(ctx, s.sourceArg(args))
+	if err != nil {
+		return errResponse(CodeOpFailed, "listing snapshots: %v", err)
+	}
+
+	return okResponse(map[string]any{"manifests": manifestsOut(infos)})
+}
+
+func (s *Session) opSnapshotLatest(ctx context.Context, args json.RawMessage) []byte {
+	info, err := s.repo.LatestSnapshot(ctx, s.sourceArg(args))
+	if err != nil {
+		return errResponse(CodeOpFailed, "latest snapshot: %v", err)
+	}
+
+	return okResponse(map[string]any{"manifest": manifestOut{ID: info.ID, Source: info.Source, StartTime: info.StartTime}})
+}
+
+func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.RawMessage) []byte {
+	if s.readOnly {
+		return errResponse(CodeReadOnly, "domain is read-only")
+	}
+
+	var a struct {
+		Trigger string `json:"trigger,omitempty"`
+	}
+
+	_ = json.Unmarshal(args, &a) //nolint:errcheck
+
+	if a.Trigger == "" {
+		a.Trigger = "manual"
+	}
+
+	res, err := s.repo.CreateSnapshot(ctx, s.st, s.source, a.Trigger, s.rec)
+	if err != nil {
+		return errResponse(CodeOpFailed, "creating snapshot: %v", err)
+	}
+
+	m.emit("snapshot.completed", map[string]any{
+		"manifest": res.Manifest.ID,
+		"source":   res.Manifest.Source,
+	})
+
+	return okResponse(map[string]any{
+		"manifest": manifestOut{ID: res.Manifest.ID, Source: res.Manifest.Source, StartTime: res.Manifest.StartTime},
+		"counters": res.Counters,
+	})
+}
+
+// ---------------------------------------------------------------- item ops
+
+type itemIDArgs struct {
+	ItemID string `json:"itemID"`
+}
+
+func (s *Session) opItemGet(args json.RawMessage) []byte {
+	var a itemIDArgs
+	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
+		return errResponse(CodeInvalidRequest, "item.get needs itemID")
+	}
+
+	rec, ok := s.st.Get(a.ItemID)
+	if !ok || rec.Tombstone {
+		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	}
+
+	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+}
+
+// opDirEnumerate returns the merged listing of a directory: store children
+// (dirty/created/renamed/registered) plus base snapshot children, which are
+// registered on the way out so every child leaves with a stable item ID.
+func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []byte {
+	var a itemIDArgs
+	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
+		return errResponse(CodeInvalidRequest, "dir.enumerate needs itemID")
+	}
+
+	rec, ok := s.st.Get(a.ItemID)
+	if !ok || rec.Tombstone {
+		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	}
+
+	if rec.Type != string(snapshot.EntryTypeDirectory) {
+		return errResponse(CodeInvalidRequest, "item %q is not a directory", a.ItemID)
+	}
+
+	byName := map[string]Item{}
+
+	for _, kid := range s.st.ChildrenOf(a.ItemID) {
+		byName[kid.Name] = itemFromRecord(kid)
+	}
+
+	if rec.Base != nil {
+		children, err := s.repo.ReadDir(ctx, rec.Base)
+		if err != nil {
+			return errResponse(CodeOpFailed, "reading base directory: %v", err)
+		}
+
+		tombstoned := s.st.TombstonesUnder(a.ItemID)
+
+		for _, childJSON := range children {
+			de, derr := gokopiafp.DecodeDirEntry(childJSON)
+			if derr != nil {
+				return errResponse(CodeOpFailed, "decoding base child: %v", derr)
+			}
+
+			if _, seen := byName[de.Name]; seen || tombstoned[de.Name] {
+				continue
+			}
+
+			id, rerr := s.st.Register(a.ItemID, childJSON)
+			if rerr != nil {
+				return errResponse(CodeOpFailed, "registering %q: %v", de.Name, rerr)
+			}
+
+			byName[de.Name] = itemFromDirEntry(id, a.ItemID, de)
+		}
+	}
+
+	items := make([]Item, 0, len(byName))
+	for _, it := range byName {
+		items = append(items, it)
+	}
+
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+
+	return okResponse(map[string]any{"items": items})
+}
+
+func (s *Session) opItemCreate(args json.RawMessage) []byte {
+	if s.readOnly {
+		return errResponse(CodeReadOnly, "domain is read-only")
+	}
+
+	var a struct {
+		ParentID    string    `json:"parentID"`
+		Name        string    `json:"name"`
+		Type        string    `json:"type"` // "f" or "d"
+		ContentPath string    `json:"contentPath,omitempty"`
+		Mode        uint32    `json:"mode,omitempty"`
+		ModTime     time.Time `json:"modTime,omitempty"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
+		return errResponse(CodeInvalidRequest, "item.create needs parentID, name, type")
+	}
+
+	if a.ModTime.IsZero() {
+		a.ModTime = time.Now()
+	}
+
+	var (
+		id  string
+		err error
+	)
+
+	switch a.Type {
+	case string(snapshot.EntryTypeDirectory):
+		mode := os.FileMode(a.Mode)
+		if mode == 0 {
+			mode = 0o755
+		}
+
+		id, err = s.st.CreateDir(a.ParentID, a.Name, mode, a.ModTime)
+
+	case string(snapshot.EntryTypeFile):
+		mode := os.FileMode(a.Mode)
+		if mode == 0 {
+			mode = 0o644
+		}
+
+		f, oerr := os.Open(a.ContentPath)
+		if oerr != nil {
+			return errResponse(CodeOpFailed, "opening content %q: %v", a.ContentPath, oerr)
+		}
+
+		id, err = s.st.CreateFile(a.ParentID, a.Name, f, mode, a.ModTime)
+
+		f.Close() //nolint:errcheck
+
+	default:
+		return errResponse(CodeInvalidRequest, "item.create type must be %q or %q",
+			snapshot.EntryTypeFile, snapshot.EntryTypeDirectory)
+	}
+
+	if err != nil {
+		return errResponse(CodeOpFailed, "creating item: %v", err)
+	}
+
+	rec, _ := s.st.Get(id)
+
+	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+}
+
+func (s *Session) opItemModify(args json.RawMessage) []byte {
+	if s.readOnly {
+		return errResponse(CodeReadOnly, "domain is read-only")
+	}
+
+	var a struct {
+		ItemID      string    `json:"itemID"`
+		ContentPath string    `json:"contentPath,omitempty"`
+		NewName     string    `json:"newName,omitempty"`
+		NewParentID string    `json:"newParentID,omitempty"`
+		ModTime     time.Time `json:"modTime,omitempty"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
+		return errResponse(CodeInvalidRequest, "item.modify needs itemID")
+	}
+
+	rec, ok := s.st.Get(a.ItemID)
+	if !ok || rec.Tombstone {
+		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	}
+
+	if a.NewName != "" || a.NewParentID != "" {
+		newParent := a.NewParentID
+		if newParent == "" {
+			newParent = rec.ParentID
+		}
+
+		newName := a.NewName
+		if newName == "" {
+			newName = rec.Name
+		}
+
+		if err := s.st.Rename(a.ItemID, newParent, newName); err != nil {
+			return errResponse(CodeOpFailed, "renaming: %v", err)
+		}
+	}
+
+	if a.ContentPath != "" {
+		if a.ModTime.IsZero() {
+			a.ModTime = time.Now()
+		}
+
+		f, err := os.Open(a.ContentPath)
+		if err != nil {
+			return errResponse(CodeOpFailed, "opening content %q: %v", a.ContentPath, err)
+		}
+
+		uerr := s.st.UpdateContent(a.ItemID, f, a.ModTime)
+
+		f.Close() //nolint:errcheck
+
+		if uerr != nil {
+			return errResponse(CodeOpFailed, "updating content: %v", uerr)
+		}
+	}
+
+	rec, _ = s.st.Get(a.ItemID)
+
+	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+}
+
+func (s *Session) opItemDelete(args json.RawMessage) []byte {
+	if s.readOnly {
+		return errResponse(CodeReadOnly, "domain is read-only")
+	}
+
+	var a itemIDArgs
+	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
+		return errResponse(CodeInvalidRequest, "item.delete needs itemID")
+	}
+
+	if err := s.st.Delete(a.ItemID); err != nil {
+		return errResponse(CodeOpFailed, "deleting: %v", err)
+	}
+
+	return okResponse(map[string]any{})
+}

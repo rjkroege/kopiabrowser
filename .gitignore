@@ -20,3 +20,6 @@ xcuserdata/
 **/*.playground/playground.xcworkspace/xcshareddata/*
 !**/*.playground/playground.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings
 /fruitbasket-example
+
+# build artifacts (make libkopiafp / make smoke)
+/build/

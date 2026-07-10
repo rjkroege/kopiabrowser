@@ -1,0 +1,36 @@
+# KopiaBrowser build (design.md P3). Targets darwin/arm64 only (Q11).
+#
+#   make libkopiafp   — build build/libkopiafp.a + build/libkopiafp.h
+#   make smoke        — build + run the FFI smoke test against the P0 repo
+#   make test         — run the Go test suites
+#   make clean
+
+GOMODCACHE ?= /Users/rjkroege/.go-mod
+BUILD      := build
+GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
+
+.PHONY: libkopiafp smoke test clean
+
+libkopiafp: $(BUILD)/libkopiafp.a
+
+$(BUILD)/libkopiafp.a: $(wildcard gokopiafp/*.go gokopiafp/*/*.go gokopiafp/go.mod)
+	mkdir -p $(BUILD)
+	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive \
+		-o ../$(BUILD)/libkopiafp.a ./ffi
+
+# The smoke test (design.md P3 acceptance): drive the C ABI end to end
+# against the P0 test repository. Run tools/mkrepo.sh first.
+$(BUILD)/ffismoke: $(BUILD)/libkopiafp.a tools/ffismoke/main.swift
+	xcrun swiftc -O -o $(BUILD)/ffismoke tools/ffismoke/main.swift \
+		-import-objc-header $(BUILD)/libkopiafp.h \
+		$(BUILD)/libkopiafp.a \
+		-framework CoreFoundation -framework Security -lresolv
+
+smoke: $(BUILD)/ffismoke
+	$(BUILD)/ffismoke
+
+test:
+	cd gokopiafp && GOMODCACHE=$(GOMODCACHE) go test ./...
+
+clean:
+	rm -rf $(BUILD)

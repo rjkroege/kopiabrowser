@@ -1,0 +1,382 @@
+// Package session implements the operation layer behind the C FFI
+// (design.md §3-Q2): a handle registry of open domain sessions and the
+// JSON-multiplexed dispatch that kfp_call exposes. It is plain Go so the
+// entire op surface is unit-testable without cgo; gokopiafp/ffi is a thin
+// wrapper over Manager.
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/pkg/errors"
+
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
+)
+
+// Error codes in the {"error":{"code":…,"message":…}} envelope.
+const (
+	CodeInvalidRequest = "invalid-request"
+	CodeUnknownOp      = "unknown-op"
+	CodeBadHandle      = "bad-handle"
+	CodeNotFound       = "not-found"
+	CodeReadOnly       = "read-only"
+	CodeUnimplemented  = "unimplemented"
+	CodeOpFailed       = "op-failed"
+)
+
+// kfp_read error returns (negative; 0 and positive are byte counts).
+const (
+	ReadErrInternal  = -1
+	ReadErrBadHandle = -2
+	ReadErrNotFound  = -3
+	ReadErrNotFile   = -4
+	ReadErrIO        = -5
+)
+
+// Session is one open domain: repository + metadata store + stats.
+type Session struct {
+	repo     *gokopiafp.Repo
+	st       *store.Store
+	rec      *stats.Recorder
+	source   string
+	readOnly bool
+}
+
+// Manager owns the handle registry and dispatch. One process-wide instance
+// backs the C ABI.
+type Manager struct {
+	mu       sync.Mutex
+	next     uint64
+	sessions map[uint64]*Session
+	requests map[string]context.CancelFunc
+	sink     func(eventJSON string)
+}
+
+// NewManager creates an empty Manager.
+func NewManager() *Manager {
+	return &Manager{
+		sessions: map[uint64]*Session{},
+		requests: map[string]context.CancelFunc{},
+	}
+}
+
+// SetEventSink installs the Go→Swift event emitter (kfp_set_event_callback).
+func (m *Manager) SetEventSink(sink func(eventJSON string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sink = sink
+}
+
+func (m *Manager) emit(kind string, fields map[string]any) {
+	m.mu.Lock()
+	sink := m.sink
+	m.mu.Unlock()
+
+	if sink == nil {
+		return
+	}
+
+	line := map[string]any{"kind": kind, "time": time.Now().UTC().Format(time.RFC3339Nano)}
+	for k, v := range fields {
+		line[k] = v
+	}
+
+	data, err := json.Marshal(line)
+	if err != nil {
+		return
+	}
+
+	sink(string(data))
+}
+
+func (m *Manager) session(handle uint64) (*Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sessions[handle]
+
+	return s, ok
+}
+
+// request is the kfp_call envelope.
+type request struct {
+	Op        string          `json:"op"`
+	RequestID string          `json:"requestId,omitempty"`
+	Handle    uint64          `json:"handle,omitempty"`
+	Args      json.RawMessage `json:"args,omitempty"`
+}
+
+type errorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func errResponse(code, format string, args ...any) []byte {
+	data, _ := json.Marshal(map[string]errorBody{ //nolint:errcheck
+		"error": {Code: code, Message: fmt.Sprintf(format, args...)},
+	})
+
+	return data
+}
+
+func okResponse(result any) []byte {
+	data, err := json.Marshal(map[string]any{"result": result})
+	if err != nil {
+		return errResponse(CodeOpFailed, "encoding result: %v", err)
+	}
+
+	return data
+}
+
+// Call dispatches one kfp_call request and always returns a JSON response.
+func (m *Manager) Call(requestJSON []byte) []byte {
+	var req request
+	if err := json.Unmarshal(requestJSON, &req); err != nil {
+		return errResponse(CodeInvalidRequest, "decoding request: %v", err)
+	}
+
+	ctx := context.Background()
+
+	if req.RequestID != "" {
+		var cancel context.CancelFunc
+
+		ctx, cancel = context.WithCancel(ctx)
+
+		m.mu.Lock()
+		m.requests[req.RequestID] = cancel
+		m.mu.Unlock()
+
+		defer func() {
+			m.mu.Lock()
+			delete(m.requests, req.RequestID)
+			m.mu.Unlock()
+			cancel()
+		}()
+	}
+
+	switch req.Op {
+	case "repo.connect":
+		return m.opRepoConnect(ctx, req.Args)
+	case "repo.open":
+		return m.opRepoOpen(ctx, req.Args)
+	case "repo.close":
+		return m.opRepoClose(ctx, req.Handle)
+	case "snapshot.list":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotList(ctx, req.Args) })
+	case "snapshot.latest":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotLatest(ctx, req.Args) })
+	case "snapshot.create":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotCreate(ctx, m, req.Args) })
+	case "item.get":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemGet(req.Args) })
+	case "dir.enumerate":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDirEnumerate(ctx, req.Args) })
+	case "item.create":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemCreate(req.Args) })
+	case "item.modify":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemModify(req.Args) })
+	case "item.delete":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemDelete(req.Args) })
+	case "stats.get":
+		return m.withSession(req.Handle, func(s *Session) []byte { return okResponse(map[string]any{"aggregates": s.rec.Aggregates()}) })
+	case "request.cancel":
+		return m.opRequestCancel(req.Args)
+	case "repo.poll", "changes.since":
+		return errResponse(CodeUnimplemented, "op %q arrives with the history/polling stage (design.md P6)", req.Op)
+	default:
+		return errResponse(CodeUnknownOp, "unknown op %q", req.Op)
+	}
+}
+
+func (m *Manager) withSession(handle uint64, fn func(*Session) []byte) []byte {
+	s, ok := m.session(handle)
+	if !ok {
+		return errResponse(CodeBadHandle, "no session with handle %d", handle)
+	}
+
+	return fn(s)
+}
+
+func (m *Manager) opRequestCancel(args json.RawMessage) []byte {
+	var a struct {
+		RequestID string `json:"requestId"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil || a.RequestID == "" {
+		return errResponse(CodeInvalidRequest, "request.cancel needs requestId")
+	}
+
+	m.mu.Lock()
+	cancel, ok := m.requests[a.RequestID]
+	m.mu.Unlock()
+
+	if ok {
+		cancel()
+	}
+
+	return okResponse(map[string]any{"canceled": ok})
+}
+
+// Read backs kfp_read: fill buf from the item's content at offset. Dirty
+// items read from the delta area; clean items stream from the repository.
+// Returns bytes read (0 = EOF) or a negative ReadErr code.
+func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) int64 {
+	s, ok := m.session(handle)
+	if !ok {
+		return ReadErrBadHandle
+	}
+
+	rec, ok := s.st.Get(itemID)
+	if !ok || rec.Tombstone {
+		return ReadErrNotFound
+	}
+
+	if rec.Type != string(snapshot.EntryTypeFile) {
+		return ReadErrNotFile
+	}
+
+	if rec.Dirty {
+		f, err := os.Open(s.st.ContentPath(&rec))
+		if err != nil {
+			return ReadErrIO
+		}
+		defer f.Close() //nolint:errcheck
+
+		n, err := f.ReadAt(buf, offset)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return ReadErrIO
+		}
+
+		return int64(n) // short count or 0 signals EOF, matching repo reads
+	}
+
+	if rec.Base == nil {
+		return ReadErrInternal
+	}
+
+	n, err := s.repo.ReadFile(context.Background(), rec.Base, offset, buf)
+	if err != nil {
+		return ReadErrIO
+	}
+
+	return int64(n)
+}
+
+// Close closes every open session (process shutdown).
+func (m *Manager) Close() {
+	m.mu.Lock()
+	handles := make([]uint64, 0, len(m.sessions))
+
+	for h := range m.sessions {
+		handles = append(handles, h)
+	}
+	m.mu.Unlock()
+
+	for _, h := range handles {
+		m.opRepoClose(context.Background(), h)
+	}
+}
+
+const (
+	storeSubdir = "store"
+	statsSubdir = "stats"
+)
+
+func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
+	var a struct {
+		ConfigPath string `json:"configPath"`
+		Password   string `json:"password"`
+		Source     string `json:"source"`
+		StateDir   string `json:"stateDir"`
+		ReadOnly   bool   `json:"readOnly,omitempty"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errResponse(CodeInvalidRequest, "decoding repo.open args: %v", err)
+	}
+
+	if a.ConfigPath == "" || a.Source == "" || a.StateDir == "" {
+		return errResponse(CodeInvalidRequest, "repo.open needs configPath, source, stateDir")
+	}
+
+	rec, err := stats.New(filepath.Join(a.StateDir, statsSubdir))
+	if err != nil {
+		return errResponse(CodeOpFailed, "opening stats: %v", err)
+	}
+
+	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	if err != nil {
+		rec.Close() //nolint:errcheck
+		return errResponse(CodeOpFailed, "opening repository: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(a.StateDir, storeSubdir), rec)
+	if err != nil {
+		r.Close(ctx)  //nolint:errcheck
+		rec.Close()   //nolint:errcheck
+		return errResponse(CodeOpFailed, "opening store: %v", err)
+	}
+
+	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly}
+
+	// first open of this domain: hydrate the store from the latest snapshot
+	if _, ok := st.Get(store.RootID); !ok {
+		latest, lerr := r.LatestSnapshot(ctx, a.Source)
+		if lerr != nil {
+			s.close(ctx)
+			return errResponse(CodeOpFailed, "no snapshot to hydrate from: %v", lerr)
+		}
+
+		if herr := st.Hydrate(latest.RootEntry, latest.ID); herr != nil {
+			s.close(ctx)
+			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
+		}
+	}
+
+	m.mu.Lock()
+	m.next++
+	handle := m.next
+	m.sessions[handle] = s
+	m.mu.Unlock()
+
+	root, _ := st.Get(store.RootID)
+
+	return okResponse(map[string]any{
+		"handle":       handle,
+		"root":         itemFromRecord(root),
+		"baseManifest": st.GetMeta("baseManifest"),
+		"readOnly":     a.ReadOnly,
+	})
+}
+
+func (s *Session) close(ctx context.Context) {
+	s.st.Close()   //nolint:errcheck
+	s.repo.Close(ctx) //nolint:errcheck
+	s.rec.Close()  //nolint:errcheck
+}
+
+func (m *Manager) opRepoClose(ctx context.Context, handle uint64) []byte {
+	m.mu.Lock()
+	s, ok := m.sessions[handle]
+	delete(m.sessions, handle)
+	m.mu.Unlock()
+
+	if !ok {
+		return errResponse(CodeBadHandle, "no session with handle %d", handle)
+	}
+
+	s.close(ctx)
+
+	return okResponse(map[string]any{})
+}
