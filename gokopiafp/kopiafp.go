@@ -1,0 +1,204 @@
+// Package gokopiafp is the Go core of the KopiaBrowser FileProvider
+// extension (design.md §3): it exposes the small slice of the kopia API the
+// Swift layer needs, with types shaped for the C FFI added in P3 (DirEntry
+// values travel as shallow-placeholder-compatible JSON, file content fills
+// caller-provided buffers).
+package gokopiafp
+
+import (
+	"context"
+	"io"
+	"sort"
+	"time"
+
+	"github.com/pkg/errors"
+
+	"github.com/kopia/kopia/fs"
+	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/snapshot"
+	"github.com/kopia/kopia/snapshot/snapshotfs"
+)
+
+// Repo is an open kopia repository.
+type Repo struct {
+	rep repo.Repository
+}
+
+// ManifestInfo describes one snapshot manifest, FFI-ready.
+type ManifestInfo struct {
+	ID          string    `json:"id"`
+	Source      string    `json:"source"`
+	StartTime   time.Time `json:"startTime"`
+	Description string    `json:"description,omitempty"`
+	// RootEntry is the snapshot root as placeholder-compatible DirEntry JSON.
+	RootEntry []byte `json:"rootEntry"`
+}
+
+// OpenRepository opens the kopia repository described by the config file.
+func OpenRepository(ctx context.Context, configPath, password string) (*Repo, error) {
+	rep, err := repo.Open(ctx, configPath, password, &repo.Options{})
+	if err != nil {
+		return nil, errors.Wrap(err, "opening repository")
+	}
+
+	return &Repo{rep: rep}, nil
+}
+
+// Close releases the repository.
+func (r *Repo) Close(ctx context.Context) error {
+	return errors.Wrap(r.rep.Close(ctx), "closing repository")
+}
+
+// ListSnapshotManifests returns the manifests for source (fully qualified
+// "user@host:/path"), oldest first. An empty source lists all manifests in
+// the repository.
+func (r *Repo) ListSnapshotManifests(ctx context.Context, source string) ([]ManifestInfo, error) {
+	var (
+		manifests []*snapshot.Manifest
+		err       error
+	)
+
+	if source == "" {
+		ids, lerr := snapshot.ListSnapshotManifests(ctx, r.rep, nil, nil)
+		if lerr != nil {
+			return nil, errors.Wrap(lerr, "listing snapshot manifests")
+		}
+
+		manifests, err = snapshot.LoadSnapshots(ctx, r.rep, ids)
+		if err != nil {
+			return nil, errors.Wrap(err, "loading snapshot manifests")
+		}
+	} else {
+		si, perr := snapshot.ParseSourceInfo(source, "", "")
+		if perr != nil {
+			return nil, errors.Wrapf(perr, "parsing source %q", source)
+		}
+
+		manifests, err = snapshot.ListSnapshots(ctx, r.rep, si)
+		if err != nil {
+			return nil, errors.Wrapf(err, "listing snapshots for %q", source)
+		}
+	}
+
+	sort.Slice(manifests, func(i, j int) bool {
+		if manifests[i].StartTime != manifests[j].StartTime {
+			return manifests[i].StartTime < manifests[j].StartTime
+		}
+
+		return manifests[i].ID < manifests[j].ID
+	})
+
+	infos := make([]ManifestInfo, 0, len(manifests))
+
+	for _, m := range manifests {
+		rootJSON, eerr := EncodeDirEntry(m.RootEntry)
+		if eerr != nil {
+			return nil, eerr
+		}
+
+		infos = append(infos, ManifestInfo{
+			ID:          string(m.ID),
+			Source:      m.Source.String(),
+			StartTime:   m.StartTime.ToTime(),
+			Description: m.Description,
+			RootEntry:   rootJSON,
+		})
+	}
+
+	return infos, nil
+}
+
+// LatestSnapshot returns the most recent manifest for the source.
+func (r *Repo) LatestSnapshot(ctx context.Context, source string) (ManifestInfo, error) {
+	infos, err := r.ListSnapshotManifests(ctx, source)
+	if err != nil {
+		return ManifestInfo{}, err
+	}
+
+	if len(infos) == 0 {
+		return ManifestInfo{}, errors.Errorf("no snapshots for source %q", source)
+	}
+
+	return infos[len(infos)-1], nil
+}
+
+// ReadDir lists the children of the directory described by
+// dirEntryJSON (placeholder-compatible DirEntry JSON), each encoded the same
+// way, in the repository's storage order (sorted by name).
+func (r *Repo) ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error) {
+	de, err := DecodeDirEntry(dirEntryJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	if de.Type != snapshot.EntryTypeDirectory {
+		return nil, errors.Errorf("ReadDir on non-directory entry %q (type %q)", de.Name, de.Type)
+	}
+
+	dir, ok := snapshotfs.EntryFromDirEntry(r.rep, de).(fs.Directory)
+	if !ok {
+		return nil, errors.Errorf("entry %q did not yield a directory", de.Name)
+	}
+
+	var children [][]byte
+
+	err = fs.IterateEntries(ctx, dir, func(_ context.Context, e fs.Entry) error {
+		hde, ok := e.(snapshot.HasDirEntry)
+		if !ok {
+			return errors.Errorf("child %q does not expose a DirEntry", e.Name())
+		}
+
+		childJSON, cerr := EncodeDirEntry(hde.DirEntry())
+		if cerr != nil {
+			return cerr
+		}
+
+		children = append(children, childJSON)
+
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Wrapf(err, "iterating directory %q", de.Name)
+	}
+
+	return children, nil
+}
+
+// ReadFile fills buf with the content of the file described by dirEntryJSON,
+// starting at offset. It returns the number of bytes read; a short count
+// (with nil error) means the range extended past end of file, n == 0 means
+// offset is at or past end of file.
+func (r *Repo) ReadFile(ctx context.Context, dirEntryJSON []byte, offset int64, buf []byte) (int, error) {
+	de, err := DecodeDirEntry(dirEntryJSON)
+	if err != nil {
+		return 0, err
+	}
+
+	if de.Type != snapshot.EntryTypeFile {
+		return 0, errors.Errorf("ReadFile on non-file entry %q (type %q)", de.Name, de.Type)
+	}
+
+	f, ok := snapshotfs.EntryFromDirEntry(r.rep, de).(fs.File)
+	if !ok {
+		return 0, errors.Errorf("entry %q did not yield a file", de.Name)
+	}
+
+	reader, err := f.Open(ctx)
+	if err != nil {
+		return 0, errors.Wrapf(err, "opening %q", de.Name)
+	}
+	defer reader.Close() //nolint:errcheck
+
+	if offset > 0 {
+		if _, err := reader.Seek(offset, io.SeekStart); err != nil {
+			return 0, errors.Wrapf(err, "seeking %q to %d", de.Name, offset)
+		}
+	}
+
+	n, err := io.ReadFull(reader, buf)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return n, nil
+	}
+
+	return n, errors.Wrapf(err, "reading %q", de.Name)
+}
