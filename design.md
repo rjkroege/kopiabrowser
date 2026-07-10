@@ -1,7 +1,9 @@
 # KopiaBrowser: macOS FileProvider app backed by a Kopia repository
 
-Status: **draft for iteration** — open questions are marked ❓ and collected in
-[Open questions](#open-questions). Sub-agent prompts are at the end.
+Status: **all design questions resolved** (Q1–Q12; see the
+[question table](#10-open-questions--resolutions) for the decisions). Sub-agent
+prompts P0–P8 at the end are ready to execute. One interpretation to veto:
+Q11's "macOS 25" is recorded as **macOS 26 "Tahoe"** (Apple skipped 16–25).
 
 ## 1. Goal
 
@@ -94,7 +96,7 @@ These are verified against the code in this repo and shape the design:
   Single process, extension lifecycle managed by the system, no IPC. Costs:
   cgo FFI boilerplate, Go runtime inside a sandboxed appex (known to work, but
   needs the extension's sandbox to allow network for Storj + file access to the
-  repo/config), universal (arm64+x86_64?) build handling.
+  repo/config). Build is arm64-only per Q11 — no universal-binary handling.
 - **(b) Local kopia API server:** run `kopia server` (or embedded Go helper
   process) and have Swift talk HTTP/gRPC, like fruitbasket talks to its toy
   server. Cleaner separation, but the appex must spawn/manage a helper process —
@@ -124,13 +126,14 @@ The C ABI (all thread-safe; Go's runtime handles concurrent entry):
 `kfp_read` takes the **item ID**, not DirEntry JSON: the metadata store lives
 in Go (P2), so ID→DirEntry resolution is internal.
 
-Operations multiplexed over `kfp_call` (~13 — this is the real API surface;
+Operations multiplexed over `kfp_call` (~15 — this is the real API surface;
 each maps 1:1 to a caller):
 
 | Op | Caller (Swift side) |
 |----|---------------------|
 | `repo.connect` | app UI: create config from storage params (filesystem/Storj) + password |
-| `repo.open` → repo handle | extension init |
+| `repo.open` → repo handle | extension init (carries per-domain options, e.g. read-only mode, Q8) |
+| `repo.poll` | Finder "Fetch now" custom action + app Refresh button (Q4) |
 | `repo.close` | extension `invalidate()` |
 | `snapshot.latest` | domain bring-up; app status UI |
 | `snapshot.list` | app UI (and later `.snapshots/` history, Q3) |
@@ -142,6 +145,7 @@ each maps 1:1 to a caller):
 | `item.delete` (itemID) | `deleteItem` |
 | `snapshot.create` | manual "Snapshot now" + shutdown flush (debounce timer itself lives in Go) |
 | `request.cancel` (requestID) | `Progress` cancellation of long `fetchContents`/enumerations |
+| `stats.get` | app UI statistics summary (§9.1) |
 
 Growth (thumbnails, trash, partial fetch…) adds ops, not C symbols — the ABI
 stays frozen at 4. The alternative (one C function per operation, ~17+ symbols
@@ -161,6 +165,9 @@ Go structs), so the fine-grained ABI was rejected.
   - **(b) Synthetic stable ID (recommended):** extension-assigned UUID per
     logical item, persisted in the extension's metadata store, mapped to
     (current path, current DirEntry). Rename/move keeps the ID.
+  - Historical items under `.snapshots/` (Q3) are immutable, so they don't need
+    synthetic IDs: use a **derived ID** `hash(manifestID, path)` — stable
+    forever, no store row required.
 - **Item version** (`NSFileProviderItemVersion`): contentVersion = DirEntry
   ObjectID bytes; metadataVersion = hash of (mode, mtime, owner, size). Both fit
   the 128-byte limit comfortably.
@@ -168,19 +175,38 @@ Go structs), so the fine-grained ABI was rejected.
   (+ a local delta-generation counter). A new snapshot (made by us or by another
   kopia client) ⇒ new anchor ⇒ system re-enumerates changes.
 
-### ❓ Q3 — Which snapshot does a domain show?
+### Q3 — Which snapshot does a domain show? *(resolved)*
 
-- Proposal: the domain tracks the **latest snapshot of the source** and moves
-  forward as new snapshots appear (including snapshots taken by other machines —
-  detected by polling `snapshot.ListSnapshots`; kopia has no push notification).
-- Historical snapshots: out of scope for v1? Could later be exposed as a
-  read-only `.snapshots/<timestamp>/` virtual folder. Decide.
+- The domain root is the **"mutable top"**: the most recent snapshot of the
+  source plus local not-yet-snapshotted modifications.
+- **`.snapshots/<timestamp>/` is a requirement** (not deferred): a virtual,
+  strictly read-only directory under the domain root exposing every retained
+  historical snapshot of the source.
+  - Folder names: UTC RFC3339 of the manifest start time, with a manifest-ID
+    suffix on the rare timestamp collision.
+  - Every new snapshot — whether made by us from local deltas or externally by
+    another kopia client — appears in `.snapshots/` on the next poll/refresh.
+  - **Kopia snapshot thinning** (retention policy) deletes old manifests: each
+    poll diffs the manifest set against the previous poll and reports removed
+    manifests as deletions of their `.snapshots/<ts>` subtree through change
+    enumeration, so their placeholders vanish from Finder.
+  - Historical items: derived IDs (§4), capabilities limited to
+    `allowsReading` + `allowsContentEnumerating`, never dirty-tracked.
+  - `.snapshots` is virtual and lives outside the delta store: the
+    snapshot-upload overlay never includes it, so it can never leak back into
+    the repository.
+- Deletion recovery follows from this (see Q9): no trash; users copy files back
+  out of `.snapshots/<older>/`.
 
-### ❓ Q4 — Polling cadence for external changes
+### Q4 — Polling cadence for external changes *(resolved)*
 
-- Kopia repos have no change-notification channel. Proposal: refresh manifest
-  list on `enumerateChanges` calls + a timer (e.g. 5 min) while the domain is
-  active. Acceptable?
+- Kopia repos have no change-notification channel. Poll the manifest list every
+  **15 minutes** while the domain is active (5 min judged too chatty), plus
+  opportunistically on `enumerateChanges`.
+- **"Fetch now" affordance in Finder** for the impatient: a FileProvider custom
+  action on the domain (pattern in fruitbasket's `Extension+CustomAction.swift`)
+  that triggers an immediate `repo.poll` and signals the enumerators. Mirrored
+  by a Refresh button in the app UI.
 
 ## 5. The `.kopia-entry`-in-placeholder question (from the brief)
 
@@ -195,23 +221,47 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
 - **But the *idea* survives fully**, because a `.kopia-entry` is just DirEntry
   JSON and the uploader hook (`HasDirEntryOrNil`) doesn't care where the JSON
   lives:
-  - The extension keeps a **metadata store** (proposal: SQLite in the domain's
-    App Group container) mapping itemID → (parentID, name, DirEntry JSON,
-    dirty-flag, local content location if modified).
+  - The extension keeps a **metadata store** (bbolt, in the domain's App Group
+    container — design in §5.1) mapping itemID → (parentID, name, DirEntry
+    JSON, dirty-flag, local content location if modified).
   - This store *is* the "backing tree" — a virtual shallow restore. Enumeration
     lazily faults in DirEntries from the snapshot tree
     (`snapshotfs` walk) exactly as `kopia restore --shallow` would have written
     placeholders.
   - Reification = `fetchContents` streams object bytes from the repo (same
     object-read path `restore` uses) into the URL FileProvider hands us.
-- **Optional extra** (macOS): `NSFileProviderItemFields.extendedAttributes`
-  lets items carry xattrs that the system materializes even on dataless
-  placeholder files. We *could* mirror the DirEntry JSON into an xattr
-  (e.g. `org.kopia.entry`) so on-disk placeholders are inspectable/debuggable
-  and third-party kopia tooling could read them.
-  - ❓ Q5: do this? Risks: user/app tampering, xattr sync noise, doubles the
-    sources of truth. Proposal: **no for v1**; DB is the sole source of truth;
-    revisit if there's a concrete consumer.
+- **Q5 *(resolved)*: no xattr mirroring.** Reading/writing xattrs from Go is
+  painful, and it would double the sources of truth. The metadata store is the
+  sole source of truth; on-disk inspection needs are served by runbook tooling
+  (`runbook.md`) instead.
+
+### 5.1 Metadata store: bbolt + asynchronous write queue
+
+Guiding assumption: **minimize latency on the FileProvider-facing path; do all
+durable work asynchronously.**
+
+- The store lives in **Go** (per the Q2 resolution — Swift stays thin, so MMKV
+  on the Swift side is moot). The access pattern is strict key-value (itemID →
+  record, parentID → child IDs), so a relational engine buys nothing.
+- **Engine: bbolt** (`go.etcd.io/bbolt`): pure Go (safe inside the c-archive),
+  memory-mapped B+tree with excellent uncontended read performance, single
+  writer — which the write-queue design embraces rather than fights.
+- Buckets: `items` (itemID → record JSON), `children` (parentID+name → itemID),
+  `meta` (sync anchor, base manifest ID, generation counter).
+- **Read path**: FileProvider calls are answered from an in-memory canonical
+  map (hydrated from bbolt at domain start, kept authoritative thereafter);
+  bbolt reads only happen at hydration and in tooling.
+- **Write path**: mutations update the in-memory map, append to a write queue,
+  and return to FileProvider immediately. A drain goroutine coalesces the queue
+  into batched bbolt transactions (one fsync per batch, not per mutation).
+- **Crash safety / reconciliation**: dirty *content* is always placed in the
+  delta content area (named `itemID.generation`) **before** the queue append,
+  so the KV store may lag but never leads. On domain start, a reconcile pass
+  scans the delta area and re-marks as dirty any content file the store doesn't
+  know about. Worst case after a crash: re-upload of a few already-written
+  files — never data loss.
+- Queue depth and drain latency are reported through the statistics subsystem
+  (§9.1).
 
 ## 6. Read path (browse + reify)
 
@@ -222,10 +272,15 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
   `fs.Directory.IterateEntries`); page in the Swift layer if a directory is huge.
 - `item(for:)` → metadata store lookup (fault from repo if missing).
 - `fetchContents(for:)` → Go opens the file object (`repo.OpenObject`) and
-  streams to the destination file. Ranged/partial materialization is supported
-  by FileProvider on macOS 12.3+ via `fetchPartialContents`; ❓ Q6: support
-  partial fetch in v1 or whole-file only? Proposal: whole-file v1, API shaped so
-  ranged reads slot in later (the Go read call already takes offset/length).
+  streams to the destination file.
+- **Q6 *(resolved)*: partial/ranged fetch is a v1 requirement.** A core use
+  case is viewing and interacting with a large archive of digital media assets;
+  materializing whole files on every preview would be unacceptable. Implement
+  `NSFileProviderPartialContentFetching` (`fetchPartialContents`,
+  macOS 12.3+). The repo side is cheap: kopia's `object.Reader` is seekable, so
+  only the content blocks covering the requested range are fetched and
+  decrypted; `kfp_read` is already ranged. Needs macOS ≥ 12.3 — comfortably
+  satisfied by Q11's macOS 26 target.
 - Symlinks: DirEntry supports them; map to `.symbolicLink` (fruitbasket shows how).
 
 ## 7. Write path (deltas → snapshots)
@@ -250,20 +305,49 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
     + `snapshot.SaveSnapshot` — the same path the CLI uses.
   - On success: replace stored DirEntries with the fresh ones from the upload
     result, clear dirty flags, GC delta content, bump sync anchor.
-- ❓ Q7 — snapshot cadence: every mutation is too chatty (kopia manifests +
-  Storj costs). Proposal: **debounce** — snapshot when the tree has been quiet
-  for N seconds (default 30) with a max-latency cap (default 5 min), plus
-  snapshot-on-domain-idle/app-quit. Tunables in the app UI. Acceptable defaults?
-- ❓ Q8 — conflicts: if a new external snapshot appears while local dirty items
-  exist, whose parent do we snapshot against? Proposal v1: last-writer-wins —
-  we snapshot our overlay against *our* base and let kopia's snapshot history
-  keep both lineages (kopia sources are multi-writer-safe; no data is lost,
-  Finder shows our version). Full three-way merge/conflict UI (fruitbasket's
-  `Action` target) deferred. OK?
-- ❓ Q9 — untracked FileProvider features for v1 scope: trash
-  (`.trashContainer`), favoriteRank/tagData persistence, thumbnails, custom
-  Finder actions/decorations. Proposal: **all deferred**; v1 = browse, read,
-  write, rename, move, delete, with `capabilities` reflecting exactly that.
+- **Q7 *(resolved)* — snapshot cadence**: debounce accepted — snapshot when the
+  tree has been quiet for 30 s, max-latency cap 5 min, plus
+  snapshot-on-domain-idle/app-quit; tunables in the app UI. **Requirement:
+  statistics logging** around every snapshot push (and the rest of the
+  pipeline) — designed in §9.1 — both for offline analysis during development
+  and to feed a later-stage UI summary.
+- **Q8 *(resolved)* — conflicts**: last-writer-wins for v1 — we snapshot our
+  overlay against *our* base; kopia's snapshot history keeps both lineages, no
+  data is lost, Finder shows our version. Additional requirements:
+  - **Conflict notices surfaced to the UI**: when a poll detects an external
+    snapshot while dirty items exist, Go emits a `conflict.detected` event
+    (Q2 callback) → app UI notice; also recorded in the statistics log.
+  - **Read-only mode**: per-domain toggle in the app UI, passed as an option on
+    `repo.open`; Go rejects all mutating ops and Swift advertises read-only
+    capabilities. (Useful generally, and the safe answer for
+    browse-only/media-archive domains.)
+  - **Test framework requirement**: conflict detection and LWW behavior must be
+    verified under *asynchronous mutation* — a harness that mutates the repo
+    via the kopia CLI concurrently with dirty local state (P8).
+  - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
+- **Q9 *(resolved)* — feature cut**:
+  - **No trash.** `deleteItem` deletes, `capabilities` never advertise
+    `.allowsTrashing`, `.trashContainer` enumerates empty. Recovery story: any
+    deleted file can be copied back from `.snapshots/<older-timestamp>/` (Q3).
+  - Finder decorations deferred; custom actions limited to the one "Fetch now"
+    action required by Q4.
+  - **tagData / favoriteRank (follow-on work):** Finder tags and sidebar
+    favorite ordering arrive as metadata fields on `modifyItem`
+    (`NSFileProviderItemFields.tagData` / `.favoriteRank`) and must be echoed
+    back by `item(for:)` or Finder forgets them. v1 declines these fields
+    (capabilities/`itemVersion` metadata unchanged), which Finder tolerates.
+    Follow-on: persist them in the bbolt store next to the DirEntry (they are
+    extension-local, not part of snapshot content); optionally roam them
+    between machines later by attaching them to snapshot manifests as user
+    metadata — needs a schema decision, so explicitly out of v1.
+  - **Thumbnails (follow-on work):** without `fetchThumbnails`, Finder derives
+    thumbnails by materializing content — acceptable in v1 because partial
+    fetch (Q6) keeps that cheap for media formats whose preview data sits near
+    the file head. Follow-on: implement
+    `NSFileProviderThumbnailing.fetchThumbnails(for:requestedSize:)` with a
+    thumbnail cache in the App Group container, generating via ranged reads
+    (EXIF/embedded previews) so a thumbnail never forces a full-asset
+    download from Storj.
 
 ## 8. Repository access, config, secrets
 
@@ -275,10 +359,39 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
   connection params entered in the app UI, stored in kopia config as usual.
 - Concurrency: **one** `repo.Repository` handle per domain inside the extension
   process; kopia's own locking handles multi-client repo access.
-- ❓ Q10 — network in appex: the extension entitlements must include outgoing
-  network (Storj). Any corporate/proxy constraints to design for? Assume no.
+- **Q10 *(resolved)*** — extension entitlements include outgoing network
+  (Storj); no proxy requirements beyond what Go networking already supports
+  (`HTTPS_PROXY` et al. via `net/http` defaults). Nothing extra to design.
 
-## 9. Testing & debugging strategy
+## 9. Testing, debugging & observability
+
+### 9.1 Statistics logging (requirement from Q7)
+
+- A `stats` package in `gokopiafp` collects counters and timings across the
+  pipeline:
+  - snapshot: trigger reason (debounce/cap/manual/quit), duration, files
+    hashed vs short-circuited, bytes hashed vs reused, manifest ID, errors;
+  - content: fetch count, whole vs ranged, bytes served, latency percentiles;
+  - store: write-queue depth, drain batch sizes, reconcile results;
+  - sync: poll results (new/removed manifests), conflicts detected.
+- Two consumers, both designed in from the start:
+  1. **Offline analysis** (for us, now): events appended as JSON-lines to
+     `stats/events.ndjson` in the domain's App Group container, size-rotated —
+     `jq`-friendly; viewer script in `runbook.md`.
+  2. **UI summary** (later stage): a `stats.get` op over `kfp_call` returns the
+     current aggregate snapshot for an app-UI dashboard; the op ships in v1
+     even though the UI panel comes later.
+
+### 9.2 Runbook
+
+- `runbook.md` at the repo root documents the operational surface: how to view
+  extension logs, inspect the App Group container, dump the bbolt store and
+  write queue, read the stats log, and reset a domain. Script tooling lives in
+  `tools/` (e.g. `tools/kvdump.go`, `tools/logs.sh`, `tools/container.sh`).
+- Every implementation prompt that adds a log, store, or tool must update
+  `runbook.md` in the same change (stipulated in the §11 preamble).
+
+### 9.3 Testing strategy
 
 - **Test repo is mandatory tooling, built first** (the brief calls this out):
   - `tools/mkrepo.sh` creates a throwaway **filesystem-backed** kopia repo under
@@ -300,22 +413,22 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
 - Build stipulations: `GOMODCACHE=/Users/rjkroege/.go-mod` for all Go
   commands; `ugrep` for code search.
 
-## 10. Open questions
+## 10. Open questions — resolutions
 
-| # | Question | Proposal on the table |
-|---|----------|----------------------|
-| Q1 | Go↔Swift linkage | c-archive static lib in the appex |
-| Q2 | FFI granularity | **Resolved** (§3-Q2): 4 C symbols, ~13 JSON ops over `kfp_call` |
-| Q3 | Which snapshot a domain shows; expose history? | Track latest; history deferred |
-| Q4 | External-change polling cadence | On enumerate + 5-min timer |
-| Q5 | Mirror DirEntry into on-disk xattrs? | No for v1; DB is source of truth |
-| Q6 | Partial/ranged content fetch in v1? | Whole-file v1, ranged-ready API |
-| Q7 | Snapshot debounce policy | 30 s quiet / 5 min cap |
-| Q8 | Concurrent-writer conflict handling | Last-writer-wins v1, merge UI later |
-| Q9 | v1 feature cut (trash, thumbnails, actions…) | All deferred |
-| Q10 | Appex sandbox/network constraints | Standard entitlements suffice |
-| Q11 | Deployment target (macOS 13? 14?) and arch (arm64-only?) | **need your answer** |
-| Q12 | Does any of this need kopia-subtree changes? Current read: no — `HasDirEntryOrNil`, `virtualfs`, `restore`, `snapshotfs` suffice. If gaps appear (e.g. exporting a helper), changes go in the subtree, committed separately. | Confirm principle |
+| # | Question | Status |
+|---|----------|--------|
+| Q1 | Go↔Swift linkage | **Resolved**: c-archive Go library linked into the app/extension |
+| Q2 | FFI granularity | **Resolved** (§3-Q2): 4 C symbols, ~15 JSON ops over `kfp_call` |
+| Q3 | Snapshot exposure | **Resolved**: mutable top = latest + local mods; `.snapshots/<ts>/` r/o history required; thinning ⇒ subtree deletions |
+| Q4 | External-change polling | **Resolved**: 15-min timer + "Fetch now" Finder custom action |
+| Q5 | Mirror DirEntry into xattrs? | **Resolved**: no — Go xattr handling is painful; store is sole source of truth |
+| Q6 | Partial/ranged fetch | **Resolved**: required in v1 (media-archive use case) |
+| Q7 | Snapshot debounce policy | **Resolved**: 30 s quiet / 5 min cap; statistics logging required (§9.1) |
+| Q8 | Conflict handling | **Resolved**: LWW + UI conflict notices + per-domain read-only mode + async-mutation test framework |
+| Q9 | Feature cut | **Resolved**: no trash (recover via `.snapshots/`); tagData & thumbnails are documented follow-on work |
+| Q10 | Appex network/proxy | **Resolved**: standard Go networking suffices |
+| Q11 | Deployment target and arch | **Resolved**: **arm64 only**; deployment target **macOS 26 "Tahoe" and later** (stated as "macOS 25+" — Apple's numbering jumped 15→26 for the 2025 release; flag if macOS 15 Sequoia was meant). Comfortably above the 12.3 partial-fetch floor |
+| Q12 | Kopia-subtree changes | **Resolved**: **attempt to require none** — `HasDirEntryOrNil`, `virtualfs`, `restore`, `snapshotfs` appear sufficient; prompts must prefer solving in `gokopiafp` and report gaps rather than patching. If a change proves unavoidable, it lands as a **separate CL against the kopia tree** (own commit touching only `kopia/`), never mixed with main-tree work |
 
 ## 11. Implementation plan — sub-agent prompts
 
@@ -327,7 +440,8 @@ Common preamble to prepend to every prompt:
 > lives in the `kopia/` git subtree (branch lineage `better-storj`); never
 > modify `fruitbasket-example/`; any change under `kopia/` must be its own
 > commit, separate from commits touching the rest of the tree. Read `design.md`
-> first.
+> first. If your change adds or moves a log, store, stat, or debugging tool,
+> update `runbook.md` (and any script it references) in the same change.
 
 ### P0 — Test repository tooling
 - Create `tools/mkrepo.sh` (and `tools/rmrepo.sh`) that: creates a
@@ -335,8 +449,9 @@ Common preamble to prepend to every prompt:
   password `test-password`, config at `/tmp/kopiabrowser-testrepo/config`;
   builds the `kopia` binary from the subtree (`go build ./kopia`) or uses
   `go run`; populates `/tmp/kopiabrowser-testrepo/source` with a fixture tree
-  (≥3 levels, files 0 B–5 MB, a symlink, unicode filename, ≥50 files); takes
-  three snapshots with documented edits between them.
+  (≥3 levels, files 0 B–5 MB, a symlink, unicode filename, ≥50 files, plus one
+  ≥50 MB "media asset" file to exercise ranged reads); takes three snapshots
+  with documented edits between them.
 - Deliverables: the scripts, `tools/README.md` describing the fixture and how
   tests consume it. Acceptance: `mkrepo.sh` idempotent; `kopia snapshot list`
   shows 3 manifests.
@@ -350,7 +465,8 @@ Common preamble to prepend to every prompt:
   - `ReadDir(handle, dirEntryJSON) ([]DirEntryJSON, error)` via
     `snapshotfs.EntryFromDirEntry` + `IterateEntries`.
   - `ReadFile(handle, dirEntryJSON, offset, length, buf) (n, error)` via
-    `repo.OpenObject`.
+    `repo.OpenObject` + `Seek` — include a test reading interior ranges of the
+    50 MB fixture file and asserting byte equality without full materialization.
 - DirEntry JSON encoding must be byte-compatible with
   `fs/localfs/shallowentry.go` placeholders.
 - Unit tests against the P0 test repo (skip with a clear message if absent).
@@ -359,26 +475,34 @@ Common preamble to prepend to every prompt:
 
 ### P2 — Delta store + overlay filesystem + snapshot creation (write side)
 - In `gokopiafp/`:
-  - Metadata/delta store: SQLite (pure-Go driver, e.g. `modernc.org/sqlite` to
-    stay cgo-free inside the c-archive) with tables `items(itemID, parentID,
-    name, direntry_json, dirty, content_path, generation)`.
+  - Metadata/delta store per design §5.1: **bbolt** (`go.etcd.io/bbolt`),
+    buckets `items` / `children` / `meta`; in-memory canonical map hydrated at
+    open; mutations return after updating the map and enqueueing; a drain
+    goroutine batches queue entries into bbolt transactions. Startup
+    reconcile pass over the delta content area (`itemID.generation` naming)
+    re-marks orphaned dirty content.
   - Overlay `fs.Directory` extending `fs/virtualfs`: clean nodes implement
     `snapshot.HasDirEntryOrNil` returning stored DirEntries; dirty files read
-    from `content_path`; structural changes come from the store.
+    from `content_path`; structural changes come from the store; `.snapshots`
+    never appears in the overlay.
   - `CreateSnapshot(handle, source) (newManifestID, updatedEntries, error)`
     using `snapshotfs.NewUploader` + `snapshot.SaveSnapshot`; afterwards
-    refresh stored DirEntries and clear dirty flags.
+    refresh stored DirEntries, clear dirty flags, GC delta content.
+  - `stats` package per §9.1: counters/timers + ndjson event log + aggregate
+    query (backs the `stats.get` op); instrument store and snapshot paths.
 - Tests: modify 1 of 50 fixture files → snapshot → assert uploader stats show
   ~1 file hashed; `kopia diff` between manifests shows exactly the edit;
-  rename/delete/create-dir cases.
+  rename/delete/create-dir cases; kill-and-reconcile test (enqueue, drop the
+  drain, reopen store, assert dirty state recovered).
+- Update `runbook.md`: bbolt/store layout, `tools/kvdump.go`, stats log format.
 - Acceptance: `go test ./...` green; short-circuit behavior asserted, not assumed.
 
 ### P3 — C FFI layer and build packaging
 - `gokopiafp/ffi/`: the 4 `//export` functions per design §3-Q2 (`kfp_call`,
-  `kfp_read`, `kfp_free`, `kfp_set_event_callback`) and the ~13 `kfp_call` ops
+  `kfp_read`, `kfp_free`, `kfp_set_event_callback`) and the ~15 `kfp_call` ops
   listed there. Stable error envelope `{ "error": { "code":…, "message":… } }`.
-- `Makefile` target building `libkopiafp.a` + header for `darwin/arm64` (and
-  `darwin/amd64` + `lipo` if Q11 says universal), `-buildmode=c-archive`.
+- `Makefile` target building `libkopiafp.a` + header for `darwin/arm64` only
+  (Q11), `-buildmode=c-archive`.
 - Smoke test: tiny C or Swift-PM test program that opens the P0 repo, lists
   root, reads one file, byte-compares with the fixture.
 - Acceptance: `make libkopiafp.a` from clean checkout; smoke test passes.
@@ -387,9 +511,12 @@ Common preamble to prepend to every prompt:
 - `app/` Xcode project, modeled on fruitbasket's target layout but minimal and
   fresh: `KopiaBrowser` (app), `Provider` (appex stub `main.swift`),
   `KopiaExtension` (framework: extension logic), shared `Common` if needed.
+- Deployment target macOS 26, architecture arm64 only (Q11) — no Rosetta/
+  universal handling anywhere in the build.
 - App Group container; entitlements per fruitbasket's (network client for the
   extension); app UI: connect-to-repo form (config path or Storj params +
-  password → Keychain), add/remove domain buttons.
+  password → Keychain), add/remove domain buttons, per-domain read-only
+  checkbox (Q8), Refresh and "Snapshot now" buttons (wired in later prompts).
 - Link `libkopiafp.a`; Swift `KopiaFFI` wrapper class over the C calls with
   Codable request/response structs; a build phase (or documented `make` step)
   producing the archive before Xcode builds.
@@ -398,42 +525,70 @@ Common preamble to prepend to every prompt:
 
 ### P5 — Read-only browsing in the extension
 - Implement `item(for:)`, `enumerator(for:request:)`, enumerators with initial
-  enumeration + paging, `fetchContents(for:)` (whole-file), Item mapping
-  (DirEntry → `NSFileProviderItemProtocol`: name, type incl. symlink, size,
-  dates, capabilities = read-only set for now), itemVersion from ObjectID.
+  enumeration + paging, `fetchContents(for:)` (whole-file streaming) **and**
+  `fetchPartialContents` (`NSFileProviderPartialContentFetching`, Q6) backed by
+  ranged `kfp_read`; Item mapping (DirEntry → `NSFileProviderItemProtocol`:
+  name, type incl. symlink, size, dates, capabilities = read-only set for
+  now), itemVersion from ObjectID.
 - Metadata store consumed via FFI (store lives in Go per P2, so Swift stays thin).
-- Working-set enumerator + sync anchor = manifest ID; `enumerateChanges`
-  re-checks `ListSnapshotManifests` (Q4 cadence).
+- Working-set enumerator + sync anchor = manifest ID.
 - Acceptance: against the P0 repo domain — Finder browses the fixture tree,
-  opens a file, content matches; new snapshot taken via kopia CLI appears in
-  Finder after refresh.
+  opens a file, content matches; Quick Look on the 50 MB fixture asset does
+  not fully materialize it (verify via stats log: ranged reads only).
 
-### P6 — Write path in the extension
+### P6 — History (`.snapshots/`), polling & fetch-now
+- Virtual read-only `.snapshots/<RFC3339-timestamp>/` tree per design Q3:
+  derived item IDs `hash(manifestID, path)`, read-only capabilities, lazy
+  enumeration into the historical snapshot trees, excluded from any upload.
+- Manifest polling: 15-min timer + on `enumerateChanges` (Q4); poll diffs the
+  manifest set — new manifests appear under `.snapshots/`, thinned/removed
+  manifests are reported as subtree deletions through change enumeration.
+- Finder "Fetch now" custom action → `repo.poll` → `signalEnumerator`; Refresh
+  button in the app UI does the same.
+- Acceptance: take a snapshot via kopia CLI → appears in `.snapshots/` after
+  Fetch now; delete a manifest via `kopia snapshot delete` → its folder
+  disappears; historical files open read-only; writes into `.snapshots/`
+  are rejected.
+
+### P7 — Write path in the extension
 - Implement `createItem`, `modifyItem` (contents + rename + reparent),
-  `deleteItem`; route to Go delta store via FFI; flip capabilities to
-  read-write; debounce snapshot trigger (Q7 policy) with a manual "Snapshot
-  now" affordance in the app for debugging.
+  `deleteItem` (real delete — no trash, Q9); route to Go delta store via FFI;
+  flip mutable-top capabilities to read-write; debounce snapshot trigger (Q7
+  policy); wire the app-UI "Snapshot now" button.
+- **Read-only mode** (Q8): honor the per-domain toggle — read-only
+  capabilities in Swift, mutating ops rejected in Go.
+- **Conflict notices** (Q8): `conflict.detected` event → app-UI notice + stats
+  log entry.
 - After each snapshot: push updated itemVersions through
-  `NSFileProviderManager.signalEnumerator` / change enumeration.
+  `NSFileProviderManager.signalEnumerator` / change enumeration; the completed
+  snapshot appears under `.snapshots/` (P6).
 - Acceptance: edit a file in Finder → within debounce window `kopia snapshot
   list` shows a new manifest and `kopia diff` shows exactly that edit; rename
-  and delete round-trip; restart of the extension loses no dirty data.
+  and delete round-trip; restart of the extension loses no dirty data;
+  read-only domain rejects edits in Finder.
 
-### P7 — End-to-end hardening & Storj validation
+### P8 — End-to-end hardening, conflict framework & Storj validation
 - Scripted e2e check (`tools/e2e.sh`): mkrepo → add domain via app CLI hooks or
   documented manual steps → mutate via `cp`/`mv` in the mounted tree → assert
   repo state via kopia CLI.
+- **Async-mutation conflict framework** (Q8 requirement): harness that holds
+  dirty local state while a concurrent kopia CLI process snapshots the same
+  source; assert conflict detection fires (event + stats), LWW outcome is as
+  designed, and both lineages remain retrievable from `.snapshots/`.
 - Error-path passes: repo unreachable (Storj offline), wrong password,
   `VerifyObject` failure on a stale DirEntry (force re-hash fallback instead of
   failing the snapshot — add this fallback in `gokopiafp`, not the subtree,
   unless impossible: then subtree change, separate commit).
 - Validate against a real Storj-backed repo (credentials supplied at run time,
   never committed).
-- Acceptance: e2e script green on filesystem repo; documented manual Storj
-  checklist executed once.
+- Acceptance: e2e script green on filesystem repo; conflict framework green;
+  documented manual Storj checklist executed once; `runbook.md` verified
+  accurate end-to-end.
 
 ## 12. Deliverables recap for this design stage
 
-- This document, iterated with you until the ❓ questions are resolved.
-- After sign-off: execute P0→P7, each as a sub-agent run with the preamble
+- This document — **all questions Q1–Q12 resolved**; §10 records the decisions.
+- `runbook.md` — operational/debugging runbook, kept current by every
+  implementation prompt.
+- After sign-off: execute P0→P8, each as a sub-agent run with the preamble
   from §11; kopia-subtree changes (if ever needed) land as separate commits.
