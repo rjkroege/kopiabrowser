@@ -69,23 +69,22 @@ items, and error queues.
 
 ## 3. Test repository
 
-Created by `tools/mkrepo.sh` **[planned P0]**; removed by `tools/rmrepo.sh`.
+Created by `tools/mkrepo.sh`; removed by `tools/rmrepo.sh`. Fixture contents,
+snapshot history, and how tests consume it: `tools/README.md`.
 
 ```sh
 tools/mkrepo.sh          # idempotent; builds kopia from the subtree
-KOPIA_CONFIG=$TESTREPO/config
+tools/rmrepo.sh          # full wipe (repo, config, cache, binary)
 
-# inspect with the subtree-built kopia binary
-kopia --config-file=$KOPIA_CONFIG snapshot list
-kopia --config-file=$KOPIA_CONFIG diff <manifestID1> <manifestID2>
-kopia --config-file=$KOPIA_CONFIG content stats
-kopia --config-file=$KOPIA_CONFIG snapshot delete <manifestID>   # exercise thinning/.snapshots removal
-```
+# everything lives under $TESTREPO; the subtree-built CLI is included
+export KOPIA_PASSWORD=test-password
+K="$TESTREPO/bin/kopia --config-file=$TESTREPO/config"
 
-Building the kopia CLI from the subtree:
-
-```sh
-cd kopia && GOMODCACHE=/Users/rjkroege/.go-mod go build -o /tmp/kopia .
+$K snapshot list
+$K diff <manifestID1> <manifestID2>
+$K content stats
+$K snapshot delete <manifestID>   # exercise thinning/.snapshots removal
+cat $TESTREPO/snapshots.json      # manifest IDs, oldest→newest, for tests
 ```
 
 ## 4. Metadata store (bbolt)

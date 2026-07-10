@@ -1,0 +1,132 @@
+#!/bin/bash
+# mkrepo.sh — create the KopiaBrowser test repository (design.md P0).
+#
+# Creates a filesystem-backed kopia repository with a deterministic fixture
+# tree and exactly three snapshots with documented edits between them.
+# Idempotent: if a completed test repo already exists, exits 0 without
+# touching it. Use rmrepo.sh to remove and rebuild.
+#
+# Layout produced under /tmp/kopiabrowser-testrepo:
+#   repo/           kopia repository (filesystem backend)
+#   config          kopia config file (pass via --config-file / KOPIA_CONFIG)
+#   cache/          kopia cache directory
+#   logs/           kopia CLI logs
+#   source/         the snapshotted fixture tree (see tools/README.md)
+#   bin/kopia       kopia CLI built from the kopia/ subtree
+#   snapshots.json  `kopia snapshot list --json` output (manifest IDs for tests)
+#   .complete       marker: repo fully built
+
+set -euo pipefail
+
+TESTREPO=/tmp/kopiabrowser-testrepo
+REPOROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+export GOMODCACHE="${GOMODCACHE:-/Users/rjkroege/.go-mod}"
+export KOPIA_PASSWORD=test-password
+export KOPIA_LOG_DIR="$TESTREPO/logs"
+export KOPIA_CHECK_FOR_UPDATES=false
+
+CONFIG="$TESTREPO/config"
+KOPIA="$TESTREPO/bin/kopia"
+SRC="$TESTREPO/source"
+
+if [ -f "$TESTREPO/.complete" ]; then
+    echo "mkrepo: $TESTREPO already complete; nothing to do (rmrepo.sh to rebuild)."
+    exit 0
+fi
+
+echo "mkrepo: (re)building $TESTREPO"
+rm -rf "$TESTREPO"
+mkdir -p "$TESTREPO/bin" "$TESTREPO/logs" "$TESTREPO/cache"
+
+# ---------------------------------------------------------------- kopia CLI
+echo "mkrepo: building kopia from subtree..."
+(cd "$REPOROOT/kopia" && go build -o "$KOPIA" .)
+
+kopia() { "$KOPIA" --config-file="$CONFIG" "$@"; }
+
+# ------------------------------------------------- deterministic content gen
+# genbytes SIZE SEED OUTFILE: SIZE bytes, fully determined by SEED.
+genbytes() {
+    local key
+    key=$(printf '%s' "$2" | shasum -a 256 | cut -c1-32)
+    head -c "$1" /dev/zero |
+        openssl enc -aes-128-ctr -K "$key" -iv 00000000000000000000000000000000 -nosalt >"$3"
+}
+
+# ------------------------------------------------------------- fixture tree
+echo "mkrepo: populating fixture tree..."
+mkdir -p "$SRC/media" "$SRC/docs/notes/日本語" "$SRC/code/src" "$SRC/code/build"
+
+printf 'KopiaBrowser test fixture. See tools/README.md in the source repo.\n' >"$SRC/README.txt"
+: >"$SRC/empty.txt" # 0-byte file
+ln -s README.txt "$SRC/link-to-readme"
+
+# one large "media asset" (64 MiB) to exercise ranged reads
+genbytes $((64 * 1024 * 1024)) media-bigasset "$SRC/media/bigasset.bin"
+
+# 30 "photos", 10 KiB .. ~50 KiB, deterministic
+for i in $(seq -w 1 30); do
+    genbytes $((10240 + 10#$i * 1370)) "photo-$i" "$SRC/media/photo-$i.jpg"
+done
+
+# 10 notes (text)
+for i in $(seq -w 1 10); do
+    printf 'meeting notes %s\nline two of note %s\n' "$i" "$i" >"$SRC/docs/notes/meeting-$i.md"
+done
+printf 'unicode filename fixture\n' >"$SRC/docs/notes/日本語/ファイル.txt"
+printf 'umlaut fixture\n' >"$SRC/docs/notes/über-notes.txt"
+
+# binary "report" (1 MiB) and build artifact (5 MiB)
+genbytes $((1024 * 1024)) docs-report "$SRC/docs/report.pdf"
+genbytes $((5 * 1024 * 1024)) code-artifact "$SRC/code/build/artifact.bin"
+
+# 10 small "source" files
+for i in $(seq -w 1 10); do
+    printf 'package src\n\n// file %s\nfunc F%s() int { return %s }\n' "$i" "$i" "$i" >"$SRC/code/src/file$i.go"
+done
+
+nfiles=$(find "$SRC" -type f | wc -l | tr -d ' ')
+if [ "$nfiles" -lt 50 ]; then
+    echo "mkrepo: FIXTURE BUG: only $nfiles files (need >=50)" >&2
+    exit 1
+fi
+echo "mkrepo: fixture has $nfiles files"
+
+# ------------------------------------------------------------- repository
+echo "mkrepo: creating repository..."
+kopia repository create filesystem \
+    --path="$TESTREPO/repo" \
+    --cache-directory="$TESTREPO/cache" \
+    --override-username=test --override-hostname=kopiabrowser \
+    --no-progress
+
+# -------------------------------------------------- snapshot 1: initial tree
+echo "mkrepo: snapshot 1 (initial tree)"
+kopia snapshot create "$SRC" --no-progress
+
+# ---------------------------------------- edit A (documented in tools/README.md)
+printf 'appended after snapshot 1\n' >>"$SRC/docs/notes/meeting-01.md"
+printf 'package src\n\n// added after snapshot 1\nfunc NewFeature() {}\n' >"$SRC/code/src/newfeature.go"
+rm "$SRC/media/photo-30.jpg"
+
+echo "mkrepo: snapshot 2 (edit A: modify meeting-01.md, add newfeature.go, delete photo-30.jpg)"
+kopia snapshot create "$SRC" --no-progress
+
+# ---------------------------------------- edit B (documented in tools/README.md)
+mv "$SRC/docs/report.pdf" "$SRC/docs/report-final.pdf"
+mkdir -p "$SRC/docs/archive"
+printf 'archived after snapshot 2\n' >"$SRC/docs/archive/old.txt"
+genbytes $((10240 + 5 * 1370)) photo-05-v2 "$SRC/media/photo-05.jpg"
+
+echo "mkrepo: snapshot 3 (edit B: rename report.pdf, add docs/archive/old.txt, rewrite photo-05.jpg)"
+kopia snapshot create "$SRC" --no-progress
+
+# ------------------------------------------------------------------ record
+kopia snapshot list --json "$SRC" >"$TESTREPO/snapshots.json"
+count=$(grep -c '"id"' "$TESTREPO/snapshots.json" || true)
+echo "mkrepo: $count snapshot manifests recorded in $TESTREPO/snapshots.json"
+
+touch "$TESTREPO/.complete"
+echo "mkrepo: done. Config: $CONFIG  Source: $SRC"
+echo "mkrepo: inspect with: KOPIA_PASSWORD=test-password $KOPIA --config-file=$CONFIG snapshot list"
