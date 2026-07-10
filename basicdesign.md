@@ -1,7 +1,13 @@
 ## goal
 
 to build a MacOS FileProvider app that uses a kopia repository as its backend.
-begin by writing a detailed proposal. use bullet points. I will iterate with you on the design doc.
+
+begin by writing a detailed proposal. use bullet points. I will iterate with you on the design doc
+so point out all important questions at this juncture and we will resolve iteratively.
+write the proposal to design.md
+
+final deliverable for this stage is a detailed design doc containing a series of well
+structured prompts that can be inovked efficiently by sub-agents.
 
 ## tools
 
