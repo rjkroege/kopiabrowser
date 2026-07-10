@@ -89,48 +89,58 @@ cat $TESTREPO/snapshots.json      # manifest IDs, oldest→newest, for tests
 
 ## 4. Metadata store (bbolt)
 
-Store design: `design.md` §5.1. Buckets: `items`, `children`, `meta`.
+Store design: `design.md` §5.1; implementation `gokopiafp/store/`. bbolt is
+canonical and reads are lazy — nothing is hydrated wholesale at open, so the
+store scales to millions of registered items. Buckets: `items` (itemID →
+Record JSON), `children` (parentID␀name → itemID), `modified` (IDs of records
+that change the base snapshot — the only bucket loaded at open), `meta`
+(`baseManifest`, `syncAnchor`, `seq`). A store directory holds `store.bbolt`
+plus `delta/` with dirty content named `<itemID>.<generation>`.
 
-- `tools/kvdump.go` **[planned P2]**:
+Inspector: `gokopiafp/cmd/kvdump` (read-only; safe against a live domain).
 
 ```sh
-# dump everything as JSON lines (jq-friendly)
-go run ./tools/kvdump.go -store "$CONTAINER/domains/<id>/store.bbolt"
+cd gokopiafp   # GOMODCACHE=/Users/rjkroege/.go-mod for all go commands
 
-# single item, children of a directory, or store header (anchors, generation)
-go run ./tools/kvdump.go -store … -item <itemID>
-go run ./tools/kvdump.go -store … -children <itemID>
-go run ./tools/kvdump.go -store … -meta
+# dump everything as JSON lines (jq-friendly)
+go run ./cmd/kvdump -store "$CONTAINER/domains/<id>/store.bbolt"
+
+# single item, live children of a directory, or the meta bucket
+go run ./cmd/kvdump -store … -item <itemID>
+go run ./cmd/kvdump -store … -children <itemID>
+go run ./cmd/kvdump -store … -meta
 ```
 
-- The store is opened read-only by kvdump and is safe to run while the
-  extension is live (bbolt supports concurrent read-only opens of the mmap;
-  if it ever locks, copy the file first).
-- Reconcile behavior after a crash (delta files newer than store state) is
-  described in `design.md` §5.1; kvdump `-meta` shows the last drained
-  generation so you can spot a lagging queue.
+- Record fields of note: `dirty` (content modified, in `delta/`),
+  `tombstone` (masks a deleted/renamed-away base entry), `base` (the kopia
+  DirEntry JSON, placeholder-compatible), `gen` (content generation).
+- Crash recovery: content in `delta/` newer than the KV state is re-marked
+  dirty by the reconcile pass on open (`design.md` §5.1); a `reconcile` event
+  appears in the stats log when this happens. `delta/` files whose itemID the
+  store doesn't know are left in place (`result:"orphan"`) for manual recovery.
 
 ## 5. Statistics log
 
-Format: JSON lines, one event per line, in
-`$CONTAINER/domains/<id>/stats/events.ndjson` **[planned P2]**. Event `kind`s:
-`snapshot`, `fetch`, `store`, `poll`, `conflict` (schema documented in
-`gokopiafp/stats/` once it exists).
+Format: JSON lines, one event per line (implementation `gokopiafp/stats/`),
+in the domain's stats directory (`events.ndjson`, rotated to
+`events.1.ndjson` at 8 MiB). Every event has `time` and `kind`; numeric
+fields are also folded into in-memory aggregates served by the `stats.get`
+FFI op (app-UI summary, later stage).
+
+Current kinds and fields:
+
+| kind | fields |
+|------|--------|
+| `snapshot` | `trigger`, `manifest`, `duration_ms`, `files_hashed`, `files_reused`, `clean_opens` (must stay 0), or `err` |
+| `store` | `op:"drain"`, `batch` (ops per bbolt txn), `err` |
+| `reconcile` | `result:"remarked-dirty"\|"orphan"`, `item`/`content` |
+| `fetch`, `poll`, `conflict` | reserved — wired in P5–P8 |
 
 ```sh
-# snapshot pushes: when, why triggered, how much was actually hashed vs reused
-jq -r 'select(.kind=="snapshot") | [.time,.trigger,.files_hashed,.files_reused,.duration_ms] | @tsv' events.ndjson
-
-# fetch latency and ranged-vs-whole mix (partial-fetch verification)
-jq 'select(.kind=="fetch") | {ranged, bytes, ms}' events.ndjson
-
-# conflicts detected
-jq 'select(.kind=="conflict")' events.ndjson
+tools/statsview.sh <events.ndjson>            # event counts by kind
+tools/statsview.sh <events.ndjson> snapshots  # per-snapshot hash/reuse/latency
+tools/statsview.sh <events.ndjson> reconciles
 ```
-
-- `tools/statsview.sh` **[planned P2]** wraps the common queries.
-- Live aggregate: the `stats.get` FFI op returns current summaries; exposed in
-  the app UI at a later stage (`design.md` §9.1).
 
 ## 6. Domain reset / recovery
 

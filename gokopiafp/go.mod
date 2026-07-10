@@ -1,10 +1,11 @@
 module github.com/rjkroege/kopiabrowser/gokopiafp
 
-go 1.21
+go 1.25.0
 
 require (
 	github.com/kopia/kopia v0.0.0-00010101000000-000000000000
 	github.com/pkg/errors v0.9.1
+	go.etcd.io/bbolt v1.5.0
 )
 
 require (
@@ -37,8 +38,8 @@ require (
 	golang.org/x/crypto v0.14.0 // indirect
 	golang.org/x/exp v0.0.0-20230522175609-2e198f4a06a1 // indirect
 	golang.org/x/net v0.17.0 // indirect
-	golang.org/x/sync v0.4.0 // indirect
-	golang.org/x/sys v0.13.0 // indirect
+	golang.org/x/sync v0.20.0 // indirect
+	golang.org/x/sys v0.45.0 // indirect
 	golang.org/x/text v0.13.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20230920204549-e6e6cdab5c13 // indirect
 	google.golang.org/grpc v1.58.2 // indirect

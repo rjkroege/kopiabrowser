@@ -246,14 +246,29 @@ durable work asynchronously.**
 - **Engine: bbolt** (`go.etcd.io/bbolt`): pure Go (safe inside the c-archive),
   memory-mapped B+tree with excellent uncontended read performance, single
   writer — which the write-queue design embraces rather than fights.
-- Buckets: `items` (itemID → record JSON), `children` (parentID+name → itemID),
-  `meta` (sync anchor, base manifest ID, generation counter).
-- **Read path**: FileProvider calls are answered from an in-memory canonical
-  map (hydrated from bbolt at domain start, kept authoritative thereafter);
-  bbolt reads only happen at hydration and in tooling.
-- **Write path**: mutations update the in-memory map, append to a write queue,
-  and return to FileProvider immediately. A drain goroutine coalesces the queue
-  into batched bbolt transactions (one fsync per batch, not per mutation).
+- **bbolt is canonical; memory holds only what must be there.** FileProvider
+  requires stable item IDs for everything it has ever enumerated, so on a
+  large archive the store converges toward the whole tree (millions of
+  records). Nothing is hydrated wholesale at open; memory is
+  O(un-snapshotted delta + un-drained writes), independent of store size:
+  - **pending-write overlay** — records/index entries mutated but not yet
+    drained; shadows bbolt on reads; swept as drain batches commit;
+  - **modified set** — IDs of records that change the base snapshot (dirty /
+    tombstone / created / moved), persisted as the `modified` bucket and
+    loaded at open in one small range scan. This keeps overlay construction,
+    `DirtyCount`, and tombstone lookups O(delta) instead of O(store);
+  - **meta** — a handful of keys, cached whole.
+- Buckets: `items` (itemID → record JSON), `children`
+  (parentID␀name → itemID; persisted because with lazy reads it can no
+  longer be derived by scanning — written in the same drain batch as its
+  record so the two stay transactionally consistent), `modified` (the set
+  above), `meta` (sync anchor, base manifest ID, ID-allocation counter).
+- **Read path**: pending-write overlay first, then a bbolt point read (mmap;
+  microseconds — the OS page cache is the LRU, no bespoke cache layer).
+- **Write path**: mutations update the overlay, and return to FileProvider
+  immediately. A drain goroutine coalesces outstanding overlay entries into
+  batched bbolt transactions (one fsync per batch, not per mutation) and
+  sweeps entries the batch covered.
 - **Crash safety / reconciliation**: dirty *content* is always placed in the
   delta content area (named `itemID.generation`) **before** the queue append,
   so the KV store may lag but never leads. On domain start, a reconcile pass
@@ -476,11 +491,13 @@ Common preamble to prepend to every prompt:
 ### P2 — Delta store + overlay filesystem + snapshot creation (write side)
 - In `gokopiafp/`:
   - Metadata/delta store per design §5.1: **bbolt** (`go.etcd.io/bbolt`),
-    buckets `items` / `children` / `meta`; in-memory canonical map hydrated at
-    open; mutations return after updating the map and enqueueing; a drain
-    goroutine batches queue entries into bbolt transactions. Startup
+    buckets `items` / `children` / `modified` / `meta`; bbolt canonical, no
+    wholesale hydration — memory holds the pending-write overlay and the
+    modified set only; mutations return after updating the overlay; a drain
+    goroutine batches outstanding entries into bbolt transactions. Startup
     reconcile pass over the delta content area (`itemID.generation` naming)
-    re-marks orphaned dirty content.
+    re-marks orphaned dirty content. Scale test: open time and heap must stay
+    flat with ~100k registered items.
   - Overlay `fs.Directory` extending `fs/virtualfs`: clean nodes implement
     `snapshot.HasDirEntryOrNil` returning stored DirEntries; dirty files read
     from `content_path`; structural changes come from the store; `.snapshots`

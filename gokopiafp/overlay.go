@@ -1,0 +1,431 @@
+package gokopiafp
+
+// The overlay filesystem (design.md §7): an fs.Directory tree merging the
+// base snapshot with the delta store, handed to kopia's uploader to create
+// snapshots. Clean nodes implement snapshot.HasDirEntryOrNil returning the
+// stored DirEntry, so the uploader verifies the object and reuses it without
+// reading or hashing anything (snapshot/snapshotfs/upload.go short-circuits
+// both files and whole directories). Only dirty files are ever opened.
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync/atomic"
+	"time"
+
+	"github.com/pkg/errors"
+
+	"github.com/kopia/kopia/fs"
+	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/snapshot"
+	"github.com/kopia/kopia/snapshot/snapshotfs"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
+)
+
+// OverlayCounters observe uploader behavior; tests use them to prove the
+// short-circuit (CleanFileOpens must stay 0 across a snapshot).
+type OverlayCounters struct {
+	CleanFileOpens int64 // content opens on clean nodes — should never happen
+	CleanReuses    int64 // DirEntryOrNil short-circuits served
+	DirtyFileOpens int64 // content opens on dirty/new files
+}
+
+type overlay struct {
+	rep      repo.Repository
+	st       *store.Store
+	counters *OverlayCounters
+
+	// dirtyDirs holds item IDs of directories with any modification beneath
+	// them; only these are recursed into by the uploader.
+	dirtyDirs map[string]bool
+}
+
+// BuildOverlay constructs the upload root for the store's current state.
+// The returned counters are live during the upload.
+func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayCounters, error) {
+	ov := &overlay{
+		rep:       rep,
+		st:        st,
+		counters:  &OverlayCounters{},
+		dirtyDirs: map[string]bool{},
+	}
+
+	// O(delta): walk upward from each modification, marking ancestors dirty
+	// with point lookups — never a full store scan.
+	for _, rec := range st.ModifiedRecords() {
+		for pid := rec.ParentID; ; {
+			if ov.dirtyDirs[pid] {
+				break
+			}
+
+			ov.dirtyDirs[pid] = true
+
+			p, ok := st.Get(pid)
+			if !ok || pid == store.RootID {
+				break
+			}
+
+			pid = p.ParentID
+		}
+
+		if rec.Type == string(snapshot.EntryTypeDirectory) && !rec.Tombstone {
+			ov.dirtyDirs[rec.ID] = true
+		}
+	}
+
+	root, ok := st.Get(store.RootID)
+	if !ok || root.Base == nil {
+		return nil, nil, errors.New("store has no hydrated root")
+	}
+
+	rootDE, err := DecodeDirEntry(root.Base)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &overlayDir{ov: ov, rec: root, baseDE: rootDE}, ov.counters, nil
+}
+
+// ---------------------------------------------------------------- entries
+
+// deBacked adapts a snapshot.DirEntry to the fs.Entry metadata surface.
+type deBacked struct {
+	de *snapshot.DirEntry
+}
+
+func (e deBacked) Name() string       { return e.de.Name }
+func (e deBacked) Size() int64        { return e.de.FileSize }
+func (e deBacked) ModTime() time.Time { return e.de.ModTime.ToTime() }
+
+func (e deBacked) Mode() os.FileMode {
+	m := os.FileMode(e.de.Permissions) //nolint:gosec
+
+	switch e.de.Type {
+	case snapshot.EntryTypeDirectory:
+		m |= os.ModeDir
+	case snapshot.EntryTypeSymlink:
+		m |= os.ModeSymlink
+	}
+
+	return m
+}
+func (e deBacked) IsDir() bool        { return e.de.Type == snapshot.EntryTypeDirectory }
+func (e deBacked) Sys() any           { return nil }
+func (e deBacked) Owner() fs.OwnerInfo {
+	return fs.OwnerInfo{UserID: e.de.UserID, GroupID: e.de.GroupID}
+}
+func (e deBacked) Device() fs.DeviceInfo    { return fs.DeviceInfo{} }
+func (e deBacked) LocalFilesystemPath() string { return "" }
+func (e deBacked) Close()                   {}
+
+// cleanFile is an unmodified file: the uploader takes its DirEntry and never
+// opens it. Open falls back to the repository (correctness safety net) but
+// counts as a CleanFileOpen.
+type cleanFile struct {
+	deBacked
+	ov *overlay
+}
+
+func (f *cleanFile) DirEntryOrNil(_ context.Context) (*snapshot.DirEntry, error) {
+	atomic.AddInt64(&f.ov.counters.CleanReuses, 1)
+	return f.de, nil
+}
+
+func (f *cleanFile) Open(ctx context.Context) (fs.Reader, error) {
+	atomic.AddInt64(&f.ov.counters.CleanFileOpens, 1)
+
+	file, ok := snapshotfs.EntryFromDirEntry(f.ov.rep, f.de).(fs.File)
+	if !ok {
+		return nil, errors.Errorf("clean entry %q is not a file", f.de.Name)
+	}
+
+	return file.Open(ctx) //nolint:wrapcheck
+}
+
+var (
+	_ fs.File                   = (*cleanFile)(nil)
+	_ snapshot.HasDirEntryOrNil = (*cleanFile)(nil)
+)
+
+// cleanDir is a directory with no modifications beneath it: the uploader
+// takes its DirEntry for the whole subtree.
+type cleanDir struct {
+	deBacked
+	ov *overlay
+}
+
+func (d *cleanDir) DirEntryOrNil(_ context.Context) (*snapshot.DirEntry, error) {
+	atomic.AddInt64(&d.ov.counters.CleanReuses, 1)
+	return d.de, nil
+}
+
+func (d *cleanDir) SupportsMultipleIterations() bool { return true }
+
+func (d *cleanDir) Child(ctx context.Context, name string) (fs.Entry, error) {
+	return fs.IterateEntriesAndFindChild(ctx, d, name) //nolint:wrapcheck
+}
+
+func (d *cleanDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+	// not reached during upload (short-circuited); serve from the repo
+	dir, ok := snapshotfs.EntryFromDirEntry(d.ov.rep, d.de).(fs.Directory)
+	if !ok {
+		return nil, errors.Errorf("clean entry %q is not a directory", d.de.Name)
+	}
+
+	return dir.Iterate(ctx) //nolint:wrapcheck
+}
+
+var (
+	_ fs.Directory              = (*cleanDir)(nil)
+	_ snapshot.HasDirEntryOrNil = (*cleanDir)(nil)
+)
+
+// cleanSymlink serves an unmodified symlink; the uploader re-reads the
+// target (tiny) and dedup makes the write free.
+type cleanSymlink struct {
+	deBacked
+	ov *overlay
+}
+
+func (l *cleanSymlink) Readlink(ctx context.Context) (string, error) {
+	sym, ok := snapshotfs.EntryFromDirEntry(l.ov.rep, l.de).(fs.Symlink)
+	if !ok {
+		return "", errors.Errorf("clean entry %q is not a symlink", l.de.Name)
+	}
+
+	return sym.Readlink(ctx) //nolint:wrapcheck
+}
+
+var _ fs.Symlink = (*cleanSymlink)(nil)
+
+// dirtyFile reads modified/new content from the delta area.
+type dirtyFile struct {
+	rec  store.Record
+	path string
+	ov   *overlay
+}
+
+func (f *dirtyFile) Name() string       { return f.rec.Name }
+func (f *dirtyFile) Size() int64        { return f.rec.Size }
+func (f *dirtyFile) ModTime() time.Time { return f.rec.ModTime }
+func (f *dirtyFile) IsDir() bool        { return false }
+func (f *dirtyFile) Sys() any           { return nil }
+func (f *dirtyFile) Mode() os.FileMode {
+	if f.rec.Mode != 0 {
+		return os.FileMode(f.rec.Mode)
+	}
+
+	return 0o644
+}
+func (f *dirtyFile) Owner() fs.OwnerInfo {
+	// a modified base file keeps its owner; created files have none
+	if f.rec.Base != nil {
+		if de, err := DecodeDirEntry(f.rec.Base); err == nil {
+			return fs.OwnerInfo{UserID: de.UserID, GroupID: de.GroupID}
+		}
+	}
+
+	return fs.OwnerInfo{}
+}
+func (f *dirtyFile) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
+func (f *dirtyFile) LocalFilesystemPath() string { return f.path }
+func (f *dirtyFile) Close()                      {}
+
+type dirtyFileReader struct {
+	*os.File
+	entry fs.Entry
+}
+
+func (r *dirtyFileReader) Entry() (fs.Entry, error) { return r.entry, nil }
+
+func (f *dirtyFile) Open(_ context.Context) (fs.Reader, error) {
+	atomic.AddInt64(&f.ov.counters.DirtyFileOpens, 1)
+
+	file, err := os.Open(f.path)
+	if err != nil {
+		return nil, errors.Wrapf(err, "opening delta content for %q", f.rec.Name)
+	}
+
+	return &dirtyFileReader{file, f}, nil
+}
+
+var _ fs.File = (*dirtyFile)(nil)
+
+// overlayDir is a directory with modifications beneath it: the uploader
+// recurses into it, seeing base children merged with store overrides.
+type overlayDir struct {
+	ov     *overlay
+	rec    store.Record
+	baseDE *snapshot.DirEntry // nil for locally created directories
+}
+
+func (d *overlayDir) Name() string { return d.rec.Name }
+func (d *overlayDir) Size() int64  { return 0 }
+func (d *overlayDir) IsDir() bool  { return true }
+func (d *overlayDir) Sys() any     { return nil }
+
+func (d *overlayDir) Mode() os.FileMode {
+	if d.baseDE != nil {
+		return os.FileMode(d.baseDE.Permissions) | os.ModeDir //nolint:gosec
+	}
+
+	if d.rec.Mode != 0 {
+		return os.FileMode(d.rec.Mode) | os.ModeDir
+	}
+
+	return 0o755 | os.ModeDir
+}
+
+func (d *overlayDir) ModTime() time.Time {
+	if d.baseDE != nil {
+		return d.baseDE.ModTime.ToTime()
+	}
+
+	return d.rec.ModTime
+}
+
+func (d *overlayDir) Owner() fs.OwnerInfo {
+	if d.baseDE != nil {
+		return fs.OwnerInfo{UserID: d.baseDE.UserID, GroupID: d.baseDE.GroupID}
+	}
+
+	return fs.OwnerInfo{}
+}
+
+func (d *overlayDir) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
+func (d *overlayDir) LocalFilesystemPath() string { return "" }
+func (d *overlayDir) Close()                      {}
+
+func (d *overlayDir) DirEntryOrNil(_ context.Context) (*snapshot.DirEntry, error) {
+	return nil, nil // modified beneath: force the uploader to recurse
+}
+
+func (d *overlayDir) SupportsMultipleIterations() bool { return true }
+
+func (d *overlayDir) Child(ctx context.Context, name string) (fs.Entry, error) {
+	return fs.IterateEntriesAndFindChild(ctx, d, name) //nolint:wrapcheck
+}
+
+func (d *overlayDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+	entries, err := d.buildEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return fs.StaticIterator(entries, nil), nil
+}
+
+func (d *overlayDir) buildEntries(ctx context.Context) ([]fs.Entry, error) {
+	overridden := map[string]bool{} // names served from the store
+	tombstoned := d.ov.st.TombstonesUnder(d.rec.ID)
+
+	var entries []fs.Entry
+
+	// store children (registered, dirty, created, renamed-in)
+	for _, rec := range d.ov.st.ChildrenOf(d.rec.ID) {
+		overridden[rec.Name] = true
+
+		e, err := d.ov.entryForRecord(rec)
+		if err != nil {
+			return nil, err
+		}
+
+		entries = append(entries, e)
+	}
+
+	// base children not overridden or tombstoned
+	if d.baseDE != nil {
+		baseJSON, err := EncodeDirEntry(d.baseDE)
+		if err != nil {
+			return nil, err
+		}
+
+		children, err := (&Repo{rep: d.ov.rep}).ReadDir(ctx, baseJSON)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, childJSON := range children {
+			de, err := DecodeDirEntry(childJSON)
+			if err != nil {
+				return nil, err
+			}
+
+			if overridden[de.Name] || tombstoned[de.Name] {
+				continue
+			}
+
+			entries = append(entries, d.ov.entryForBase(de))
+		}
+	}
+
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	return entries, nil
+}
+
+// entryForBase wraps an untouched base child.
+func (ov *overlay) entryForBase(de *snapshot.DirEntry) fs.Entry {
+	switch de.Type {
+	case snapshot.EntryTypeDirectory:
+		return &cleanDir{deBacked{de}, ov}
+	case snapshot.EntryTypeSymlink:
+		return &cleanSymlink{deBacked{de}, ov}
+	default:
+		return &cleanFile{deBacked{de}, ov}
+	}
+}
+
+// entryForRecord wraps a store record (which may still be clean, e.g. merely
+// registered during enumeration).
+func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
+	if rec.Type == string(snapshot.EntryTypeDirectory) {
+		var baseDE *snapshot.DirEntry
+
+		if rec.Base != nil {
+			de, err := DecodeDirEntry(rec.Base)
+			if err != nil {
+				return nil, err
+			}
+
+			de.Name = rec.Name // renames adjust the presented name
+
+			if !ov.dirtyDirs[rec.ID] {
+				return &cleanDir{deBacked{de}, ov}, nil
+			}
+
+			baseDE = de
+		}
+
+		return &overlayDir{ov: ov, rec: rec, baseDE: baseDE}, nil
+	}
+
+	if rec.Dirty {
+		return &dirtyFile{rec: rec, path: filepath.Join(ov.st.DeltaDir(), rec.ContentFile), ov: ov}, nil
+	}
+
+	if rec.Base == nil {
+		return nil, errors.Errorf("record %q has neither base nor content", rec.ID)
+	}
+
+	de, err := DecodeDirEntry(rec.Base)
+	if err != nil {
+		return nil, err
+	}
+
+	de.Name = rec.Name
+
+	if rec.Type == string(snapshot.EntryTypeSymlink) {
+		return &cleanSymlink{deBacked{de}, ov}, nil
+	}
+
+	return &cleanFile{deBacked{de}, ov}, nil
+}
+
+var (
+	_ fs.Directory              = (*overlayDir)(nil)
+	_ snapshot.HasDirEntryOrNil = (*overlayDir)(nil)
+)

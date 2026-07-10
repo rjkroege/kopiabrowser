@@ -125,14 +125,22 @@ func TestListSnapshotManifests(t *testing.T) {
 		}
 	}
 
-	// empty source lists everything; the test repo has one source only
+	// empty source lists everything — at least the fixture manifests (write-path
+	// tests may add manifests under throwaway sources in the shared repo)
 	all, err := r.ListSnapshotManifests(ctx, "")
 	if err != nil {
 		t.Fatalf("ListSnapshotManifests(all): %v", err)
 	}
 
-	if len(all) != len(infos) {
-		t.Errorf("all-sources count = %d, want %d", len(all), len(infos))
+	allIDs := map[string]bool{}
+	for _, m := range all {
+		allIDs[m.ID] = true
+	}
+
+	for _, m := range infos {
+		if !allIDs[m.ID] {
+			t.Errorf("all-sources listing missing fixture manifest %s", m.ID)
+		}
 	}
 }
 

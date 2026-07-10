@@ -1,0 +1,1137 @@
+// Package store implements the KopiaBrowser metadata/delta store
+// (design.md §5.1). bbolt is the canonical store; memory holds only the
+// pending-write overlay (mutations not yet drained) and the modified set
+// (IDs of records that change the base snapshot), so footprint is
+// O(un-snapshotted delta + un-drained writes) regardless of how many items
+// FileProvider has enumerated. Reads consult the overlay, then a bbolt
+// point read (mmap — the OS page cache is the LRU). Mutations update the
+// overlay, place dirty content in the delta area first, and return; a drain
+// goroutine batches outstanding entries into bbolt transactions. Dirty
+// content always reaches the delta area *before* the overlay mutation, so
+// after a crash the store may lag but never leads — Open runs a reconcile
+// pass that re-marks orphaned dirty content.
+package store
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pkg/errors"
+	bolt "go.etcd.io/bbolt"
+
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+)
+
+// RootID is the fixed item ID of the domain root.
+const RootID = "root"
+
+// Buckets. items and children are written in the same drain batch so the
+// index stays transactionally consistent with the records; modified persists
+// the small "changes the base snapshot" set so open never scans items.
+var (
+	bucketItems    = []byte("items")
+	bucketChildren = []byte("children")
+	bucketModified = []byte("modified")
+	bucketMeta     = []byte("meta")
+)
+
+// Record is the stored state of one item. Base placement (BaseParentID plus
+// the name inside Base) is where the item sits in the base snapshot;
+// ParentID/Name is where it sits now.
+type Record struct {
+	ID           string          `json:"id"`
+	ParentID     string          `json:"parent"`
+	Name         string          `json:"name"`
+	Type         string          `json:"type"` // snapshot.EntryType
+	Base         json.RawMessage `json:"base,omitempty"`
+	BaseParentID string          `json:"baseParent,omitempty"`
+	Dirty        bool            `json:"dirty,omitempty"`
+	Tombstone    bool            `json:"tombstone,omitempty"`
+	ContentFile  string          `json:"contentFile,omitempty"` // basename in delta dir
+	Size         int64           `json:"size,omitempty"`
+	Mode         uint32          `json:"mode,omitempty"`
+	ModTime      time.Time       `json:"modTime,omitempty"`
+	Generation   uint64          `json:"gen,omitempty"`
+}
+
+// baseName extracts the name recorded inside the base DirEntry.
+func (rec *Record) baseName() string {
+	if rec.Base == nil {
+		return ""
+	}
+
+	var de struct {
+		Name string `json:"name"`
+	}
+
+	if err := json.Unmarshal(rec.Base, &de); err != nil {
+		return ""
+	}
+
+	return de.Name
+}
+
+// Modified reports whether this record changes anything relative to the base
+// snapshot (content, existence, or placement).
+func (rec *Record) Modified() bool {
+	if rec.Dirty || rec.Tombstone || rec.Base == nil {
+		return true
+	}
+
+	return rec.ParentID != rec.BaseParentID || rec.Name != rec.baseName()
+}
+
+type pendingRecord struct {
+	rec     *Record // nil when deleted
+	deleted bool
+	seq     uint64
+}
+
+type pendingChild struct {
+	itemID  string
+	removed bool
+	seq     uint64
+}
+
+type pendingMeta struct {
+	seq uint64
+}
+
+// Store is the metadata/delta store for one domain.
+type Store struct {
+	db       *bolt.DB
+	deltaDir string
+	rec      *stats.Recorder
+
+	mu    sync.Mutex
+	qcond *sync.Cond
+
+	// pending-write overlay: shadows bbolt until drained, then swept
+	pendingRecords  map[string]pendingRecord
+	pendingChildren map[string]pendingChild // key: parentID␀name
+	pendingMetaKeys map[string]pendingMeta
+
+	modified map[string]bool   // itemIDs whose record.Modified() is true
+	meta     map[string]string // cached whole (a handful of keys)
+
+	idSeq uint64 // item ID allocation counter (persisted as meta "seq")
+
+	seqCounter   uint64 // mutation sequence
+	persistedSeq uint64
+
+	drainDisabled bool // test hook: simulate crash before persistence
+	closing       bool
+
+	wg sync.WaitGroup
+}
+
+// Open opens (creating if necessary) the store in dir; the bbolt database is
+// dir/store.bbolt and dirty content lives in dir/delta/. rec may be nil.
+func Open(dir string, rec *stats.Recorder) (*Store, error) {
+	deltaDir := filepath.Join(dir, "delta")
+	if err := os.MkdirAll(deltaDir, 0o700); err != nil {
+		return nil, errors.Wrap(err, "creating delta dir")
+	}
+
+	db, err := bolt.Open(filepath.Join(dir, "store.bbolt"), 0o600, &bolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		return nil, errors.Wrap(err, "opening bbolt")
+	}
+
+	s := &Store{
+		db:              db,
+		deltaDir:        deltaDir,
+		rec:             rec,
+		pendingRecords:  map[string]pendingRecord{},
+		pendingChildren: map[string]pendingChild{},
+		pendingMetaKeys: map[string]pendingMeta{},
+		modified:        map[string]bool{},
+		meta:            map[string]string{},
+	}
+	s.qcond = sync.NewCond(&s.mu)
+
+	if err := s.load(); err != nil {
+		db.Close() //nolint:errcheck
+		return nil, err
+	}
+
+	if err := s.reconcile(); err != nil {
+		db.Close() //nolint:errcheck
+		return nil, err
+	}
+
+	s.wg.Add(1)
+
+	go s.drainLoop()
+
+	return s, nil
+}
+
+// load reads the small persistent state (meta, modified set) — never the
+// items bucket, whose size is unbounded.
+func (s *Store) load() error {
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		for _, b := range [][]byte{bucketItems, bucketChildren, bucketModified, bucketMeta} {
+			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+				return errors.Wrapf(err, "creating bucket %s", b)
+			}
+		}
+
+		if err := tx.Bucket(bucketMeta).ForEach(func(k, v []byte) error {
+			s.meta[string(k)] = string(v)
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		return tx.Bucket(bucketModified).ForEach(func(k, _ []byte) error {
+			s.modified[string(k)] = true
+			return nil
+		})
+	})
+	if err != nil {
+		return errors.Wrap(err, "loading store state")
+	}
+
+	if v, ok := s.meta["seq"]; ok {
+		n, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return errors.Wrap(err, "parsing seq")
+		}
+
+		s.idSeq = n
+	}
+
+	return nil
+}
+
+// ---------------------------------------------------------------- reads
+
+// getLocked returns a copy of the record: pending overlay first, then bbolt.
+func (s *Store) getLocked(itemID string) (Record, bool) {
+	if p, ok := s.pendingRecords[itemID]; ok {
+		if p.deleted {
+			return Record{}, false
+		}
+
+		return *p.rec, true
+	}
+
+	var rec Record
+
+	found := false
+
+	err := s.db.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket(bucketItems).Get([]byte(itemID))
+		if v == nil {
+			return nil
+		}
+
+		if err := json.Unmarshal(v, &rec); err != nil {
+			return errors.Wrap(err, "decoding record")
+		}
+
+		found = true
+
+		return nil
+	})
+	if err != nil || !found {
+		return Record{}, false
+	}
+
+	return rec, true
+}
+
+func childKey(parentID, name string) string {
+	return parentID + "\x00" + name
+}
+
+func (s *Store) childIDLocked(parentID, name string) (string, bool) {
+	if p, ok := s.pendingChildren[childKey(parentID, name)]; ok {
+		if p.removed {
+			return "", false
+		}
+
+		return p.itemID, true
+	}
+
+	var id string
+
+	err := s.db.View(func(tx *bolt.Tx) error {
+		if v := tx.Bucket(bucketChildren).Get([]byte(childKey(parentID, name))); v != nil {
+			id = string(v)
+		}
+
+		return nil
+	})
+	if err != nil || id == "" {
+		return "", false
+	}
+
+	return id, true
+}
+
+// ---------------------------------------------------------------- writes
+
+func (s *Store) putRecordLocked(rec *Record) {
+	s.seqCounter++
+	s.pendingRecords[rec.ID] = pendingRecord{rec: rec, seq: s.seqCounter}
+
+	if rec.Modified() {
+		s.modified[rec.ID] = true
+	} else {
+		delete(s.modified, rec.ID)
+	}
+
+	s.qcond.Broadcast()
+}
+
+func (s *Store) deleteRecordLocked(itemID string) {
+	s.seqCounter++
+	s.pendingRecords[itemID] = pendingRecord{deleted: true, seq: s.seqCounter}
+	delete(s.modified, itemID)
+	s.qcond.Broadcast()
+}
+
+func (s *Store) setChildLocked(parentID, name, itemID string) {
+	s.seqCounter++
+	s.pendingChildren[childKey(parentID, name)] = pendingChild{itemID: itemID, seq: s.seqCounter}
+	s.qcond.Broadcast()
+}
+
+func (s *Store) removeChildLocked(parentID, name string) {
+	s.seqCounter++
+	s.pendingChildren[childKey(parentID, name)] = pendingChild{removed: true, seq: s.seqCounter}
+	s.qcond.Broadcast()
+}
+
+func (s *Store) setMetaLocked(key, value string) {
+	s.seqCounter++
+	s.meta[key] = value
+	s.pendingMetaKeys[key] = pendingMeta{seq: s.seqCounter}
+	s.qcond.Broadcast()
+}
+
+// ---------------------------------------------------------------- drain
+
+func (s *Store) drainLoop() {
+	defer s.wg.Done()
+
+	for {
+		s.mu.Lock()
+
+		for (!s.havePendingLocked() || s.drainDisabled) && !s.closing {
+			s.qcond.Wait()
+		}
+
+		if s.closing && (!s.havePendingLocked() || s.drainDisabled) {
+			s.mu.Unlock()
+			return
+		}
+
+		cutoff := s.seqCounter
+		recs, children, metas := s.snapshotPendingLocked(cutoff)
+		s.mu.Unlock()
+
+		err := s.db.Update(func(tx *bolt.Tx) error {
+			items, childIdx, modified, meta :=
+				tx.Bucket(bucketItems), tx.Bucket(bucketChildren), tx.Bucket(bucketModified), tx.Bucket(bucketMeta)
+
+			for id, p := range recs {
+				if p.deleted {
+					if err := items.Delete([]byte(id)); err != nil {
+						return errors.Wrap(err, "deleting record")
+					}
+
+					if err := modified.Delete([]byte(id)); err != nil {
+						return errors.Wrap(err, "deleting modified mark")
+					}
+
+					continue
+				}
+
+				data, err := json.Marshal(p.rec)
+				if err != nil {
+					return errors.Wrap(err, "marshaling record")
+				}
+
+				if err := items.Put([]byte(id), data); err != nil {
+					return errors.Wrap(err, "putting record")
+				}
+
+				if p.rec.Modified() {
+					err = modified.Put([]byte(id), []byte{1})
+				} else {
+					err = modified.Delete([]byte(id))
+				}
+
+				if err != nil {
+					return errors.Wrap(err, "updating modified mark")
+				}
+			}
+
+			for key, p := range children {
+				var err error
+
+				if p.removed {
+					err = childIdx.Delete([]byte(key))
+				} else {
+					err = childIdx.Put([]byte(key), []byte(p.itemID))
+				}
+
+				if err != nil {
+					return errors.Wrap(err, "updating children index")
+				}
+			}
+
+			for key, value := range metas {
+				if err := meta.Put([]byte(key), []byte(value)); err != nil {
+					return errors.Wrap(err, "putting meta")
+				}
+			}
+
+			return nil
+		})
+
+		s.rec.Event("store", map[string]any{
+			"op":    "drain",
+			"batch": len(recs) + len(children) + len(metas),
+			"err":   errString(err),
+		})
+
+		s.mu.Lock()
+
+		if err == nil {
+			s.sweepPendingLocked(cutoff)
+
+			if cutoff > s.persistedSeq {
+				s.persistedSeq = cutoff
+			}
+		}
+
+		s.qcond.Broadcast()
+		s.mu.Unlock()
+
+		if err != nil {
+			// bbolt write failed (disk full, …): back off; overlay keeps state
+			time.Sleep(time.Second)
+		}
+	}
+}
+
+func (s *Store) havePendingLocked() bool {
+	return len(s.pendingRecords)+len(s.pendingChildren)+len(s.pendingMetaKeys) > 0
+}
+
+func (s *Store) snapshotPendingLocked(cutoff uint64) (map[string]pendingRecord, map[string]pendingChild, map[string]string) {
+	recs := make(map[string]pendingRecord)
+	children := make(map[string]pendingChild)
+	metas := make(map[string]string)
+
+	for id, p := range s.pendingRecords {
+		if p.seq <= cutoff {
+			if p.rec != nil {
+				cp := *p.rec
+				p.rec = &cp
+			}
+
+			recs[id] = p
+		}
+	}
+
+	for key, p := range s.pendingChildren {
+		if p.seq <= cutoff {
+			children[key] = p
+		}
+	}
+
+	for key, p := range s.pendingMetaKeys {
+		if p.seq <= cutoff {
+			metas[key] = s.meta[key]
+		}
+	}
+
+	return recs, children, metas
+}
+
+func (s *Store) sweepPendingLocked(cutoff uint64) {
+	for id, p := range s.pendingRecords {
+		if p.seq <= cutoff {
+			delete(s.pendingRecords, id)
+		}
+	}
+
+	for key, p := range s.pendingChildren {
+		if p.seq <= cutoff {
+			delete(s.pendingChildren, key)
+		}
+	}
+
+	for key, p := range s.pendingMetaKeys {
+		if p.seq <= cutoff {
+			delete(s.pendingMetaKeys, key)
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	return err.Error()
+}
+
+// Flush blocks until every mutation made before the call is persisted.
+func (s *Store) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	target := s.seqCounter
+
+	for s.persistedSeq < target && !s.drainDisabled {
+		s.qcond.Wait()
+	}
+}
+
+// Close flushes and closes the store.
+func (s *Store) Close() error {
+	s.Flush()
+
+	s.mu.Lock()
+	s.closing = true
+	s.qcond.Broadcast()
+	s.mu.Unlock()
+
+	s.wg.Wait()
+
+	return errors.Wrap(s.db.Close(), "closing bbolt")
+}
+
+// DisableDrainForTesting simulates a crash window: mutations stay in the
+// overlay (and in the delta area) but are never persisted to bbolt.
+func (s *Store) DisableDrainForTesting() {
+	s.mu.Lock()
+	s.drainDisabled = true
+	s.qcond.Broadcast()
+	s.mu.Unlock()
+}
+
+// CloseAbruptlyForTesting closes the database without draining the queue.
+func (s *Store) CloseAbruptlyForTesting() error {
+	s.mu.Lock()
+	s.closing = true
+	s.drainDisabled = true
+	s.qcond.Broadcast()
+	s.mu.Unlock()
+
+	s.wg.Wait()
+
+	return errors.Wrap(s.db.Close(), "closing bbolt")
+}
+
+// ---------------------------------------------------------------- reconcile
+
+// reconcile scans the delta area for content the KV state doesn't know about
+// (crash between content write and queue drain) and re-marks it dirty. Cost
+// is O(dirty files), not O(store).
+func (s *Store) reconcile() error {
+	entries, err := os.ReadDir(s.deltaDir)
+	if err != nil {
+		return errors.Wrap(err, "scanning delta dir")
+	}
+
+	best := map[string]uint64{} // newest generation per item
+
+	for _, e := range entries {
+		id, gen, ok := parseContentName(e.Name())
+		if !ok {
+			continue
+		}
+
+		if gen > best[id] {
+			best[id] = gen
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id, gen := range best {
+		name := contentName(id, gen)
+
+		// drop superseded generations
+		for _, e := range entries {
+			if eid, egen, ok := parseContentName(e.Name()); ok && eid == id && egen < gen {
+				os.Remove(filepath.Join(s.deltaDir, e.Name())) //nolint:errcheck
+			}
+		}
+
+		rec, ok := s.getLocked(id)
+		if !ok {
+			s.rec.Event("reconcile", map[string]any{"result": "orphan", "content": name})
+			continue // no placement information; keep the file for manual recovery
+		}
+
+		if rec.Dirty && rec.ContentFile == name {
+			continue // consistent
+		}
+
+		fi, err := os.Stat(filepath.Join(s.deltaDir, name))
+		if err != nil {
+			return errors.Wrap(err, "stat during reconcile")
+		}
+
+		rec.Dirty = true
+		rec.ContentFile = name
+		rec.Size = fi.Size()
+		rec.ModTime = fi.ModTime().UTC()
+
+		if gen > rec.Generation {
+			rec.Generation = gen
+		}
+
+		s.putRecordLocked(&rec)
+		s.rec.Event("reconcile", map[string]any{"result": "remarked-dirty", "item": id})
+	}
+
+	return nil
+}
+
+func contentName(id string, gen uint64) string {
+	return fmt.Sprintf("%s.%d", id, gen)
+}
+
+func parseContentName(name string) (string, uint64, bool) {
+	i := strings.LastIndexByte(name, '.')
+	if i <= 0 {
+		return "", 0, false
+	}
+
+	gen, err := strconv.ParseUint(name[i+1:], 10, 64)
+	if err != nil {
+		return "", 0, false
+	}
+
+	return name[:i], gen, true
+}
+
+// ---------------------------------------------------------------- mutations
+
+func (s *Store) nextIDLocked() string {
+	s.idSeq++
+	s.setMetaLocked("seq", strconv.FormatUint(s.idSeq, 10))
+
+	return fmt.Sprintf("i%d", s.idSeq)
+}
+
+// Hydrate installs the base snapshot root (placeholder-compatible DirEntry
+// JSON). Idempotent; the root item has the fixed ID RootID.
+func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string) error {
+	var de struct {
+		Name string `json:"name"`
+	}
+
+	if err := json.Unmarshal(rootDirEntryJSON, &de); err != nil {
+		return errors.Wrap(err, "decoding root DirEntry")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(RootID)
+	if !ok {
+		rec = Record{ID: RootID, Type: string(snapshot.EntryTypeDirectory)}
+	}
+
+	rec.Name = de.Name
+	rec.Base = append(json.RawMessage(nil), rootDirEntryJSON...)
+	rec.BaseParentID = ""
+	rec.ParentID = ""
+
+	s.putRecordLocked(&rec)
+	s.setMetaLocked("baseManifest", manifestID)
+
+	return nil
+}
+
+// SetMeta stores a metadata key (sync anchor, base manifest, …).
+func (s *Store) SetMeta(key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setMetaLocked(key, value)
+}
+
+// GetMeta reads a metadata key.
+func (s *Store) GetMeta(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.meta[key]
+}
+
+// Register ensures a record exists for the base snapshot entry (placeholder
+// JSON) under parentID and returns its item ID. Called during enumeration;
+// registering an already-known (parent, name) returns the existing ID.
+func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
+	var de struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+
+	if err := json.Unmarshal(dirEntryJSON, &de); err != nil {
+		return "", errors.Wrap(err, "decoding DirEntry")
+	}
+
+	if de.Name == "" {
+		return "", errors.New("DirEntry has no name")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.getLocked(parentID); !ok {
+		return "", errors.Errorf("unknown parent %q", parentID)
+	}
+
+	if id, ok := s.childIDLocked(parentID, de.Name); ok {
+		return id, nil
+	}
+
+	rec := &Record{
+		ID:           s.nextIDLocked(),
+		ParentID:     parentID,
+		Name:         de.Name,
+		Type:         de.Type,
+		Base:         append(json.RawMessage(nil), dirEntryJSON...),
+		BaseParentID: parentID,
+	}
+
+	s.putRecordLocked(rec)
+	s.setChildLocked(parentID, de.Name, rec.ID)
+
+	return rec.ID, nil
+}
+
+// CreateFile creates a new local file under parentID with the given content.
+// The content is durable in the delta area before the metadata is visible.
+func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.FileMode, modTime time.Time) (string, error) {
+	s.mu.Lock()
+
+	if _, ok := s.getLocked(parentID); !ok {
+		s.mu.Unlock()
+		return "", errors.Errorf("unknown parent %q", parentID)
+	}
+
+	if _, ok := s.childIDLocked(parentID, name); ok {
+		s.mu.Unlock()
+		return "", errors.Errorf("%q already exists under %q", name, parentID)
+	}
+
+	rec := &Record{
+		ID:         s.nextIDLocked(),
+		ParentID:   parentID,
+		Name:       name,
+		Type:       string(snapshot.EntryTypeFile),
+		Mode:       uint32(mode.Perm()),
+		ModTime:    modTime.UTC(),
+		Generation: 1,
+	}
+
+	s.mu.Unlock()
+
+	contentFile, size, err := s.writeContent(rec.ID, rec.Generation, content)
+	if err != nil {
+		return "", err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.childIDLocked(parentID, name); ok {
+		os.Remove(filepath.Join(s.deltaDir, contentFile)) //nolint:errcheck
+		return "", errors.Errorf("%q already exists under %q", name, parentID)
+	}
+
+	rec.Dirty = true
+	rec.ContentFile = contentFile
+	rec.Size = size
+	s.putRecordLocked(rec)
+	s.setChildLocked(parentID, name, rec.ID)
+
+	return rec.ID, nil
+}
+
+// CreateDir creates a new local directory under parentID.
+func (s *Store) CreateDir(parentID, name string, mode os.FileMode, modTime time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.getLocked(parentID); !ok {
+		return "", errors.Errorf("unknown parent %q", parentID)
+	}
+
+	if _, ok := s.childIDLocked(parentID, name); ok {
+		return "", errors.Errorf("%q already exists under %q", name, parentID)
+	}
+
+	rec := &Record{
+		ID:       s.nextIDLocked(),
+		ParentID: parentID,
+		Name:     name,
+		Type:     string(snapshot.EntryTypeDirectory),
+		Mode:     uint32(mode.Perm()),
+		ModTime:  modTime.UTC(),
+	}
+
+	s.putRecordLocked(rec)
+	s.setChildLocked(parentID, name, rec.ID)
+
+	return rec.ID, nil
+}
+
+func (s *Store) writeContent(itemID string, gen uint64, content io.Reader) (string, int64, error) {
+	name := contentName(itemID, gen)
+	path := filepath.Join(s.deltaDir, name)
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", 0, errors.Wrap(err, "creating delta content")
+	}
+
+	size, err := io.Copy(f, content)
+	if err != nil {
+		f.Close() //nolint:errcheck
+		return "", 0, errors.Wrap(err, "writing delta content")
+	}
+
+	if err := f.Sync(); err != nil {
+		f.Close() //nolint:errcheck
+		return "", 0, errors.Wrap(err, "syncing delta content")
+	}
+
+	if err := f.Close(); err != nil {
+		return "", 0, errors.Wrap(err, "closing delta content")
+	}
+
+	return name, size, nil
+}
+
+// UpdateContent replaces the item's content (marks it dirty). The content is
+// durable in the delta area before the metadata mutation is applied.
+func (s *Store) UpdateContent(itemID string, content io.Reader, modTime time.Time) error {
+	s.mu.Lock()
+
+	rec, ok := s.getLocked(itemID)
+
+	switch {
+	case !ok || rec.Tombstone:
+		s.mu.Unlock()
+		return errors.Errorf("unknown item %q", itemID)
+	case rec.Type != string(snapshot.EntryTypeFile):
+		s.mu.Unlock()
+		return errors.Errorf("item %q is not a file", itemID)
+	}
+
+	gen := rec.Generation + 1
+	oldContent := rec.ContentFile
+
+	s.mu.Unlock()
+
+	// content becomes durable before the metadata mutation is applied
+	contentFile, size, err := s.writeContent(itemID, gen, content)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok = s.getLocked(itemID)
+	if !ok {
+		os.Remove(filepath.Join(s.deltaDir, contentFile)) //nolint:errcheck
+		return errors.Errorf("item %q disappeared during update", itemID)
+	}
+
+	rec.Generation = gen
+	rec.Dirty = true
+	rec.ContentFile = contentFile
+	rec.Size = size
+	rec.ModTime = modTime.UTC()
+	s.putRecordLocked(&rec)
+
+	if oldContent != "" && oldContent != contentFile {
+		os.Remove(filepath.Join(s.deltaDir, oldContent)) //nolint:errcheck
+	}
+
+	return nil
+}
+
+// Rename moves an item to (newParentID, newName). For base-backed items the
+// old location is masked with a tombstone.
+func (s *Store) Rename(itemID, newParentID, newName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok || rec.Tombstone {
+		return errors.Errorf("unknown item %q", itemID)
+	}
+
+	if _, ok := s.getLocked(newParentID); !ok {
+		return errors.Errorf("unknown parent %q", newParentID)
+	}
+
+	if id, exists := s.childIDLocked(newParentID, newName); exists && id != itemID {
+		return errors.Errorf("%q already exists under %q", newName, newParentID)
+	}
+
+	// mask the base location if this record is still sitting on it
+	if rec.Base != nil && rec.ParentID == rec.BaseParentID && rec.Name == rec.baseName() {
+		ts := &Record{
+			ID:        s.nextIDLocked(),
+			ParentID:  rec.ParentID,
+			Name:      rec.Name,
+			Type:      rec.Type,
+			Tombstone: true,
+		}
+		s.putRecordLocked(ts)
+	}
+
+	s.removeChildLocked(rec.ParentID, rec.Name)
+	rec.ParentID = newParentID
+	rec.Name = newName
+	s.putRecordLocked(&rec)
+	s.setChildLocked(newParentID, newName, rec.ID)
+
+	return nil
+}
+
+// Delete removes an item: locally created records disappear; base-backed
+// records become tombstones masking the base entry.
+func (s *Store) Delete(itemID string) error {
+	if itemID == RootID {
+		return errors.New("cannot delete the root")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok || rec.Tombstone {
+		return errors.Errorf("unknown item %q", itemID)
+	}
+
+	if kids := s.childrenOfLocked(itemID); len(kids) > 0 {
+		return errors.Errorf("item %q has local children", itemID)
+	}
+
+	if rec.ContentFile != "" {
+		os.Remove(filepath.Join(s.deltaDir, rec.ContentFile)) //nolint:errcheck
+		rec.ContentFile = ""
+	}
+
+	s.removeChildLocked(rec.ParentID, rec.Name)
+
+	if rec.Base == nil {
+		s.deleteRecordLocked(itemID)
+		return nil
+	}
+
+	// return to base placement and tombstone it there
+	rec.ParentID = rec.BaseParentID
+	rec.Name = rec.baseName()
+	rec.Dirty = false
+	rec.Tombstone = true
+	s.putRecordLocked(&rec)
+
+	return nil
+}
+
+// ---------------------------------------------------------------- queries
+
+// Get returns a copy of the record.
+func (s *Store) Get(itemID string) (Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.getLocked(itemID)
+}
+
+// ChildID resolves (parentID, name) to an item ID for non-tombstone records.
+func (s *Store) ChildID(parentID, name string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.childIDLocked(parentID, name)
+}
+
+// childrenOfLocked merges the persisted children index with the pending
+// overlay for one parent. Cost is O(children of parent + pending overlay).
+func (s *Store) childrenOfLocked(parentID string) map[string]string {
+	out := map[string]string{}
+	prefix := []byte(parentID + "\x00")
+
+	s.db.View(func(tx *bolt.Tx) error { //nolint:errcheck
+		c := tx.Bucket(bucketChildren).Cursor()
+
+		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+			out[string(k[len(prefix):])] = string(v)
+		}
+
+		return nil
+	})
+
+	for key, p := range s.pendingChildren {
+		pid, name, ok := strings.Cut(key, "\x00")
+		if !ok || pid != parentID {
+			continue
+		}
+
+		if p.removed {
+			delete(out, name)
+		} else {
+			out[name] = p.itemID
+		}
+	}
+
+	return out
+}
+
+// ChildrenOf returns copies of the live (non-tombstone) records under a
+// parent that the store knows about.
+func (s *Store) ChildrenOf(parentID string) []Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	ids := s.childrenOfLocked(parentID)
+	out := make([]Record, 0, len(ids))
+
+	for _, id := range ids {
+		if rec, ok := s.getLocked(id); ok && !rec.Tombstone {
+			out = append(out, rec)
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+
+	return out
+}
+
+// ModifiedRecords returns copies of every record that changes the base
+// snapshot. Cost is O(delta), not O(store).
+func (s *Store) ModifiedRecords() []Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]Record, 0, len(s.modified))
+
+	for id := range s.modified {
+		if rec, ok := s.getLocked(id); ok {
+			out = append(out, rec)
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+
+	return out
+}
+
+// TombstonesUnder lists tombstoned names under a parent.
+func (s *Store) TombstonesUnder(parentID string) map[string]bool {
+	out := map[string]bool{}
+
+	for _, rec := range s.ModifiedRecords() {
+		if rec.Tombstone && rec.ParentID == parentID {
+			out[rec.Name] = true
+		}
+	}
+
+	return out
+}
+
+// DirtyCount returns the number of records that modify the base snapshot.
+func (s *Store) DirtyCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return len(s.modified)
+}
+
+// ContentPath returns the absolute path of the dirty content, or "".
+func (s *Store) ContentPath(rec *Record) string {
+	if rec.ContentFile == "" {
+		return ""
+	}
+
+	return filepath.Join(s.deltaDir, rec.ContentFile)
+}
+
+// DeltaDir returns the delta content directory.
+func (s *Store) DeltaDir() string {
+	return s.deltaDir
+}
+
+// CommitSnapshot atomically applies post-snapshot state: every item in
+// updates gets a fresh base DirEntry and its placement becomes the new base
+// placement; tombstones are dropped; delta content is released; the base
+// manifest advances.
+func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, manifestID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id, baseJSON := range updates {
+		rec, ok := s.getLocked(id)
+		if !ok {
+			return errors.Errorf("CommitSnapshot: unknown item %q", id)
+		}
+
+		rec.Base = append(json.RawMessage(nil), baseJSON...)
+		rec.BaseParentID = rec.ParentID
+		rec.Dirty = false
+
+		if rec.ContentFile != "" {
+			os.Remove(filepath.Join(s.deltaDir, rec.ContentFile)) //nolint:errcheck
+			rec.ContentFile = ""
+		}
+
+		s.putRecordLocked(&rec)
+	}
+
+	for _, id := range sortedKeys(s.modified) {
+		rec, ok := s.getLocked(id)
+		if !ok {
+			continue
+		}
+
+		if rec.Tombstone {
+			s.deleteRecordLocked(id)
+		}
+	}
+
+	s.setMetaLocked("baseManifest", manifestID)
+
+	return nil
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+
+	sort.Strings(out)
+
+	return out
+}

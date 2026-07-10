@@ -1,0 +1,408 @@
+package gokopiafp
+
+// Integration tests for the write path (P2): overlay + uploader
+// short-circuit + store commit, against the P0 test repository. Snapshots
+// are uploaded under unique throwaway sources so the shared fixture source
+// (and the P1 tests) stay untouched.
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
+)
+
+func uniqueSource(t *testing.T) string {
+	t.Helper()
+	return fmt.Sprintf("test@kopiabrowser:/p2/%s-%d", strings.ReplaceAll(t.Name(), "/", "_"), time.Now().UnixNano())
+}
+
+func newHydratedStore(t *testing.T, latest ManifestInfo) *store.Store {
+	t.Helper()
+
+	st, err := store.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	t.Cleanup(func() { st.Close() }) //nolint:errcheck
+
+	if err := st.Hydrate(latest.RootEntry, latest.ID); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+
+	return st
+}
+
+// registerPath walks base-tree path elements from the root, registering each
+// in the store, and returns the final element's item ID.
+func registerPath(t *testing.T, ctx context.Context, r *Repo, st *store.Store, rootJSON []byte, p string) string {
+	t.Helper()
+
+	parentID := store.RootID
+	cur := rootJSON
+
+	for _, elem := range strings.Split(p, "/") {
+		children, err := r.ReadDir(ctx, cur)
+		if err != nil {
+			t.Fatalf("ReadDir during register of %q: %v", p, err)
+		}
+
+		var childJSON []byte
+
+		for _, c := range children {
+			de, err := DecodeDirEntry(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if de.Name == elem {
+				childJSON = c
+				break
+			}
+		}
+
+		if childJSON == nil {
+			t.Fatalf("register %q: element %q not found", p, elem)
+		}
+
+		id, err := st.Register(parentID, childJSON)
+		if err != nil {
+			t.Fatalf("Register(%q): %v", elem, err)
+		}
+
+		parentID = id
+		cur = childJSON
+	}
+
+	return parentID
+}
+
+// flatten maps every path in a snapshot tree to "type obj size".
+func flatten(t *testing.T, ctx context.Context, r *Repo, rootJSON []byte) map[string]string {
+	t.Helper()
+
+	out := map[string]string{}
+
+	var walk func(prefix string, dirJSON []byte)
+
+	walk = func(prefix string, dirJSON []byte) {
+		children, err := r.ReadDir(ctx, dirJSON)
+		if err != nil {
+			t.Fatalf("ReadDir(%q): %v", prefix, err)
+		}
+
+		for _, c := range children {
+			de, err := DecodeDirEntry(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			p := path.Join(prefix, de.Name)
+			out[p] = fmt.Sprintf("%s %s %d", de.Type, de.ObjectID, de.FileSize)
+
+			if de.Type == snapshot.EntryTypeDirectory {
+				walk(p, c)
+			}
+		}
+	}
+
+	walk("", rootJSON)
+
+	return out
+}
+
+// diffTrees returns the sets of changed, added, and removed paths.
+func diffTrees(before, after map[string]string) (changed, added, removed []string) {
+	for p, v := range after {
+		if bv, ok := before[p]; !ok {
+			added = append(added, p)
+		} else if bv != v {
+			changed = append(changed, p)
+		}
+	}
+
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			removed = append(removed, p)
+		}
+	}
+
+	return changed, added, removed
+}
+
+func sortedEqual(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+
+	m := map[string]bool{}
+	for _, g := range got {
+		m[g] = true
+	}
+
+	for _, w := range want {
+		if !m[w] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func TestSnapshotOneDirtyFile(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+	id := registerPath(t, ctx, r, st, latest.RootEntry, "docs/notes/meeting-02.md")
+
+	newContent := "modified by P2 test\n"
+	if err := st.UpdateContent(id, strings.NewReader(newContent), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	src := uniqueSource(t)
+
+	res, err := r.CreateSnapshot(ctx, st, src, "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	// the short-circuit, asserted: nothing clean was opened, exactly the one
+	// dirty file was read, and clean reuse actually happened
+	if res.Counters.CleanFileOpens != 0 {
+		t.Errorf("CleanFileOpens = %d, want 0", res.Counters.CleanFileOpens)
+	}
+
+	if res.Counters.DirtyFileOpens != 1 {
+		t.Errorf("DirtyFileOpens = %d, want 1", res.Counters.DirtyFileOpens)
+	}
+
+	if res.Counters.CleanReuses == 0 {
+		t.Error("CleanReuses = 0, want > 0")
+	}
+
+	// the diff is exactly the edit (plus the ancestor directories)
+	changed, added, removed := diffTrees(
+		flatten(t, ctx, r, latest.RootEntry),
+		flatten(t, ctx, r, res.Manifest.RootEntry))
+
+	if !sortedEqual(changed, "docs", "docs/notes", "docs/notes/meeting-02.md") {
+		t.Errorf("changed = %v, want exactly [docs docs/notes docs/notes/meeting-02.md]", changed)
+	}
+
+	if len(added)+len(removed) != 0 {
+		t.Errorf("added = %v, removed = %v, want none", added, removed)
+	}
+
+	// content round-trips through the new snapshot
+	entry := lookup(t, ctx, r, res.Manifest.RootEntry, "docs/notes/meeting-02.md")
+	buf := make([]byte, len(newContent)+8)
+
+	n, err := r.ReadFile(ctx, entry, 0, buf)
+	if err != nil || string(buf[:n]) != newContent {
+		t.Errorf("new content = %q, %v; want %q", buf[:n], err, newContent)
+	}
+
+	// store committed: clean, base advanced, delta released
+	if got := st.DirtyCount(); got != 0 {
+		t.Errorf("DirtyCount after commit = %d, want 0", got)
+	}
+
+	rec, _ := st.Get(id)
+	newDE, err := DecodeDirEntry(rec.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	treeDE, err := DecodeDirEntry(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if newDE.ObjectID != treeDE.ObjectID {
+		t.Errorf("committed base ObjectID %v != tree ObjectID %v", newDE.ObjectID, treeDE.ObjectID)
+	}
+
+	if entries, _ := os.ReadDir(st.DeltaDir()); len(entries) != 0 {
+		t.Errorf("delta dir not empty after commit: %v", entries)
+	}
+
+	if got := st.GetMeta("baseManifest"); got != res.Manifest.ID {
+		t.Errorf("baseManifest = %q, want %q", got, res.Manifest.ID)
+	}
+
+	if infos, err := r.ListSnapshotManifests(ctx, src); err != nil || len(infos) != 1 {
+		t.Errorf("manifests for %q = %d, %v; want 1", src, len(infos), err)
+	}
+}
+
+// TestRenameCleanFileKeepsObjectID is the sharpest short-circuit proof: a
+// pure rename must produce a snapshot whose renamed entry carries the *same*
+// object ID without any content being opened.
+func TestRenameCleanFileKeepsObjectID(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+	id := registerPath(t, ctx, r, st, latest.RootEntry, "media/photo-01.jpg")
+
+	mediaID, _ := st.ChildID(store.RootID, "media")
+	if err := st.Rename(id, mediaID, "photo-renamed.jpg"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	res, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	if res.Counters.CleanFileOpens != 0 || res.Counters.DirtyFileOpens != 0 {
+		t.Errorf("opens = %d clean / %d dirty, want 0 / 0",
+			res.Counters.CleanFileOpens, res.Counters.DirtyFileOpens)
+	}
+
+	before := flatten(t, ctx, r, latest.RootEntry)
+	after := flatten(t, ctx, r, res.Manifest.RootEntry)
+
+	if _, ok := after["media/photo-01.jpg"]; ok {
+		t.Error("old name still present after rename")
+	}
+
+	oldDesc, newDesc := before["media/photo-01.jpg"], after["media/photo-renamed.jpg"]
+	if newDesc == "" || oldDesc != newDesc {
+		t.Errorf("renamed entry = %q, want same type/obj/size as original %q", newDesc, oldDesc)
+	}
+}
+
+func TestDeleteAndCreate(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+
+	// delete a base file
+	delID := registerPath(t, ctx, r, st, latest.RootEntry, "empty.txt")
+	if err := st.Delete(delID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	// create a directory with a file in it
+	dirID, err := st.CreateDir(store.RootID, "p2new", 0o755, time.Now())
+	if err != nil {
+		t.Fatalf("CreateDir: %v", err)
+	}
+
+	created := "hello from p2\n"
+	if _, err := st.CreateFile(dirID, "hello.txt", strings.NewReader(created), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	res, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	if res.Counters.CleanFileOpens != 0 || res.Counters.DirtyFileOpens != 1 {
+		t.Errorf("opens = %d clean / %d dirty, want 0 / 1",
+			res.Counters.CleanFileOpens, res.Counters.DirtyFileOpens)
+	}
+
+	changed, added, removed := diffTrees(
+		flatten(t, ctx, r, latest.RootEntry),
+		flatten(t, ctx, r, res.Manifest.RootEntry))
+
+	if !sortedEqual(added, "p2new", "p2new/hello.txt") {
+		t.Errorf("added = %v, want [p2new p2new/hello.txt]", added)
+	}
+
+	if !sortedEqual(removed, "empty.txt") {
+		t.Errorf("removed = %v, want [empty.txt]", removed)
+	}
+
+	if len(changed) != 0 {
+		t.Errorf("changed = %v, want none (all edits are adds/removes at the root)", changed)
+	}
+
+	entry := lookup(t, ctx, r, res.Manifest.RootEntry, "p2new/hello.txt")
+	buf := make([]byte, 64)
+
+	n, err := r.ReadFile(ctx, entry, 0, buf)
+	if err != nil || string(buf[:n]) != created {
+		t.Errorf("created content = %q, %v; want %q", buf[:n], err, created)
+	}
+
+	if got := st.DirtyCount(); got != 0 {
+		t.Errorf("DirtyCount after commit = %d, want 0", got)
+	}
+}
+
+// TestSnapshotStatsLogged wires a real stats.Recorder through CreateSnapshot
+// and checks the §9.1 contract: an ndjson event and a queryable aggregate.
+func TestSnapshotStatsLogged(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+	id := registerPath(t, ctx, r, st, latest.RootEntry, "README.txt")
+
+	if err := st.UpdateContent(id, strings.NewReader("stats test\n"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	statsDir := t.TempDir()
+
+	rec, err := stats.New(statsDir)
+	if err != nil {
+		t.Fatalf("stats.New: %v", err)
+	}
+	defer rec.Close() //nolint:errcheck
+
+	if _, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "unit-test", rec); err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	agg := rec.Aggregates()
+	if agg["snapshot"].Count != 1 {
+		t.Errorf("snapshot aggregate count = %d, want 1", agg["snapshot"].Count)
+	}
+
+	if agg["snapshot"].Sums["files_hashed"] != 1 {
+		t.Errorf("files_hashed sum = %v, want 1", agg["snapshot"].Sums["files_hashed"])
+	}
+
+	data, err := os.ReadFile(statsDir + "/events.ndjson")
+	if err != nil {
+		t.Fatalf("reading events.ndjson: %v", err)
+	}
+
+	line := string(data)
+	if !strings.Contains(line, `"kind":"snapshot"`) || !strings.Contains(line, `"trigger":"unit-test"`) {
+		t.Errorf("events.ndjson missing snapshot event: %q", line)
+	}
+}
