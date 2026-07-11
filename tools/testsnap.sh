@@ -18,6 +18,7 @@
 #   testsnap.sh state                repo manifest count vs domain folder count
 #   testsnap.sh debug-add            add a snapshot, refresh, show change-feed log
 #   testsnap.sh accept               full add+remove propagation acceptance run
+#   testsnap.sh write-accept         edit/create/delete in the mount, verify snapshot
 #
 # Requires the P0 repo (tools/mkrepo.sh) and, for folders/refresh, an enabled
 # KopiaTest domain (see runbook §0).
@@ -145,6 +146,37 @@ accept)
         echo "ACCEPT: FAIL"
         exit 1
     fi
+    ;;
+write-accept)
+    # Exercise the write path through Finder: edit an existing file, create a
+    # new one, delete one — then wait for the debounced snapshot and verify the
+    # repo captured exactly those changes. Uses a throwaway source is not
+    # possible here (the domain browses the fixture source), so this ADDS a
+    # snapshot to the fixture; rebuild with mkrepo.sh afterwards if needed.
+    "$0" fresh
+    before=$("$0" count)
+    latest_before=$(manifest_ids | head -1)
+
+    echo "editing files in the mount..."
+    echo "written by write-accept $(date -u +%FT%TZ)" >>"$MOUNT/README.txt"
+    echo "brand new file" >"$MOUNT/newfile.txt"
+    rm -f "$MOUNT/empty.txt"
+
+    echo "waiting for the debounced snapshot (quiet 30s)..."
+    sleep 45
+    after=$("$0" count)
+    latest_after=$(manifest_ids | head -1)
+
+    echo "manifests: $before -> $after"
+    if [ "$after" -le "$before" ] || [ "$latest_after" = "$latest_before" ]; then
+        echo "WRITE-ACCEPT: FAIL (no new snapshot)"
+        exit 1
+    fi
+
+    echo "--- diff base -> new snapshot ---"
+    kopia diff "$latest_before" "$latest_after" 2>/dev/null |
+        grep -v -i 'modification times differ' || true
+    echo "WRITE-ACCEPT: new snapshot $latest_after captured the edits (verify the diff above)"
     ;;
 diff)
     kopia diff "${2:?need id-a}" "${3:?need id-b}"

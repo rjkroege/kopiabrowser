@@ -128,7 +128,20 @@ tools/testsnap.sh refresh        # drive the app "Refresh" (working-set poll)
 tools/testsnap.sh fresh          # remove & re-add the domain from a clean slate
 tools/testsnap.sh debug-add      # add + refresh + print the change-feed log line
 tools/testsnap.sh accept         # full add+remove propagation acceptance (asserts PASS)
+tools/testsnap.sh write-accept   # edit/create/delete in the mount, verify snapshot (P7)
 ```
+
+**Write path (P7).** Edits in the mounted domain flow createItem/modifyItem/
+deleteItem → Go delta store → a debounced snapshot (30 s quiet, 5 min cap, plus
+flush on session close). `write-accept` exercises all three and checks the new
+snapshot's `kopia diff`. Force a snapshot immediately from Finder:
+right-click the domain → **Snapshot Now** (the app's disabled "Snapshot now"
+button points here — it can't reach the extension's session cross-process).
+Conflicts (an external snapshot advancing the source while local edits are
+pending) emit `conflict.detected` to os_log and the stats log; the snapshot
+still proceeds (last-writer-wins). Both `accept` and `write-accept` add a
+manifest to the fixture repo — rerun `tools/mkrepo.sh` afterward to reset it
+for the Go unit tests.
 
 - **`add` never modifies fixture files** — kopia's "ignore identical
   snapshots" policy is off, so an identical-content snapshot still gets a

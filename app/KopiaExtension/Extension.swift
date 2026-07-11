@@ -24,8 +24,30 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     public required init(domain: NSFileProviderDomain) {
         self.domain = domain
         super.init()
-        KopiaFFI.eventHandler = { extLog.info("go event: \($0, privacy: .public)") }
+        KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()
+    }
+
+    /// Go→Swift events (design §3-Q2 callback): a completed debounced snapshot
+    /// re-signals the enumerators so the newly-clean items pick up their kopia
+    /// content versions; a conflict is surfaced for the UI (Q8).
+    private func handleGoEvent(_ json: String) {
+        extLog.info("go event: \(json, privacy: .public)")
+
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let kind = obj["kind"] as? String else {
+            return
+        }
+
+        switch kind {
+        case "snapshot.completed":
+            NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
+        case "conflict.detected":
+            extLog.error("CONFLICT: \(obj["note"] as? String ?? "external snapshot advanced the source", privacy: .public)")
+        default:
+            break
+        }
     }
 
     func session() throws -> DomainSession {
@@ -100,7 +122,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
             do {
                 let ffi = try self.session().item(identifier: identifier)
-                completionHandler(Item(ffi), nil)
+                completionHandler(self.makeItem(ffi), nil)
             } catch {
                 completionHandler(nil, Self.mapError(error))
             }
@@ -130,7 +152,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let url = try session.makeScratchFile(domain: self.domain)
                 _ = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
 
-                completionHandler(url, Item(ffi), nil)
+                completionHandler(url, self.makeItem(ffi), nil)
             } catch {
                 completionHandler(nil, nil, Self.mapError(error))
             }
@@ -174,7 +196,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 extLog.debug("partial fetch \(ffi.name, privacy: .public) [\(start), \(end))")
 
-                completionHandler(url, Item(ffi),
+                completionHandler(url, self.makeItem(ffi),
                                   NSRange(location: Int(start), length: Int(length)),
                                   [], nil)
             } catch {
@@ -185,7 +207,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         return progress
     }
 
-    // MARK: mutations (P7)
+    // MARK: item construction
+
+    func makeItem(_ ffi: FFIItem) -> Item {
+        Item(ffi, readOnlyDomain: (try? session().isReadOnly) ?? true)
+    }
+
+    // MARK: mutations (design §7)
 
     public func createItem(basedOn itemTemplate: NSFileProviderItem,
                            fields: NSFileProviderItemFields,
@@ -193,8 +221,29 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                            options: NSFileProviderCreateItemOptions = [],
                            request: NSFileProviderRequest,
                            completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
-        return Progress()
+        let progress = Progress(totalUnitCount: 1)
+
+        queue.async {
+            do {
+                let session = try self.session()
+                let isDir = itemTemplate.contentType?.conforms(to: .folder) ?? false
+
+                let ffi = try session.createItem(.init(
+                    parentID: DomainSession.storeID(itemTemplate.parentItemIdentifier),
+                    name: itemTemplate.filename,
+                    type: isDir ? "d" : "f",
+                    contentPath: url?.path,
+                    modTime: itemTemplate.contentModificationDate ?? nil))
+
+                completionHandler(self.makeItem(ffi), [], false, nil)
+            } catch {
+                completionHandler(nil, [], false, Self.mapError(error))
+            }
+
+            progress.completedUnitCount = 1
+        }
+
+        return progress
     }
 
     public func modifyItem(_ item: NSFileProviderItem,
@@ -204,8 +253,35 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                            options: NSFileProviderModifyItemOptions = [],
                            request: NSFileProviderRequest,
                            completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
-        return Progress()
+        let progress = Progress(totalUnitCount: 1)
+
+        queue.async {
+            do {
+                let session = try self.session()
+
+                var args = DomainSession.ModifyArgs(itemID: DomainSession.storeID(item.itemIdentifier))
+
+                if changedFields.contains(.filename) {
+                    args.newName = item.filename
+                }
+                if changedFields.contains(.parentItemIdentifier) {
+                    args.newParentID = DomainSession.storeID(item.parentItemIdentifier)
+                }
+                if changedFields.contains(.contents), let path = newContents?.path {
+                    args.contentPath = path
+                    args.modTime = item.contentModificationDate ?? nil
+                }
+
+                let ffi = try session.modifyItem(args)
+                completionHandler(self.makeItem(ffi), [], false, nil)
+            } catch {
+                completionHandler(nil, [], false, Self.mapError(error))
+            }
+
+            progress.completedUnitCount = 1
+        }
+
+        return progress
     }
 
     public func deleteItem(identifier itemIdentifier: NSFileProviderItemIdentifier,
@@ -213,8 +289,20 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                            options: NSFileProviderDeleteItemOptions = [],
                            request: NSFileProviderRequest,
                            completionHandler: @escaping (Error?) -> Void) -> Progress {
-        completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
-        return Progress()
+        let progress = Progress(totalUnitCount: 1)
+
+        queue.async {
+            do {
+                try self.session().deleteItem(DomainSession.storeID(itemIdentifier))
+                completionHandler(nil)
+            } catch {
+                completionHandler(Self.mapError(error))
+            }
+
+            progress.completedUnitCount = 1
+        }
+
+        return progress
     }
 
     // MARK: custom actions (design Q4 "Fetch now")
@@ -227,6 +315,17 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             queue.async {
                 self.pollAndRefresh()
                 completionHandler(nil)
+            }
+        case "org.liqui.kopiabrowser.action.SnapshotNow":
+            queue.async {
+                do {
+                    let id = try self.session().snapshotNow()
+                    extLog.info("manual snapshot \(id, privacy: .public)")
+                    NSFileProviderManager(for: self.domain)?.signalEnumerator(for: .workingSet) { _ in }
+                    completionHandler(nil)
+                } catch {
+                    completionHandler(Self.mapError(error))
+                }
             }
         default:
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))

@@ -52,6 +52,8 @@ type Session struct {
 	source   string
 	readOnly bool
 	hist     *histCache
+	deb      *debouncer
+	emit     func(kind string, fields map[string]any)
 }
 
 // Manager owns the handle registry and dispatch. One process-wide instance
@@ -387,6 +389,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	}
 
 	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache()}
+	s.emit = m.emit
+	s.deb = newDebouncer(defaultQuietPeriod, defaultMaxLatency, s.doSnapshot)
 
 	// first open of this domain: hydrate the store from the latest snapshot
 	if _, ok := st.Get(store.RootID); !ok {
@@ -413,6 +417,12 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		}
 	}
 
+	// Recover a debounce lost to an earlier shutdown: if the store still holds
+	// un-snapshotted edits, arm the timer so they get captured (design Q7).
+	if !a.ReadOnly && st.DirtyCount() > 0 {
+		s.deb.schedule()
+	}
+
 	m.mu.Lock()
 	m.next++
 	handle := m.next
@@ -430,9 +440,13 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 }
 
 func (s *Session) close(ctx context.Context) {
-	s.st.Close()   //nolint:errcheck
+	if s.deb != nil {
+		s.deb.flushAndClose() // snapshot any pending edits before shutting down (Q7)
+	}
+
+	s.st.Close()      //nolint:errcheck
 	s.repo.Close(ctx) //nolint:errcheck
-	s.rec.Close()  //nolint:errcheck
+	s.rec.Close()     //nolint:errcheck
 }
 
 func (m *Manager) opRepoClose(ctx context.Context, handle uint64) []byte {

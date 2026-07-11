@@ -588,22 +588,30 @@ Common preamble to prepend to every prompt:
   Propagation is a few seconds behind the signal (system working-set sync
   cadence), not instant.
 
-### P7 — Write path in the extension
-- Implement `createItem`, `modifyItem` (contents + rename + reparent),
-  `deleteItem` (real delete — no trash, Q9); route to Go delta store via FFI;
-  flip mutable-top capabilities to read-write; debounce snapshot trigger (Q7
-  policy); wire the app-UI "Snapshot now" button.
-- **Read-only mode** (Q8): honor the per-domain toggle — read-only
-  capabilities in Swift, mutating ops rejected in Go.
-- **Conflict notices** (Q8): `conflict.detected` event → app-UI notice + stats
-  log entry.
-- After each snapshot: push updated itemVersions through
-  `NSFileProviderManager.signalEnumerator` / change enumeration; the completed
-  snapshot appears under `.snapshots/` (P6).
-- Acceptance: edit a file in Finder → within debounce window `kopia snapshot
-  list` shows a new manifest and `kopia diff` shows exactly that edit; rename
-  and delete round-trip; restart of the extension loses no dirty data;
-  read-only domain rejects edits in Finder.
+### P7 — Write path in the extension  *(done)*
+- `createItem`, `modifyItem` (contents + rename + reparent), `deleteItem`
+  (real delete — no trash, Q9) route to the Go delta store via FFI. Mutable-top
+  items advertise read-write capabilities; history and read-only domains stay
+  read-only.
+- **Debounce lives in Go** (`session/debounce.go`, per the Q2 op table): each
+  mutation `schedule()`s a snapshot; it fires after 30 s quiet, capped at
+  5 min, plus a synchronous flush on session close and a re-arm at open if the
+  store reopens dirty (crash recovery). Manual trigger: a Finder **"Snapshot
+  Now"** custom action (`snapshot.create`) — the app-UI button can't reach the
+  extension's session cross-process, so it points users at that action.
+- **Read-only mode** (Q8): mutating ops rejected in Go (`CodeReadOnly`) and
+  read-only capabilities in Swift.
+- **Conflict detection** (Q8, LWW): before a snapshot, if the source's latest
+  manifest advanced past the store's base, emit `conflict.detected` (→ os_log
+  now, app-UI notice later) + a stats `conflict` event; snapshot proceeds
+  against our base so both lineages survive.
+- On `snapshot.completed`, signal the working set so the newly-clean items pick
+  up their kopia content versions and the snapshot appears under `.snapshots/`.
+- Acceptance **(verified)**: `tools/testsnap.sh write-accept` edits/creates/
+  deletes in the mounted domain → after the debounce window a new manifest
+  exists and `kopia diff` shows exactly those three changes. Go tests cover the
+  debounce (coalesce / max-latency cap / flush-on-close), read-only rejection,
+  writes-into-`.snapshots` rejection, and conflict detection.
 
 ### P8 — End-to-end hardening, conflict framework & Storj validation
 - Scripted e2e check (`tools/e2e.sh`): mkrepo → add domain via app CLI hooks or

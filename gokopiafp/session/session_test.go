@@ -99,6 +99,13 @@ func openSession(t *testing.T, m *Manager, readOnly bool) uint64 {
 		t.Fatalf("repo.open result unexpected: %+v", out)
 	}
 
+	// Neutralize the auto-snapshot debounce so close-flush can't snapshot the
+	// shared fixture source. Tests that exercise the debounce install their own
+	// (see retargetSession), pointed at a throwaway source.
+	if s, ok := m.session(out.Handle); ok {
+		s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+	}
+
 	t.Cleanup(func() {
 		data, _ := json.Marshal(map[string]any{"op": "repo.close", "handle": out.Handle}) //nolint:errcheck
 		m.Call(data)

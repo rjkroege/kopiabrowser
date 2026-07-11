@@ -38,6 +38,14 @@
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileProviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
 			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>org.liqui.kopiabrowser.action.SnapshotNow</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Snapshot Now</string>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileProviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
+			</dict>
 		</array>
 	</dict>
 </dict>

@@ -66,7 +66,7 @@ struct ContentView: View {
 
                         Button("Snapshot now") {}
                             .disabled(true)
-                            .help("Wired to snapshot.create in P7")
+                            .help("Snapshots are automatic (debounced). Force one from Finder: right-click the domain → Snapshot Now.")
 
                         Button(role: .destructive) {
                             model.removeDomain(config)

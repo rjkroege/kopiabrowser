@@ -33,6 +33,8 @@ final class DomainSession {
     let baseManifest: String
     let config: DomainConfig
 
+    var isReadOnly: Bool { config.readOnly }
+
     private init(handle: UInt64, baseManifest: String, config: DomainConfig) {
         self.handle = handle
         self.baseManifest = baseManifest
@@ -108,6 +110,50 @@ final class DomainSession {
     @discardableResult
     func poll() throws -> PollResult {
         try KopiaFFI.call(op: "repo.poll", handle: handle, args: nil as KopiaFFI.Nothing?)
+    }
+
+    // MARK: mutations (design §7)
+
+    struct CreateArgs: Encodable {
+        let parentID: String
+        let name: String
+        let type: String // "f" or "d"
+        var contentPath: String?
+        var modTime: Date?
+    }
+
+    struct ModifyArgs: Encodable {
+        let itemID: String
+        var contentPath: String?
+        var newName: String?
+        var newParentID: String?
+        var modTime: Date?
+    }
+
+    func createItem(_ args: CreateArgs) throws -> FFIItem {
+        let r: ItemResult = try KopiaFFI.call(op: "item.create", handle: handle, args: args)
+        return r.item
+    }
+
+    func modifyItem(_ args: ModifyArgs) throws -> FFIItem {
+        let r: ItemResult = try KopiaFFI.call(op: "item.modify", handle: handle, args: args)
+        return r.item
+    }
+
+    func deleteItem(_ itemID: String) throws {
+        try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: ["itemID": itemID])
+    }
+
+    struct SnapshotResult: Decodable {
+        struct Manifest: Decodable { let id: String }
+        let manifest: Manifest
+    }
+
+    @discardableResult
+    func snapshotNow() throws -> String {
+        let r: SnapshotResult = try KopiaFFI.call(
+            op: "snapshot.create", handle: handle, args: ["trigger": "manual"])
+        return r.manifest.id
     }
 
     struct SnapshotAnchor: Decodable { let anchor: String }

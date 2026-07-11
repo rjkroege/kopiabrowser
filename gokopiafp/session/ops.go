@@ -363,6 +363,8 @@ func (s *Session) opItemCreate(args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "creating item: %v", err)
 	}
 
+	s.deb.schedule()
+
 	rec, _ := s.st.Get(id)
 
 	return okResponse(map[string]any{"item": itemFromRecord(rec)})
@@ -425,6 +427,8 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 		}
 	}
 
+	s.deb.schedule()
+
 	rec, _ = s.st.Get(a.ItemID)
 
 	return okResponse(map[string]any{"item": itemFromRecord(rec)})
@@ -443,6 +447,8 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	if err := s.st.Delete(a.ItemID); err != nil {
 		return errResponse(CodeOpFailed, "deleting: %v", err)
 	}
+
+	s.deb.schedule()
 
 	return okResponse(map[string]any{})
 }

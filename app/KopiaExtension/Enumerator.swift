@@ -23,7 +23,7 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
             do {
                 let items = try self.ext.session().enumerate(container: self.container)
                 if !items.isEmpty {
-                    observer.didEnumerate(items.map(Item.init))
+                    observer.didEnumerate(items.map(self.ext.makeItem))
                 }
                 observer.finishEnumerating(upTo: nil)
             } catch {
@@ -63,7 +63,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
             do {
                 let items = try self.ext.session().snapshotBaseline()
                 if !items.isEmpty {
-                    observer.didEnumerate(items.map(Item.init))
+                    observer.didEnumerate(items.map(self.ext.makeItem))
                 }
                 observer.finishEnumerating(upTo: nil)
             } catch {
@@ -80,7 +80,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 extLog.info("workingSet.changes: prev=\(changes.prevCount) live=\(changes.liveCount) +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)")
 
                 if let added = changes.added, !added.isEmpty {
-                    observer.didUpdate(added.map(Item.init))
+                    observer.didUpdate(added.map(self.ext.makeItem))
                 }
 
                 if let removed = changes.removed, !removed.isEmpty {

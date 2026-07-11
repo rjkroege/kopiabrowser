@@ -7,9 +7,11 @@ import UniformTypeIdentifiers
 
 final class Item: NSObject, NSFileProviderItemProtocol {
     let ffi: FFIItem
+    let readOnlyDomain: Bool
 
-    init(_ ffi: FFIItem) {
+    init(_ ffi: FFIItem, readOnlyDomain: Bool = false) {
         self.ffi = ffi
+        self.readOnlyDomain = readOnlyDomain
         super.init()
     }
 
@@ -58,7 +60,18 @@ final class Item: NSObject, NSFileProviderItemProtocol {
     }
 
     var capabilities: NSFileProviderItemCapabilities {
-        // read-only until the write path lands (P7); history stays read-only
-        ffi.type == "d" ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
+        // History (`.snapshots/`) and read-only domains are strictly read-only.
+        if isHistorical || readOnlyDomain {
+            return ffi.type == "d" ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
+        }
+
+        // Mutable top: full read/write (no trashing — Q9 deletes for real).
+        if ffi.type == "d" {
+            return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems,
+                    .allowsRenaming, .allowsReparenting, .allowsDeleting]
+        }
+
+        return [.allowsReading, .allowsWriting, .allowsRenaming,
+                .allowsReparenting, .allowsDeleting]
     }
 }
