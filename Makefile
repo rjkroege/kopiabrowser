@@ -9,7 +9,13 @@ GOMODCACHE ?= /Users/rjkroege/.go-mod
 BUILD      := build
 GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 
-.PHONY: libkopiafp smoke test clean
+.PHONY: libkopiafp smoke test app clean
+
+# Build the macOS app (and its appex + framework). The archive must exist
+# first; Xcode links it out of build/.
+app: $(BUILD)/libkopiafp.a
+	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
+		-target KopiaBrowser -configuration Debug build
 
 libkopiafp: $(BUILD)/libkopiafp.a
 

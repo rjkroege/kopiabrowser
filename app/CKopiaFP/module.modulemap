@@ -1,0 +1,8 @@
+// Clang module wrapping the cgo-generated header so Swift can
+// `import CKopiaFP`. The archive itself is linked via the KopiaExtension
+// target's OTHER_LDFLAGS (see also runbook.md §7 for the required
+// frameworks). Run `make libkopiafp` at the repo root before building.
+module CKopiaFP {
+    header "../../build/libkopiafp.h"
+    export *
+}

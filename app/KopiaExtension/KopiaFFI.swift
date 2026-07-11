@@ -1,0 +1,171 @@
+// Swift wrapper over the libkopiafp C ABI (design.md §3-Q2): typed
+// request/response structs over kfp_call, a buffer-filling read over
+// kfp_read, and the event callback registration. The C module is CKopiaFP
+// (module.modulemap wrapping build/libkopiafp.h).
+
+// The C module is an implementation detail of this framework; dependents
+// (app, appex) must not need the module map on their own search paths.
+@_implementationOnly import CKopiaFP
+import Foundation
+
+public enum KopiaFFI {
+    public struct FFIError: Error, LocalizedError {
+        public let code: String
+        public let message: String
+
+        public var errorDescription: String? { "\(code): \(message)" }
+    }
+
+    struct Envelope<Args: Encodable>: Encodable {
+        let op: String
+        var requestId: String?
+        var handle: UInt64?
+        var args: Args?
+    }
+
+    struct ErrorBody: Decodable {
+        let code: String
+        let message: String
+    }
+
+    struct Response<Result: Decodable>: Decodable {
+        let result: Result?
+        let error: ErrorBody?
+    }
+
+    /// Empty args/result placeholder.
+    public struct Nothing: Codable {
+        public init() {}
+    }
+
+    static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+
+    static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .custom { dec in
+            // Go emits RFC3339 with fractional seconds; accept both forms.
+            let s = try dec.singleValueContainer().decode(String.self)
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = fmt.date(from: s) { return d }
+            fmt.formatOptions = [.withInternetDateTime]
+            if let d = fmt.date(from: s) { return d }
+            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "bad date \(s)"))
+        }
+        return d
+    }()
+
+    /// One kfp_call round trip with typed args and result.
+    public static func call<Args: Encodable, Result: Decodable>(
+        op: String, handle: UInt64? = nil, requestID: String? = nil, args: Args?
+    ) throws -> Result {
+        let request = try encoder.encode(Envelope(op: op, requestId: requestID, handle: handle, args: args))
+        let requestString = String(data: request, encoding: .utf8)!
+
+        guard let raw = requestString.withCString({ kfp_call(UnsafeMutablePointer(mutating: $0)) }) else {
+            throw FFIError(code: "internal", message: "kfp_call returned NULL")
+        }
+        defer { kfp_free(raw) }
+
+        let response = try decoder.decode(Response<Result>.self, from: Data(bytes: raw, count: strlen(raw)))
+
+        if let err = response.error {
+            throw FFIError(code: err.code, message: err.message)
+        }
+
+        guard let result = response.result else {
+            throw FFIError(code: "internal", message: "response had neither result nor error")
+        }
+
+        return result
+    }
+
+    private struct AnyResult: Decodable {}
+
+    /// Convenience for ops with no result payload worth decoding.
+    public static func callVoid<Args: Encodable>(op: String, handle: UInt64? = nil, args: Args?) throws {
+        let _: AnyResult = try call(op: op, handle: handle, args: args)
+    }
+
+    /// Ranged content read (backs fetchContents / partial fetch). Returns
+    /// bytes read (0 = EOF) or throws on negative FFI codes.
+    public static func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        let n = itemID.withCString { id in
+            kfp_read(handle, UnsafeMutablePointer(mutating: id),
+                     offset, buffer.baseAddress?.assumingMemoryBound(to: UInt8.self), Int64(buffer.count))
+        }
+
+        if n < 0 {
+            throw FFIError(code: "read-\(n)", message: "kfp_read failed with \(n)")
+        }
+
+        return Int(n)
+    }
+
+    /// Events arriving from Go (snapshot.completed, …) as raw JSON strings.
+    /// Set before the first event source is triggered; the handler may be
+    /// invoked on any thread.
+    public static var eventHandler: ((String) -> Void)?
+
+    public static func installEventCallback() {
+        kfp_set_event_callback { cJSON in
+            guard let cJSON else { return }
+            KopiaFFI.eventHandler?(String(cString: cJSON))
+        }
+    }
+}
+
+// ----- shared payload shapes (mirror gokopiafp/session) -----
+
+public struct FFIItem: Codable {
+    public let id: String
+    public let parent: String
+    public let name: String
+    public let type: String // "f", "d", "s"
+    public let size: Int64
+    public let modTime: Date
+    public let dirty: Bool?
+    public let version: String
+}
+
+public struct RepoOpenArgs: Encodable {
+    public var configPath: String
+    public var password: String
+    public var source: String
+    public var stateDir: String
+    public var readOnly: Bool
+
+    public init(configPath: String, password: String, source: String, stateDir: String, readOnly: Bool) {
+        self.configPath = configPath
+        self.password = password
+        self.source = source
+        self.stateDir = stateDir
+        self.readOnly = readOnly
+    }
+}
+
+public struct RepoOpenResult: Decodable {
+    public let handle: UInt64
+    public let root: FFIItem
+    public let baseManifest: String
+}
+
+public struct RepoConnectArgs: Encodable {
+    public var configPath: String
+    public var password: String
+    public var storageType: String
+    public var storagePath: String
+    public var cacheDir: String?
+
+    public init(configPath: String, password: String, storageType: String, storagePath: String, cacheDir: String?) {
+        self.configPath = configPath
+        self.password = password
+        self.storageType = storageType
+        self.storagePath = storagePath
+        self.cacheDir = cacheDir
+    }
+}

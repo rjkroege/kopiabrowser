@@ -9,25 +9,51 @@ prompt; everything else works today.
 Conventions used below:
 
 ```
-GROUP=group.org.liqui.kopiabrowser            # App Group id — TBD, fixed in P4
+GROUP=L3UL39T9CD.org.liqui.kopiabrowser       # App Group id (team-prefixed:
+                                              # no provisioning profile needed on macOS)
 CONTAINER=~/Library/Group\ Containers/$GROUP
 TESTREPO=/tmp/kopiabrowser-testrepo
 export GOMODCACHE=/Users/rjkroege/.go-mod     # all Go commands
 ```
 
-## 1. App Group container layout **[planned P4; store/stats P2]**
+## 0. Building & enabling the app
+
+```sh
+make app          # builds build/libkopiafp.a, then the Xcode project
+open app/build/Debug/KopiaBrowser.app                      # normal launch
+open app/build/Debug/KopiaBrowser.app --args --add-test-domain
+                  # scripting hook: registers a "KopiaTest" domain for the
+                  # P0 test repo without UI interaction (used by e2e)
+```
+
+**First install on a machine: the extension starts user-disabled.** macOS 26
+shows no approval dialog; domains stay dead (`ls` of the CloudStorage dir
+hangs, `fileproviderctl dump` shows `user-disabled` / `FP -2011 "Sync is not
+enabled"`). Fix: **System Settings → General → Login Items & Extensions →
+Extensions → File Providers (ⓘ) → enable KopiaBrowser.** Takes effect
+immediately, no relaunch needed.
+
+Targets: macOS 26+, arm64 only, dev-signed (team L3UL39T9CD, automatic
+signing). Bundle IDs: `org.liqui.kopiabrowser` (app), `.provider` (appex),
+`.extension` (framework).
+
+## 1. App Group container layout **[store/stats layout wired in P5]**
 
 ```
 $CONTAINER/
   kopia/config              # kopia repo config (repo.Connect output)
   kopia/cache/              # kopia content/metadata cache
   domains/<domain-id>/
-    store.bbolt             # metadata store (see §4)
-    delta/                  # dirty content, files named <itemID>.<generation>
+    store/store.bbolt       # metadata store (see §4)
+    store/delta/            # dirty content, files named <itemID>.<generation>
     stats/events.ndjson     # statistics event log (see §5), size-rotated
 ```
 
-- `tools/container.sh` **[planned P4]** — prints the resolved container path,
+- Domain configs (id, display name, source, read-only flag) live in the
+  app-group `UserDefaults` under key `domains`
+  (`defaults read $CONTAINER/Library/Preferences/$GROUP.plist` — or via the
+  app UI).
+- `tools/container.sh` **[planned P5]** — prints the resolved container path,
   disk usage per subdirectory, and per-domain summary (item count, dirty
   count, queue depth via kvdump).
 
@@ -35,7 +61,8 @@ $CONTAINER/
 
 ### Extension / app logs (unified logging)
 
-Our subsystem string: `org.liqui.kopiabrowser` (TBD, fixed in P4).
+Our subsystem string: `org.liqui.kopiabrowser` (os_log wiring lands with the
+real extension logic in P5).
 
 ```sh
 # live tail of everything ours
@@ -45,10 +72,10 @@ log stream --level debug --predicate 'subsystem == "org.liqui.kopiabrowser"'
 log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info --debug
 ```
 
-- `tools/logs.sh [stream|show <window>]` **[planned P4]** wraps the above.
+- `tools/logs.sh [stream|show <window>]` **[planned P5]** wraps the above.
 - Go-side log lines are also appended to
   `$CONTAINER/domains/<id>/stats/events.ndjson` when they are statistics
-  events (§5); plain Go logs go to os_log via the Swift callback **[planned P4]**.
+  events (§5); plain Go logs go to os_log via the Swift callback **[planned P5]**.
 
 ### System FileProvider machinery
 
