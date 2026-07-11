@@ -29,6 +29,31 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        // Scripting hook: import an existing kopia config from a JSON
+        // descriptor {configPath, source, password, name, readOnly}, so a
+        // repo built via the CLI (any backend) can be wired non-interactively.
+        //   open KopiaBrowser.app --args --import-descriptor /path/to/desc.json
+        if let i = CommandLine.arguments.firstIndex(of: "--import-descriptor"),
+           i + 1 < CommandLine.arguments.count {
+            let descPath = CommandLine.arguments[i + 1]
+            let model = DomainModel()
+
+            Task { @MainActor in
+                guard let data = FileManager.default.contents(atPath: descPath),
+                      let d = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let configPath = d["configPath"] as? String,
+                      let source = d["source"] as? String,
+                      let password = d["password"] as? String else {
+                    appLog.error("bad import descriptor: \(descPath, privacy: .public)")
+                    return
+                }
+
+                model.importConfig(fromPath: configPath, source: source, password: password,
+                                   displayName: (d["name"] as? String) ?? "MyRepo",
+                                   readOnly: (d["readOnly"] as? Bool) ?? false)
+            }
+        }
+
         // Scripting hook (used by acceptance checks and tools/e2e.sh):
         // launch with --add-test-domain to connect the P0 test repository
         // and register a domain for it without UI interaction.

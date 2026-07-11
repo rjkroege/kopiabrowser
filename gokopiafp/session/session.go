@@ -12,11 +12,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/pkg/errors"
 
+	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
@@ -33,6 +35,11 @@ const (
 	CodeReadOnly       = "read-only"
 	CodeUnimplemented  = "unimplemented"
 	CodeOpFailed       = "op-failed"
+	// Distinct open-failure codes so Swift can present actionable messages
+	// (design P8 error paths).
+	CodeBadPassword   = "bad-password"
+	CodeRepoNotFound  = "repo-not-found"
+	CodeUnreachable   = "repo-unreachable"
 )
 
 // kfp_read error returns (negative; 0 and positive are byte counts).
@@ -378,7 +385,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
 	if err != nil {
 		rec.Close() //nolint:errcheck
-		return errResponse(CodeOpFailed, "opening repository: %v", err)
+		return errResponse(openErrorCode(err), "opening repository: %v", err)
 	}
 
 	st, err := store.Open(filepath.Join(a.StateDir, storeSubdir), rec)
@@ -437,6 +444,36 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		"baseManifest": st.GetMeta("baseManifest"),
 		"readOnly":     a.ReadOnly,
 	})
+}
+
+// openErrorCode classifies a repo-open failure so the extension can present
+// an actionable message (design P8: wrong password, repo missing, backend
+// unreachable such as Storj offline).
+func openErrorCode(err error) string {
+	switch {
+	case errors.Is(err, repo.ErrInvalidPassword):
+		return CodeBadPassword
+	case errors.Is(err, repo.ErrRepositoryNotInitialized) || errors.Is(err, os.ErrNotExist):
+		return CodeRepoNotFound
+	case isUnreachable(err):
+		return CodeUnreachable
+	default:
+		return CodeOpFailed
+	}
+}
+
+// isUnreachable heuristically detects a backend the client couldn't reach
+// (network/DNS/timeout), e.g. a Storj repository while offline.
+func isUnreachable(err error) bool {
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"no such host", "connection refused", "timeout", "timed out",
+		"network is unreachable", "dial tcp", "i/o timeout", "temporary failure in name resolution"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (s *Session) close(ctx context.Context) {

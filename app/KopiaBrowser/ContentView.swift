@@ -13,21 +13,41 @@ struct ContentView: View {
     @State private var source = "test@kopiabrowser:/tmp/kopiabrowser-testrepo/source"
     @State private var readOnly = false
 
+    // import-existing-config form (any backend, incl. Storj)
+    @State private var importConfigPath = ""
+    @State private var importSource = ""
+    @State private var importName = "MyRepo"
+    @State private var importPassword = ""
+    @State private var importReadOnly = false
+
     var body: some View {
         Form {
-            Section("Repository (filesystem)") {
+            Section("Repository (filesystem, create new)") {
                 TextField("Repository path", text: $storagePath)
                 SecureField("Password", text: $password)
-                HStack {
-                    Button("Connect") {
-                        model.connect(storagePath: storagePath, password: password)
-                    }
-                    .disabled(storagePath.isEmpty || password.isEmpty)
-
-                    Text("Storj arrives in a later stage (design.md P8)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Button("Connect") {
+                    model.connect(storagePath: storagePath, password: password)
                 }
+                .disabled(storagePath.isEmpty || password.isEmpty)
+            }
+
+            Section("Use an existing kopia config (any backend, incl. Storj)") {
+                HStack {
+                    TextField("Path to kopia config file", text: $importConfigPath)
+                    Button("Choose…") { chooseConfigFile() }
+                }
+                TextField("Snapshot source (user@host:/path)", text: $importSource)
+                TextField("Display name", text: $importName)
+                SecureField("Repository password", text: $importPassword)
+                Toggle("Read-only", isOn: $importReadOnly)
+                Button("Import & Add Domain") {
+                    model.importConfig(fromPath: importConfigPath, source: importSource,
+                                       password: importPassword, displayName: importName,
+                                       readOnly: importReadOnly)
+                }
+                .disabled(importConfigPath.isEmpty || importSource.isEmpty || importPassword.isEmpty)
+                Text("Point this at the config your `kopia repository connect` created. The tool copies it into its container and redirects the cache there.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("Add domain") {
@@ -85,7 +105,19 @@ struct ContentView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 560, minHeight: 480)
+        .frame(minWidth: 560, minHeight: 520)
         .navigationTitle("KopiaBrowser")
+    }
+
+    private func chooseConfigFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Select the kopia config file created by `kopia repository connect`"
+
+        if panel.runModal() == .OK, let url = panel.url {
+            importConfigPath = url.path
+        }
     }
 }

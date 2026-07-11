@@ -7,7 +7,7 @@ import Foundation
 import KopiaExtension
 import os
 
-private let appLog = Logger(subsystem: "org.liqui.kopiabrowser", category: "app")
+let appLog = Logger(subsystem: "org.liqui.kopiabrowser", category: "app")
 
 @MainActor
 final class DomainModel: ObservableObject {
@@ -43,6 +43,59 @@ final class DomainModel: ObservableObject {
             statusMessage = "connected: \(storagePath)"
         } catch {
             statusMessage = "connect failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Import a kopia config the user created with the CLI (any backend —
+    /// filesystem, Storj, S3, …). The config is copied into the App Group
+    /// container with its cache directory rewritten to a container path the
+    /// sandboxed extension can write; the password is stored; a domain is
+    /// added for `source`. See runbook §"Pointing the tool at your own repo".
+    @discardableResult
+    func importConfig(fromPath userConfigPath: String, source: String, password: String,
+                      displayName: String, readOnly: Bool) -> Bool {
+        guard let containerConfig = Shared.kopiaConfigPath else {
+            statusMessage = "no app group container — check entitlements"
+            return false
+        }
+
+        do {
+            let raw = try Data(contentsOf: URL(fileURLWithPath: userConfigPath))
+
+            guard var cfg = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+                statusMessage = "config is not a JSON object: \(userConfigPath)"
+                return false
+            }
+
+            // rewrite the cache directory to a writable container path
+            let cacheDir = containerConfig.deletingLastPathComponent()
+                .appendingPathComponent("cache", isDirectory: true)
+            try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+            var caching = cfg["caching"] as? [String: Any] ?? [:]
+            caching["cacheDirectory"] = cacheDir.path
+            cfg["caching"] = caching
+
+            try FileManager.default.createDirectory(
+                at: containerConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let out = try JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted])
+            try out.write(to: containerConfig, options: [.atomic])
+
+            if !CredentialStore.setPassword(password, account: containerConfig.path) {
+                statusMessage = "imported config, but storing the password failed"
+                return false
+            }
+
+            let storageType = ((cfg["storage"] as? [String: Any])?["type"] as? String) ?? "?"
+            appLog.info("imported \(storageType, privacy: .public) config for \(source, privacy: .public)")
+
+            addDomain(displayName: displayName, source: source, readOnly: readOnly)
+
+            statusMessage = "imported \(storageType) config; adding domain \(displayName)…"
+            return true
+        } catch {
+            statusMessage = "import failed: \(error.localizedDescription)"
+            return false
         }
     }
 

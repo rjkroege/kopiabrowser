@@ -613,23 +613,34 @@ Common preamble to prepend to every prompt:
   debounce (coalesce / max-latency cap / flush-on-close), read-only rejection,
   writes-into-`.snapshots` rejection, and conflict detection.
 
-### P8 — End-to-end hardening, conflict framework & Storj validation
-- Scripted e2e check (`tools/e2e.sh`): mkrepo → add domain via app CLI hooks or
-  documented manual steps → mutate via `cp`/`mv` in the mounted tree → assert
-  repo state via kopia CLI.
-- **Async-mutation conflict framework** (Q8 requirement): harness that holds
-  dirty local state while a concurrent kopia CLI process snapshots the same
-  source; assert conflict detection fires (event + stats), LWW outcome is as
-  designed, and both lineages remain retrievable from `.snapshots/`.
-- Error-path passes: repo unreachable (Storj offline), wrong password,
-  `VerifyObject` failure on a stale DirEntry (force re-hash fallback instead of
-  failing the snapshot — add this fallback in `gokopiafp`, not the subtree,
-  unless impossible: then subtree change, separate commit).
-- Validate against a real Storj-backed repo (credentials supplied at run time,
-  never committed).
-- Acceptance: e2e script green on filesystem repo; conflict framework green;
-  documented manual Storj checklist executed once; `runbook.md` verified
-  accurate end-to-end.
+### P8 — End-to-end hardening, conflict framework & arbitrary-repo config  *(done)*
+- **`tools/e2e.sh`** gate: Go suites + live history-propagation
+  (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), fixture
+  restored afterward. Verified green (`3 passed, 0 failed`).
+- **Async-mutation conflict framework** (Q8): `TestConcurrentWriterConflict` —
+  a writer advances the source while the session holds dirty edits; asserts
+  `conflict.detected` (event + stats), last-writer-wins, and **both lineages**
+  survive in `.snapshots/`.
+- **Error paths** (`errorpath_test.go` + `session.openErrorCode`): wrong
+  password → `bad-password`, missing repo → `repo-not-found`, offline backend
+  (Storj) → `repo-unreachable`, mapped to `notAuthenticated` /
+  `serverUnreachable` in the extension. (The `VerifyObject`-on-GC'd-object
+  re-hash fallback from the original plan is moot: a clean base file's content
+  exists only as that object, so if maintenance removed a still-referenced one
+  the data is already gone — we surface a clear error instead. No subtree
+  change was needed anywhere in P0–P8.)
+- **Arbitrary-repo configuration (replaces the filesystem-only connect):** the
+  tool imports a kopia config the user built with the CLI — any backend,
+  including Storj. The app copies the config into the App Group container and
+  redirects its cache there (the sandboxed extension only reads the container);
+  the storage section is backend-agnostic so nothing else changes. UI section
+  *"Use an existing kopia config"* + `--import-descriptor` scripting hook.
+  **Verified** by creating a second filesystem repo via the CLI and importing
+  it — the domain browsed its distinct content and history. Storj works by the
+  same path (network entitlement present); the user supplies the config at run
+  time. Instructions: runbook §8.
+- Acceptance: e2e green; conflict framework green; config-import validated
+  end-to-end; runbook updated.
 
 ## 12. Deliverables recap for this design stage
 

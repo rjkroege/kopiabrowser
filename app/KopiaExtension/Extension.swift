@@ -356,8 +356,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             switch ffi.code {
             case "not-found":
                 return NSFileProviderError(.noSuchItem)
-            case "bad-handle":
-                return NSFileProviderError(.providerNotFound)
+            case "bad-handle", "bad-password", "repo-not-found":
+                // credentials/config problem the user must fix in the app
+                return NSFileProviderError(.notAuthenticated)
+            case "read-only":
+                return NSFileProviderError(.noSuchItem) // mutation on a read-only item
+            case "repo-unreachable":
+                return NSFileProviderError(.serverUnreachable)
             default:
                 return NSError(domain: NSFileProviderErrorDomain,
                                code: NSFileProviderError.serverUnreachable.rawValue,

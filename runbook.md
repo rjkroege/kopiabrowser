@@ -267,10 +267,60 @@ make clean
 - Linking the archive needs `-framework CoreFoundation -framework Security
   -lresolv` (see the `smoke` Makefile target for the working recipe).
 
-## 8. End-to-end checks
+## 8. Pointing the tool at your own repository (any backend, incl. Storj)
 
-- `tools/e2e.sh` **[planned P8]** — scripted mkrepo → domain → mutate → verify
-  via kopia CLI cycle.
-- Conflict/async-mutation harness **[planned P8]** — dirty local state +
-  concurrent CLI snapshotter; verifies `conflict.detected` events and LWW
-  outcome.
+The extension is sandboxed and can only read the App Group container, so the
+tool works by **importing** a kopia config you created with the CLI — copying
+it into the container and redirecting its cache there. Backend details
+(filesystem, Storj, S3, B2, …) live in the config, so nothing else changes.
+
+1. **Create/connect the repo with the kopia CLI** (this writes a config file):
+   ```sh
+   # example: Storj — see kopia docs for the exact backend flags
+   kopia --config-file=/path/to/myrepo.config repository create storj \
+       --bucket=… --access-key=… --secret-access-key=… --endpoint=…
+   kopia --config-file=/path/to/myrepo.config snapshot create /some/source
+   ```
+   Note the **source** it prints (`user@host:/path`) and the **password**.
+
+2. **Import it into KopiaBrowser** — either:
+   - **App UI:** the *"Use an existing kopia config"* section → choose the
+     config file, enter the source, a display name, and the password →
+     *Import & Add Domain*.
+   - **Scripted:** write a descriptor and launch with it:
+     ```sh
+     cat > /tmp/import.json <<EOF
+     {"configPath":"/path/to/myrepo.config",
+      "source":"user@host:/path",
+      "password":"…",
+      "name":"MyRepo",
+      "readOnly":false}
+     EOF
+     open app/build/Debug/KopiaBrowser.app --args --import-descriptor /tmp/import.json
+     ```
+
+3. **Enable the extension** the first time (runbook §0), then find
+   **KopiaBrowser-MyRepo** in Finder.
+
+Constraints:
+- **Storj / any network backend: no extra steps** — the extension has the
+  network-client entitlement, and config + cache live in the container.
+- **Filesystem backends:** the repo directory must be readable by the
+  sandboxed extension. Dev builds only grant `/tmp/kopiabrowser-testrepo/…`
+  (see `Provider.entitlements`); a filesystem repo elsewhere needs its path
+  added to a `temporary-exception` entitlement (or use a network backend).
+- The password is stored per §"App Group container layout" credentials file
+  (dev store; production uses the Keychain — design §8).
+
+## 9. End-to-end checks
+
+- `tools/e2e.sh` — the gate: Go suites + live history-propagation
+  (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), then
+  restores the fixture. `--go-only` skips the phases needing an enabled domain.
+- Conflict / async-mutation framework: `TestConcurrentWriterConflict`
+  (`gokopiafp/session/conflict_test.go`) — a writer advances the source while
+  the session holds dirty edits; asserts `conflict.detected`, last-writer-wins,
+  and that **both lineages** remain in `.snapshots/`.
+- Error paths (`errorpath_test.go`): wrong password → `bad-password`, missing
+  repo → `repo-not-found`, offline backend classified `repo-unreachable`
+  (mapped to `notAuthenticated` / `serverUnreachable` in the extension).
