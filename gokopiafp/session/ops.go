@@ -188,10 +188,19 @@ type itemIDArgs struct {
 	ItemID string `json:"itemID"`
 }
 
-func (s *Session) opItemGet(args json.RawMessage) []byte {
+func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 	var a itemIDArgs
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.get needs itemID")
+	}
+
+	if isHistoricalID(a.ItemID) {
+		item, err := s.historicalItem(ctx, a.ItemID)
+		if err != nil {
+			return errResponse(CodeNotFound, "historical item %q: %v", a.ItemID, err)
+		}
+
+		return okResponse(map[string]any{"item": item})
 	}
 
 	rec, ok := s.st.Get(a.ItemID)
@@ -209,6 +218,15 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	var a itemIDArgs
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "dir.enumerate needs itemID")
+	}
+
+	if isHistoricalID(a.ItemID) {
+		items, err := s.enumerateHistorical(ctx, a.ItemID)
+		if err != nil {
+			return errResponse(CodeOpFailed, "enumerating %q: %v", a.ItemID, err)
+		}
+
+		return okResponse(map[string]any{"items": items})
 	}
 
 	rec, ok := s.st.Get(a.ItemID)
@@ -260,7 +278,29 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 
+	// The domain root also exposes the read-only `.snapshots` history tree
+	// (design Q3). It is synthetic — never registered in the store — so it can
+	// never enter a snapshot upload.
+	if a.ItemID == store.RootID {
+		items = append(items, Item{
+			ID:      SnapshotsID,
+			Parent:  "root",
+			Name:    SnapshotsName,
+			Type:    string(snapshot.EntryTypeDirectory),
+			Version: "snapshots",
+		})
+	}
+
 	return okResponse(map[string]any{"items": items})
+}
+
+func (s *Session) opRepoPoll(ctx context.Context) []byte {
+	res, err := s.poll(ctx)
+	if err != nil {
+		return errResponse(CodeOpFailed, "polling: %v", err)
+	}
+
+	return okResponse(res)
 }
 
 func (s *Session) opItemCreate(args json.RawMessage) []byte {

@@ -28,6 +28,17 @@
 		<string>com.apple.fileprovider-nonui</string>
 		<key>NSExtensionPrincipalClass</key>
 		<string>KopiaExtension.Extension</string>
+		<key>NSExtensionFileProviderActions</key>
+		<array>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>org.liqui.kopiabrowser.action.FetchNow</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Fetch Now</string>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>SUBQUERY(fileProviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
+			</dict>
+		</array>
 	</dict>
 </dict>
 </plist>

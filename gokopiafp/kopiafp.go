@@ -15,6 +15,7 @@ import (
 
 	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/manifest"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 )
@@ -47,6 +48,14 @@ func OpenRepository(ctx context.Context, configPath, password string) (*Repo, er
 // Close releases the repository.
 func (r *Repo) Close(ctx context.Context) error {
 	return errors.Wrap(r.rep.Close(ctx), "closing repository")
+}
+
+// Refresh makes externally-created snapshots (e.g. taken by another kopia
+// client) visible to this repository handle. Kopia caches the manifest set at
+// open, so listing without a refresh misses manifests created since (design
+// Q4 polling relies on this).
+func (r *Repo) Refresh(ctx context.Context) error {
+	return errors.Wrap(r.rep.Refresh(ctx), "refreshing repository")
 }
 
 // ListSnapshotManifests returns the manifests for source (fully qualified
@@ -106,6 +115,17 @@ func (r *Repo) ListSnapshotManifests(ctx context.Context, source string) ([]Mani
 	}
 
 	return infos, nil
+}
+
+// ManifestRoot returns the root DirEntry (placeholder-compatible JSON) of a
+// single snapshot manifest, identified by its manifest ID.
+func (r *Repo) ManifestRoot(ctx context.Context, manifestID string) ([]byte, error) {
+	m, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(manifestID))
+	if err != nil {
+		return nil, errors.Wrapf(err, "loading manifest %q", manifestID)
+	}
+
+	return EncodeDirEntry(m.RootEntry)
 }
 
 // LatestSnapshot returns the most recent manifest for the source.

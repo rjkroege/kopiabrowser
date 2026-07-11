@@ -427,7 +427,6 @@ func TestErrorEnvelopes(t *testing.T) {
 
 	callExpectError(t, m, map[string]any{"op": "no.such.op"}, CodeUnknownOp)
 	callExpectError(t, m, map[string]any{"op": "item.get", "handle": 42, "args": map[string]any{"itemID": "x"}}, CodeBadHandle)
-	callExpectError(t, m, map[string]any{"op": "repo.poll"}, CodeUnimplemented)
 	callExpectError(t, m, map[string]any{"op": "changes.since"}, CodeUnimplemented)
 
 	if !json.Valid(m.Call([]byte("not json"))) {

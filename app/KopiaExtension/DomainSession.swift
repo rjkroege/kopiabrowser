@@ -1,0 +1,192 @@
+// One open FFI session per FileProvider domain: resolves the domain's
+// configuration (app-group defaults), the repository password (shared
+// Keychain), opens the repo through libkopiafp, and owns the item-ID mapping
+// between FileProvider identifiers and store item IDs.
+
+import FileProvider
+import Foundation
+import os
+
+let extLog = Logger(subsystem: "org.liqui.kopiabrowser", category: "extension")
+
+public struct DirEnumerateArgs: Encodable {
+    let itemID: String
+}
+
+public struct ItemsResult: Decodable {
+    let items: [FFIItem]
+}
+
+public struct ItemResult: Decodable {
+    let item: FFIItem
+}
+
+public struct PollResult: Decodable {
+    let added: [String]
+    let removed: [String]
+    let count: Int
+    let changed: Bool
+}
+
+final class DomainSession {
+    let handle: UInt64
+    let baseManifest: String
+    let config: DomainConfig
+
+    private init(handle: UInt64, baseManifest: String, config: DomainConfig) {
+        self.handle = handle
+        self.baseManifest = baseManifest
+        self.config = config
+    }
+
+    /// FileProvider identifier ↔ store item ID mapping. The store root has
+    /// the fixed ID "root".
+    static func storeID(_ identifier: NSFileProviderItemIdentifier) -> String {
+        identifier == .rootContainer ? "root" : identifier.rawValue
+    }
+
+    static func fpID(_ storeID: String) -> NSFileProviderItemIdentifier {
+        storeID == "root" ? .rootContainer : NSFileProviderItemIdentifier(storeID)
+    }
+
+    static func open(domain: NSFileProviderDomain) throws -> DomainSession {
+        guard let config = DomainConfig.find(id: domain.identifier.rawValue) else {
+            extLog.error("no DomainConfig for domain \(domain.identifier.rawValue, privacy: .public)")
+            throw NSFileProviderError(.notAuthenticated)
+        }
+
+        guard let configURL = Shared.kopiaConfigPath,
+              FileManager.default.fileExists(atPath: configURL.path) else {
+            extLog.error("kopia config missing — connect a repository in the app first")
+            throw NSFileProviderError(.notAuthenticated)
+        }
+
+        guard let password = CredentialStore.password(account: configURL.path) else {
+            extLog.error("no stored repository password — connect a repository in the app first")
+            throw NSFileProviderError(.notAuthenticated)
+        }
+
+        guard let stateDir = Shared.stateDir(for: config.id) else {
+            throw NSFileProviderError(.providerNotFound)
+        }
+
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+
+        let result: RepoOpenResult = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
+            configPath: configURL.path,
+            password: password,
+            source: config.source,
+            stateDir: stateDir.path,
+            readOnly: config.readOnly))
+
+        extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
+
+        return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config)
+    }
+
+    func close() {
+        try? KopiaFFI.callVoid(op: "repo.close", handle: handle, args: nil as KopiaFFI.Nothing?)
+    }
+
+    func item(identifier: NSFileProviderItemIdentifier) throws -> FFIItem {
+        let result: ItemResult = try KopiaFFI.call(
+            op: "item.get", handle: handle,
+            args: ["itemID": Self.storeID(identifier)])
+
+        return result.item
+    }
+
+    func enumerate(container: NSFileProviderItemIdentifier) throws -> [FFIItem] {
+        let result: ItemsResult = try KopiaFFI.call(
+            op: "dir.enumerate", handle: handle,
+            args: DirEnumerateArgs(itemID: Self.storeID(container)))
+
+        return result.items
+    }
+
+    /// Re-list the source's snapshots and report what changed (design Q4).
+    @discardableResult
+    func poll() throws -> PollResult {
+        try KopiaFFI.call(op: "repo.poll", handle: handle, args: nil as KopiaFFI.Nothing?)
+    }
+
+    struct SnapshotAnchor: Decodable { let anchor: String }
+    struct SnapshotChanges: Decodable {
+        let added: [FFIItem]?
+        let removed: [String]?
+        let anchor: String
+        let prevCount: Int
+        let liveCount: Int
+    }
+
+    /// Anchor of the reported manifest set (what the system's view reflects).
+    func snapshotAnchor() throws -> String {
+        let r: SnapshotAnchor = try KopiaFFI.call(op: "snapshots.anchor", handle: handle, args: nil as KopiaFFI.Nothing?)
+        return r.anchor
+    }
+
+    /// The current `.snapshots` folders, recorded as the reported baseline.
+    func snapshotBaseline() throws -> [FFIItem] {
+        let r: ItemsResult = try KopiaFFI.call(op: "snapshots.baseline", handle: handle, args: nil as KopiaFFI.Nothing?)
+        return r.items
+    }
+
+    /// Working-set change feed: the delta between the live repo and the
+    /// reported set (added folders, removed folder item IDs, new anchor).
+    func snapshotChanges() throws -> SnapshotChanges {
+        try KopiaFFI.call(op: "snapshots.changes", handle: handle, args: nil as KopiaFFI.Nothing?)
+    }
+
+    /// Reads [offset, offset+length) into the file at url (which must exist)
+    /// at the same offset. Returns the number of bytes actually read.
+    func read(itemID: String, offset: Int64, length: Int64, into url: URL, progress: Progress) throws -> Int64 {
+        let fh = try FileHandle(forWritingTo: url)
+        defer { try? fh.close() }
+
+        let chunkSize = 4 << 20
+        var buf = [UInt8](repeating: 0, count: chunkSize)
+        var done: Int64 = 0
+
+        while done < length {
+            if progress.isCancelled {
+                throw CocoaError(.userCancelled)
+            }
+
+            let want = Int(min(Int64(chunkSize), length - done))
+
+            let n = try buf.withUnsafeMutableBytes { raw in
+                try KopiaFFI.read(handle: handle, itemID: itemID, offset: offset + done,
+                                  into: UnsafeMutableRawBufferPointer(rebasing: raw[0..<want]))
+            }
+
+            if n == 0 {
+                break // EOF
+            }
+
+            try fh.seek(toOffset: UInt64(offset + done))
+            try fh.write(contentsOf: buf[0..<n])
+            done += Int64(n)
+            progress.completedUnitCount = done
+        }
+
+        return done
+    }
+
+    /// A scratch file suitable for handing to FileProvider completion
+    /// handlers (same volume as the user-visible tree).
+    func makeScratchFile(domain: NSFileProviderDomain) throws -> URL {
+        let dir: URL
+
+        if let manager = NSFileProviderManager(for: domain),
+           let tmp = try? manager.temporaryDirectoryURL() {
+            dir = tmp
+        } else {
+            dir = FileManager.default.temporaryDirectory
+        }
+
+        let url = dir.appendingPathComponent(UUID().uuidString)
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+
+        return url
+    }
+}

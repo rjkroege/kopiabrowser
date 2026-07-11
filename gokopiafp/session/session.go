@@ -51,6 +51,7 @@ type Session struct {
 	rec      *stats.Recorder
 	source   string
 	readOnly bool
+	hist     *histCache
 }
 
 // Manager owns the handle registry and dispatch. One process-wide instance
@@ -179,7 +180,7 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 	case "snapshot.create":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotCreate(ctx, m, req.Args) })
 	case "item.get":
-		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemGet(req.Args) })
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemGet(ctx, req.Args) })
 	case "dir.enumerate":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDirEnumerate(ctx, req.Args) })
 	case "item.create":
@@ -192,8 +193,34 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return okResponse(map[string]any{"aggregates": s.rec.Aggregates()}) })
 	case "request.cancel":
 		return m.opRequestCancel(req.Args)
-	case "repo.poll", "changes.since":
-		return errResponse(CodeUnimplemented, "op %q arrives with the history/polling stage (design.md P6)", req.Op)
+	case "repo.poll":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opRepoPoll(ctx) })
+	case "snapshots.anchor":
+		return m.withSession(req.Handle, func(s *Session) []byte {
+			sig, err := s.snapshotAnchorValue(ctx)
+			if err != nil {
+				return errResponse(CodeOpFailed, "anchor: %v", err)
+			}
+			return okResponse(map[string]any{"anchor": sig})
+		})
+	case "snapshots.baseline":
+		return m.withSession(req.Handle, func(s *Session) []byte {
+			items, err := s.snapshotsBaseline(ctx)
+			if err != nil {
+				return errResponse(CodeOpFailed, "snapshot baseline: %v", err)
+			}
+			return okResponse(map[string]any{"items": items})
+		})
+	case "snapshots.changes":
+		return m.withSession(req.Handle, func(s *Session) []byte {
+			ch, err := s.snapshotsChanges(ctx)
+			if err != nil {
+				return errResponse(CodeOpFailed, "snapshot changes: %v", err)
+			}
+			return okResponse(ch)
+		})
+	case "changes.since":
+		return errResponse(CodeUnimplemented, "op %q arrives with the working-set change feed (design.md P6+)", req.Op)
 	default:
 		return errResponse(CodeUnknownOp, "unknown op %q", req.Op)
 	}
@@ -230,11 +257,17 @@ func (m *Manager) opRequestCancel(args json.RawMessage) []byte {
 
 // Read backs kfp_read: fill buf from the item's content at offset. Dirty
 // items read from the delta area; clean items stream from the repository.
-// Returns bytes read (0 = EOF) or a negative ReadErr code.
+// Returns bytes read (0 = EOF) or a negative ReadErr code. Every call logs a
+// `fetch` stats event (§9.1) — this is what lets the runbook verify that a
+// preview of a large asset stayed ranged instead of materializing it.
 func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) int64 {
 	s, ok := m.session(handle)
 	if !ok {
 		return ReadErrBadHandle
+	}
+
+	if isHistoricalID(itemID) {
+		return s.readHistorical(context.Background(), itemID, offset, buf)
 	}
 
 	rec, ok := s.st.Get(itemID)
@@ -246,8 +279,33 @@ func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) i
 		return ReadErrNotFile
 	}
 
+	start := time.Now()
+	n := s.readContent(&rec, offset, buf)
+
+	// True content size: for a clean file it lives in the base DirEntry, not
+	// rec.Size (which is only set once the file is dirtied).
+	fullSize := rec.Size
+	if !rec.Dirty && rec.Base != nil {
+		if de, err := gokopiafp.DecodeDirEntry(rec.Base); err == nil {
+			fullSize = de.FileSize
+		}
+	}
+
+	s.rec.Event("fetch", map[string]any{
+		"item":   itemID,
+		"offset": offset,
+		"bytes":  max(n, 0),
+		"err":    min(n, 0),
+		"ranged": offset != 0 || n < fullSize,
+		"ms":     time.Since(start).Milliseconds(),
+	})
+
+	return n
+}
+
+func (s *Session) readContent(rec *store.Record, offset int64, buf []byte) int64 {
 	if rec.Dirty {
-		f, err := os.Open(s.st.ContentPath(&rec))
+		f, err := os.Open(s.st.ContentPath(rec))
 		if err != nil {
 			return ReadErrIO
 		}
@@ -328,7 +386,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "opening store: %v", err)
 	}
 
-	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly}
+	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache()}
 
 	// first open of this domain: hydrate the store from the latest snapshot
 	if _, ok := st.Get(store.RootID); !ok {
@@ -341,6 +399,17 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		if herr := st.Hydrate(latest.RootEntry, latest.ID); herr != nil {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
+		}
+	}
+
+	// Seed the `.snapshots` reported set from the live repo on the FIRST open
+	// only. It represents what the system's materialized view reflects and is
+	// persisted in the store, so it must survive extension restarts —
+	// re-seeding on every open would clobber it and hide changes that occurred
+	// while the extension was down (§Q4).
+	if s.reportedSet() == nil {
+		if ids, ierr := s.currentManifestIDs(ctx); ierr == nil {
+			s.setReported(ids)
 		}
 	}
 

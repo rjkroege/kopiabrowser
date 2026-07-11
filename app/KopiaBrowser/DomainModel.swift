@@ -5,6 +5,9 @@
 import FileProvider
 import Foundation
 import KopiaExtension
+import os
+
+private let appLog = Logger(subsystem: "org.liqui.kopiabrowser", category: "app")
 
 @MainActor
 final class DomainModel: ObservableObject {
@@ -32,8 +35,8 @@ final class DomainModel: ObservableObject {
                 storagePath: storagePath,
                 cacheDir: cacheDir))
 
-            if !KeychainHelper.setPassword(password, account: configURL.path) {
-                statusMessage = "connected, but storing the password in the Keychain failed"
+            if !CredentialStore.setPassword(password, account: configURL.path) {
+                statusMessage = "connected, but storing the repository password failed"
                 return
             }
 
@@ -84,16 +87,29 @@ final class DomainModel: ObservableObject {
         }
     }
 
-    /// Q4 "fetch now" — wired to repo.poll in P6; for now just resignals.
+    /// Q4 "Fetch now": signal the working set (→ extension polls) and the
+    /// `.snapshots` container (→ its manifest folders re-enumerate). The
+    /// extension's own poll + 15-min timer + Finder custom action cover the
+    /// same ground; this is the app-UI entry point.
     func refresh(_ config: DomainConfig) {
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
             displayName: config.displayName)
 
-        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { error in
+        guard let manager = NSFileProviderManager(for: domain) else {
+            appLog.error("refresh: no manager for \(config.id, privacy: .public)")
+            statusMessage = "refresh failed: no manager for \(config.displayName)"
+            return
+        }
+
+        appLog.info("refresh: signaling working set for \(config.displayName, privacy: .public)")
+        manager.signalEnumerator(for: .workingSet) { error in
+            appLog.info("refresh: working-set signal returned \(error?.localizedDescription ?? "ok", privacy: .public)")
+        }
+        manager.signalEnumerator(for: NSFileProviderItemIdentifier(".snapshots")) { error in
             Task { @MainActor in
                 self.statusMessage = error.map { "refresh failed: \($0.localizedDescription)" }
-                    ?? "refresh signaled (repo.poll lands in P6)"
+                    ?? "refreshed \(config.displayName)"
             }
         }
     }

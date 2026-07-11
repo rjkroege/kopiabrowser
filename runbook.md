@@ -43,6 +43,7 @@ signing). Bundle IDs: `org.liqui.kopiabrowser` (app), `.provider` (appex),
 $CONTAINER/
   kopia/config              # kopia repo config (repo.Connect output)
   kopia/cache/              # kopia content/metadata cache
+  credentials/<b64-account> # repo password, 0600 (P5 dev store; see design §8)
   domains/<domain-id>/
     store/store.bbolt       # metadata store (see §4)
     store/delta/            # dirty content, files named <itemID>.<generation>
@@ -114,6 +115,36 @@ $K snapshot delete <manifestID>   # exercise thinning/.snapshots removal
 cat $TESTREPO/snapshots.json      # manifest IDs, oldest→newest, for tests
 ```
 
+### Driving the live domain: `tools/testsnap.sh`
+
+Wraps the repo + FileProvider incantations for exercising `.snapshots/`
+history and polling (P6). Needs the P0 repo and an enabled KopiaTest domain.
+
+```sh
+tools/testsnap.sh state          # repo manifest count vs domain .snapshots folders
+tools/testsnap.sh add            # new manifest (identical content — fixture stays pristine)
+tools/testsnap.sh delete-newest  # drop the most recent manifest
+tools/testsnap.sh refresh        # drive the app "Refresh" (working-set poll)
+tools/testsnap.sh fresh          # remove & re-add the domain from a clean slate
+tools/testsnap.sh debug-add      # add + refresh + print the change-feed log line
+tools/testsnap.sh accept         # full add+remove propagation acceptance (asserts PASS)
+```
+
+- **`add` never modifies fixture files** — kopia's "ignore identical
+  snapshots" policy is off, so an identical-content snapshot still gets a
+  fresh manifest. This keeps the deterministic P0 fixture intact for the Go
+  unit tests. If a run leaves extra manifests, `delete-newest` until
+  `count` is 3 (or rerun `mkrepo.sh`).
+- **Manifest-cache gotcha:** a kopia repository handle caches the manifest set
+  at open; externally-created snapshots are invisible until
+  `Repository.Refresh`. The extension calls it before every manifest listing
+  (`session.currentManifestIDs` / `snapshotFolders`), which is what makes
+  polling see CLI-made snapshots. If you ever see the domain "stuck" on an old
+  set, that refresh is the thing to check.
+- **Propagation latency:** after a `refresh`, the system's working-set sync
+  applies the delta within a few seconds (not instant). `accept` waits 30 s
+  per phase to be safe.
+
 ## 4. Metadata store (bbolt)
 
 Store design: `design.md` §5.1; implementation `gokopiafp/store/`. bbolt is
@@ -161,13 +192,28 @@ Current kinds and fields:
 | `snapshot` | `trigger`, `manifest`, `duration_ms`, `files_hashed`, `files_reused`, `clean_opens` (must stay 0), or `err` |
 | `store` | `op:"drain"`, `batch` (ops per bbolt txn), `err` |
 | `reconcile` | `result:"remarked-dirty"\|"orphan"`, `item`/`content` |
-| `fetch`, `poll`, `conflict` | reserved — wired in P5–P8 |
+| `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |
+| `poll`, `conflict` | reserved — wired in P6–P8 |
 
 ```sh
 tools/statsview.sh <events.ndjson>            # event counts by kind
 tools/statsview.sh <events.ndjson> snapshots  # per-snapshot hash/reuse/latency
+tools/statsview.sh <events.ndjson> fetches    # ranged-vs-whole read mix
 tools/statsview.sh <events.ndjson> reconciles
 ```
+
+**Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large
+asset must fetch only aligned chunks, never the whole file:
+
+```sh
+D=$(ls "$CONTAINER/domains/" | head -1)
+head -c 65536 ~/Library/CloudStorage/KopiaBrowser-<name>/media/bigasset.bin >/dev/null
+tools/statsview.sh "$CONTAINER/domains/$D/stats/events.ndjson" fetches
+# expect several small ranged reads summing to ~64 KiB — NOT a 64 MiB read
+```
+
+(macOS materializes and caches blocks, so a range only shows up in the log the
+first time it is read; evict via Finder or re-add the domain to re-observe.)
 
 ## 6. Domain reset / recovery
 

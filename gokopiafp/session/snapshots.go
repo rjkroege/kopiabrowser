@@ -1,0 +1,581 @@
+package session
+
+// Historical snapshot browsing (design.md Q3): a virtual, strictly read-only
+// `.snapshots/<RFC3339-timestamp>/` tree under the domain root. Item IDs are
+// *derived* from (manifestID, path) and fully reversible, so they are stable
+// forever and need no store row — a historical item can be resolved cold
+// (after a restart) from its ID alone. This subtree lives entirely outside
+// the delta store, so it can never leak into a snapshot upload.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pkg/errors"
+
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
+)
+
+const (
+	// SnapshotsID is the fixed item ID of the virtual `.snapshots` container.
+	SnapshotsID = ".snapshots"
+	// SnapshotsName is its filename under the domain root.
+	SnapshotsName = ".snapshots"
+
+	snapPrefix = "snap:"
+)
+
+// encodeHistID builds the reversible ID for (manifestID, slash-path).
+// An empty path denotes the snapshot root (its `<timestamp>` folder).
+func encodeHistID(manifestID, path string) string {
+	return snapPrefix + manifestID + ":" + base64.RawURLEncoding.EncodeToString([]byte(path))
+}
+
+func decodeHistID(id string) (manifestID, path string, ok bool) {
+	if !strings.HasPrefix(id, snapPrefix) {
+		return "", "", false
+	}
+
+	rest := id[len(snapPrefix):]
+
+	i := strings.IndexByte(rest, ':')
+	if i < 0 {
+		return "", "", false
+	}
+
+	p, err := base64.RawURLEncoding.DecodeString(rest[i+1:])
+	if err != nil {
+		return "", "", false
+	}
+
+	return rest[:i], string(p), true
+}
+
+func isHistoricalID(id string) bool {
+	return id == SnapshotsID || strings.HasPrefix(id, snapPrefix)
+}
+
+// histCache memoizes manifest root DirEntries and timestamp folder names for a
+// session, so deep walks don't reload the same manifest repeatedly.
+type histCache struct {
+	mu    sync.Mutex
+	roots map[string][]byte // manifestID -> root DirEntry JSON
+	names map[string]string // manifestID -> unique <timestamp> folder name
+}
+
+func newHistCache() *histCache {
+	return &histCache{roots: map[string][]byte{}, names: map[string]string{}}
+}
+
+func (s *Session) manifestRoot(ctx context.Context, manifestID string) ([]byte, error) {
+	s.hist.mu.Lock()
+	if r, ok := s.hist.roots[manifestID]; ok {
+		s.hist.mu.Unlock()
+		return r, nil
+	}
+	s.hist.mu.Unlock()
+
+	root, err := s.repo.ManifestRoot(ctx, manifestID)
+	if err != nil {
+		return nil, err
+	}
+
+	s.hist.mu.Lock()
+	s.hist.roots[manifestID] = root
+	s.hist.mu.Unlock()
+
+	return root, nil
+}
+
+// snapshotFolders lists the `.snapshots` children: one folder per manifest,
+// named by its start time (UTC RFC3339), de-duplicated with a manifest-ID
+// suffix on collision (design Q3). Newest first.
+func (s *Session) snapshotFolders(ctx context.Context) ([]Item, error) {
+	if err := s.repo.Refresh(ctx); err != nil {
+		return nil, err
+	}
+
+	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
+	if err != nil {
+		return nil, err
+	}
+
+	sort.Slice(infos, func(i, j int) bool { return infos[i].StartTime.After(infos[j].StartTime) })
+
+	used := map[string]bool{}
+
+	s.hist.mu.Lock()
+	defer s.hist.mu.Unlock()
+
+	items := make([]Item, 0, len(infos))
+
+	for _, info := range infos {
+		name := info.StartTime.UTC().Format("2006-01-02T15-04-05Z")
+		if used[name] {
+			name = name + "_" + shortID(info.ID)
+		}
+
+		used[name] = true
+		s.hist.names[info.ID] = name
+
+		items = append(items, Item{
+			ID:      encodeHistID(info.ID, ""),
+			Parent:  SnapshotsID,
+			Name:    name,
+			Type:    string(snapshot.EntryTypeDirectory),
+			ModTime: info.StartTime,
+			Version: info.ID,
+		})
+	}
+
+	return items, nil
+}
+
+func shortID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+
+	return id
+}
+
+// resolveHist returns the DirEntry JSON for (manifestID, path).
+func (s *Session) resolveHist(ctx context.Context, manifestID, path string) ([]byte, error) {
+	cur, err := s.manifestRoot(ctx, manifestID)
+	if err != nil {
+		return nil, err
+	}
+
+	if path == "" {
+		return cur, nil
+	}
+
+	for _, elem := range strings.Split(path, "/") {
+		children, err := s.repo.ReadDir(ctx, cur)
+		if err != nil {
+			return nil, err
+		}
+
+		var next []byte
+
+		for _, c := range children {
+			de, derr := gokopiafp.DecodeDirEntry(c)
+			if derr != nil {
+				return nil, derr
+			}
+
+			if de.Name == elem {
+				next = c
+				break
+			}
+		}
+
+		if next == nil {
+			return nil, errors.Errorf("path %q not found in manifest %q", path, manifestID)
+		}
+
+		cur = next
+	}
+
+	return cur, nil
+}
+
+// histItem builds the FFI item for a historical entry.
+func (s *Session) histItem(manifestID, path string, de *snapshot.DirEntry) Item {
+	joined := de.Name
+	if path != "" {
+		joined = path + "/" + de.Name
+	}
+
+	parent := encodeHistID(manifestID, path)
+	if path == "" && de.Name == "" {
+		parent = SnapshotsID // the timestamp folder's parent is `.snapshots`
+	}
+
+	return Item{
+		ID:      encodeHistID(manifestID, joined),
+		Parent:  parent,
+		Name:    de.Name,
+		Type:    string(de.Type),
+		Size:    de.FileSize,
+		ModTime: de.ModTime.ToTime(),
+		Version: de.ObjectID.String(),
+	}
+}
+
+// enumerateHistorical lists the children of a historical container item.
+func (s *Session) enumerateHistorical(ctx context.Context, itemID string) ([]Item, error) {
+	if itemID == SnapshotsID {
+		return s.snapshotFolders(ctx)
+	}
+
+	manifestID, path, ok := decodeHistID(itemID)
+	if !ok {
+		return nil, errors.Errorf("not a historical item: %q", itemID)
+	}
+
+	dirJSON, err := s.resolveHist(ctx, manifestID, path)
+	if err != nil {
+		return nil, err
+	}
+
+	children, err := s.repo.ReadDir(ctx, dirJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]Item, 0, len(children))
+
+	for _, c := range children {
+		de, derr := gokopiafp.DecodeDirEntry(c)
+		if derr != nil {
+			return nil, derr
+		}
+
+		items = append(items, s.histItem(manifestID, path, de))
+	}
+
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+
+	return items, nil
+}
+
+// historicalItem returns the FFI item for a historical container/leaf ID.
+func (s *Session) historicalItem(ctx context.Context, itemID string) (Item, error) {
+	if itemID == SnapshotsID {
+		return Item{
+			ID:      SnapshotsID,
+			Parent:  "root",
+			Name:    SnapshotsName,
+			Type:    string(snapshot.EntryTypeDirectory),
+			Version: "snapshots",
+		}, nil
+	}
+
+	manifestID, path, ok := decodeHistID(itemID)
+	if !ok {
+		return Item{}, errors.Errorf("not a historical item: %q", itemID)
+	}
+
+	de, err := s.resolveHistEntry(ctx, manifestID, path)
+	if err != nil {
+		return Item{}, err
+	}
+
+	if path == "" {
+		// the timestamp folder itself
+		s.hist.mu.Lock()
+		name := s.hist.names[manifestID]
+		s.hist.mu.Unlock()
+
+		if name == "" {
+			if _, ferr := s.snapshotFolders(ctx); ferr == nil {
+				s.hist.mu.Lock()
+				name = s.hist.names[manifestID]
+				s.hist.mu.Unlock()
+			}
+		}
+
+		return Item{
+			ID:      itemID,
+			Parent:  SnapshotsID,
+			Name:    name,
+			Type:    string(snapshot.EntryTypeDirectory),
+			ModTime: de.ModTime.ToTime(),
+			Version: manifestID,
+		}, nil
+	}
+
+	parentPath := ""
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		parentPath = path[:i]
+	}
+
+	return s.histItem(manifestID, parentPath, de), nil
+}
+
+// resolveHistEntry is resolveHist but returns the decoded DirEntry.
+func (s *Session) resolveHistEntry(ctx context.Context, manifestID, path string) (*snapshot.DirEntry, error) {
+	deJSON, err := s.resolveHist(ctx, manifestID, path)
+	if err != nil {
+		return nil, err
+	}
+
+	if path == "" {
+		// synthesize a directory entry for the manifest root
+		de, derr := gokopiafp.DecodeDirEntry(deJSON)
+		if derr != nil {
+			return nil, derr
+		}
+
+		de.Type = snapshot.EntryTypeDirectory
+
+		return de, nil
+	}
+
+	return gokopiafp.DecodeDirEntry(deJSON)
+}
+
+// readHistorical fills buf from a historical file's content.
+func (s *Session) readHistorical(ctx context.Context, itemID string, offset int64, buf []byte) int64 {
+	manifestID, path, ok := decodeHistID(itemID)
+	if !ok {
+		return ReadErrNotFound
+	}
+
+	deJSON, err := s.resolveHist(ctx, manifestID, path)
+	if err != nil {
+		return ReadErrNotFound
+	}
+
+	de, err := gokopiafp.DecodeDirEntry(deJSON)
+	if err != nil {
+		return ReadErrInternal
+	}
+
+	if de.Type != snapshot.EntryTypeFile {
+		return ReadErrNotFile
+	}
+
+	n, err := s.repo.ReadFile(ctx, deJSON, offset, buf)
+	if err != nil {
+		return ReadErrIO
+	}
+
+	return int64(n)
+}
+
+// pollSnapshots re-lists the source's manifests, diffs against the last-known
+// set persisted in the store, and reports what changed (design Q4). The
+// caller (Swift) signals the enumerators when Changed is true.
+type PollResult struct {
+	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+	Count   int      `json:"count"`
+	Changed bool     `json:"changed"`
+}
+
+func (s *Session) poll(ctx context.Context) (PollResult, error) {
+	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
+	if err != nil {
+		return PollResult{}, err
+	}
+
+	current := map[string]bool{}
+	ids := make([]string, 0, len(infos))
+
+	for _, info := range infos {
+		current[info.ID] = true
+		ids = append(ids, info.ID)
+	}
+
+	sort.Strings(ids)
+
+	prev := map[string]bool{}
+	if raw := s.st.GetMeta(metaManifestSet); raw != "" {
+		for _, id := range strings.Split(raw, ",") {
+			if id != "" {
+				prev[id] = true
+			}
+		}
+	}
+
+	var res PollResult
+
+	for id := range current {
+		if !prev[id] {
+			res.Added = append(res.Added, id)
+		}
+	}
+
+	for id := range prev {
+		if !current[id] {
+			res.Removed = append(res.Removed, id)
+		}
+	}
+
+	sort.Strings(res.Added)
+	sort.Strings(res.Removed)
+
+	res.Count = len(current)
+	res.Changed = len(res.Added)+len(res.Removed) > 0
+
+	s.st.SetMeta(metaManifestSet, strings.Join(ids, ","))
+
+	// invalidate cached manifest roots/names so a rename or new manifest is
+	// reflected on the next enumeration
+	if res.Changed {
+		s.hist.mu.Lock()
+		s.hist.roots = map[string][]byte{}
+		s.hist.names = map[string]string{}
+		s.hist.mu.Unlock()
+	}
+
+	s.rec.Event("poll", map[string]any{
+		"count": res.Count, "added": len(res.Added), "removed": len(res.Removed),
+		"ms": 0, "time": time.Now().UTC(),
+	})
+
+	return res, nil
+}
+
+const metaManifestSet = "manifestSet"
+
+// currentManifestIDs returns the source's manifest IDs, sorted. It refreshes
+// the repository first so snapshots created or thinned by other clients since
+// the handle was opened become visible (design Q4).
+func (s *Session) currentManifestIDs(ctx context.Context) ([]string, error) {
+	if err := s.repo.Refresh(ctx); err != nil {
+		return nil, err
+	}
+
+	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]string, 0, len(infos))
+	for _, info := range infos {
+		ids = append(ids, info.ID)
+	}
+
+	sort.Strings(ids)
+
+	return ids, nil
+}
+
+// The working-set sync anchor and change feed are anchored on the *reported
+// set*: the manifest IDs the system's materialized `.snapshots` view currently
+// reflects, persisted in the store. This is deliberately NOT the live repo —
+// currentSyncAnchor must describe what the system has been told, or a deletion
+// that happened between the anchor sample and the change enumeration would be
+// invisible (both "from" and "current" would already be post-deletion).
+const metaReportedSet = "reportedManifestSet"
+
+func setAnchor(ids []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(ids, ",")))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (s *Session) reportedSet() []string {
+	raw := s.st.GetMeta(metaReportedSet)
+	if raw == "" {
+		return nil
+	}
+
+	return strings.Split(raw, ",")
+}
+
+func (s *Session) setReported(ids []string) {
+	s.st.SetMeta(metaReportedSet, strings.Join(ids, ","))
+}
+
+// snapshotsBaseline lists the current `.snapshots` folders and records them as
+// the reported set — called from the working-set enumerateItems, after which
+// the system's view equals the live repo.
+func (s *Session) snapshotsBaseline(ctx context.Context) ([]Item, error) {
+	folders, err := s.snapshotFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	ids, err := s.currentManifestIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	s.setReported(ids)
+
+	return folders, nil
+}
+
+// snapshotAnchorValue returns the anchor of the reported set (initializing it
+// from the live repo on first use).
+func (s *Session) snapshotAnchorValue(ctx context.Context) (string, error) {
+	ids := s.reportedSet()
+	if ids == nil {
+		var err error
+		if ids, err = s.currentManifestIDs(ctx); err != nil {
+			return "", err
+		}
+
+		s.setReported(ids)
+	}
+
+	return setAnchor(ids), nil
+}
+
+// SnapshotChanges is the working-set change feed for the `.snapshots` tree:
+// which manifest folders appeared, which vanished, and the new sync anchor.
+type SnapshotChanges struct {
+	Added   []Item   `json:"added"`
+	Removed []string `json:"removed"`
+	Anchor  string   `json:"anchor"`
+	// PrevCount/LiveCount are diagnostic: the reported-set size diffed against
+	// and the current manifest count (surfaced in the extension's os_log).
+	PrevCount int `json:"prevCount"`
+	LiveCount int `json:"liveCount"`
+}
+
+// snapshotsChanges diffs the live repo against the reported set, reports the
+// delta, and advances the reported set (the system applies enumerateChanges
+// deltas reliably, so advancing here is correct and avoids re-reporting).
+func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error) {
+	currentIDs, err := s.currentManifestIDs(ctx)
+	if err != nil {
+		return SnapshotChanges{}, err
+	}
+
+	prevIDs := s.reportedSet()
+
+	prev := map[string]bool{}
+	for _, id := range prevIDs {
+		prev[id] = true
+	}
+
+	current := map[string]bool{}
+	for _, id := range currentIDs {
+		current[id] = true
+	}
+
+	out := SnapshotChanges{Anchor: setAnchor(currentIDs), PrevCount: len(prevIDs), LiveCount: len(currentIDs)}
+
+	needFolders := false
+	for _, id := range currentIDs {
+		if !prev[id] {
+			needFolders = true
+			break
+		}
+	}
+
+	if needFolders {
+		folders, ferr := s.snapshotFolders(ctx)
+		if ferr != nil {
+			return SnapshotChanges{}, ferr
+		}
+
+		for _, it := range folders {
+			if !prev[it.Version] { // folder Version == manifestID
+				out.Added = append(out.Added, it)
+			}
+		}
+	}
+
+	for _, id := range prevIDs {
+		if !current[id] {
+			out.Removed = append(out.Removed, encodeHistID(id, ""))
+		}
+	}
+
+	s.setReported(currentIDs)
+
+	return out, nil
+}

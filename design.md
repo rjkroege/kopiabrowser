@@ -368,8 +368,19 @@ durable work asynchronously.**
 
 - Kopia config file + cache directory live in the App Group container so app
   and extension share them (`repo.Connect` writes config; `repo.Open` uses it).
-- Repository password: macOS Keychain (app group keychain access), fetched by
-  the Swift layer and passed into `repo.Open` through the FFI. Never on disk.
+- Repository password: fetched by the Swift layer and passed into `repo.Open`
+  through the FFI.
+  - **Production target:** macOS Keychain shared app↔extension. This needs a
+    `keychain-access-groups` entitlement — on macOS an App Group is *not*
+    usable as a keychain access group without it (SecItem\* returns
+    `errSecMissingEntitlement` -34018, verified in P5), and that entitlement
+    requires a provisioning profile.
+  - **P5 dev deviation** (`app/KopiaExtension/CredentialStore.swift`): to keep
+    development builds signable with just the Apple Development certificate
+    (no provisioning), the password is stored in a `0600` file under
+    `credentials/` in the App Group container — the same sandbox boundary that
+    already protects the kopia config and cache. The get/set interface matches
+    the Keychain one, so production hardening is a backing-store swap.
 - Storj: supported via the subtree's `better-storj` branch storage backend;
   connection params entered in the app UI, stored in kopia config as usual.
 - Concurrency: **one** `repo.Repository` handle per domain inside the extension
@@ -553,19 +564,29 @@ Common preamble to prepend to every prompt:
   opens a file, content matches; Quick Look on the 50 MB fixture asset does
   not fully materialize it (verify via stats log: ranged reads only).
 
-### P6 — History (`.snapshots/`), polling & fetch-now
-- Virtual read-only `.snapshots/<RFC3339-timestamp>/` tree per design Q3:
-  derived item IDs `hash(manifestID, path)`, read-only capabilities, lazy
-  enumeration into the historical snapshot trees, excluded from any upload.
-- Manifest polling: 15-min timer + on `enumerateChanges` (Q4); poll diffs the
-  manifest set — new manifests appear under `.snapshots/`, thinned/removed
-  manifests are reported as subtree deletions through change enumeration.
-- Finder "Fetch now" custom action → `repo.poll` → `signalEnumerator`; Refresh
-  button in the app UI does the same.
-- Acceptance: take a snapshot via kopia CLI → appears in `.snapshots/` after
-  Fetch now; delete a manifest via `kopia snapshot delete` → its folder
-  disappears; historical files open read-only; writes into `.snapshots/`
-  are rejected.
+### P6 — History (`.snapshots/`), polling & fetch-now  *(done)*
+- Virtual read-only `.snapshots/<RFC3339-timestamp>/` tree per design Q3.
+  Item IDs are **reversible** `snap:<manifestID>:<base64url(path)>` rather than
+  an opaque hash — this satisfies the "stable, no store row" intent AND lets a
+  historical item resolve cold (from its ID alone, after a restart), which a
+  bare hash cannot. Collision-suffixed timestamp folder names, read-only
+  capabilities, synthetic (never in the delta store → excluded from uploads).
+- Manifest polling (Q4): 15-min timer + Finder "Fetch Now" custom action +
+  app Refresh, all via `signalEnumerator(.workingSet)`. The **working-set
+  change feed** is the propagation channel: `enumerateChanges` diffs the live
+  repo against a persisted **reported set** (what the system's view reflects,
+  in the store — NOT live-at-anchor, or a deletion between anchor sample and
+  change enumeration would be invisible), reporting `didUpdate` for new
+  manifest folders and `didDeleteItems` for thinned ones.
+- **Manifest-cache refresh:** a kopia repository handle caches the manifest set
+  at open; the session calls `Repository.Refresh` before every listing so
+  CLI/other-client snapshots become visible. (This, not the working set, was
+  the crux of live propagation.)
+- Acceptance **(verified via `tools/testsnap.sh accept`)**: CLI-created
+  snapshot appears in `.snapshots/` after Refresh; CLI-deleted manifest's
+  folder disappears; historical files read-only; cold historical reads work.
+  Propagation is a few seconds behind the signal (system working-set sync
+  cadence), not instant.
 
 ### P7 — Write path in the extension
 - Implement `createItem`, `modifyItem` (contents + rename + reparent),

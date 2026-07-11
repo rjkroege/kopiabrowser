@@ -10,7 +10,8 @@
 		AB0000000000000000000301 /* KopiaBrowserApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000101; };
 		AB0000000000000000000302 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000102; };
 		AB0000000000000000000303 /* DomainModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000103; };
-		AB0000000000000000000304 /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
+		AB0000000000000000000326 /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
+		AB0000000000000000000327 /* DomainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010F; };
 		AB0000000000000000000306 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 		AB0000000000000000000307 /* KopiaExtension.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		AB0000000000000000000308 /* Provider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000202; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -76,7 +77,7 @@
 		AB0000000000000000000101 /* KopiaBrowserApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KopiaBrowserApp.swift; sourceTree = "<group>"; };
 		AB0000000000000000000102 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000103 /* DomainModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainModel.swift; sourceTree = "<group>"; };
-		AB0000000000000000000104 /* KeychainHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainHelper.swift; sourceTree = "<group>"; };
+		AB0000000000000000000104 /* CredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStore.swift; sourceTree = "<group>"; };
 		AB0000000000000000000105 /* KopiaBrowser.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = KopiaBrowser.entitlements; sourceTree = "<group>"; };
 		AB0000000000000000000106 /* SharedConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedConstants.swift; sourceTree = "<group>"; };
 		AB0000000000000000000107 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
@@ -87,6 +88,7 @@
 		AB000000000000000000010C /* Item.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Item.swift; sourceTree = "<group>"; };
 		AB000000000000000000010D /* KopiaFFI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KopiaFFI.swift; sourceTree = "<group>"; };
 		AB000000000000000000010E /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
+		AB000000000000000000010F /* DomainSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainSession.swift; sourceTree = "<group>"; };
 		AB0000000000000000000201 /* KopiaBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KopiaBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000202 /* Provider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Provider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000203 /* KopiaExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = KopiaExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -137,7 +139,6 @@
 				AB0000000000000000000101 /* KopiaBrowserApp.swift */,
 				AB0000000000000000000102 /* ContentView.swift */,
 				AB0000000000000000000103 /* DomainModel.swift */,
-				AB0000000000000000000104 /* KeychainHelper.swift */,
 				AB0000000000000000000105 /* KopiaBrowser.entitlements */,
 			);
 			path = KopiaBrowser;
@@ -160,6 +161,8 @@
 				AB000000000000000000010B /* Enumerator.swift */,
 				AB000000000000000000010C /* Item.swift */,
 				AB000000000000000000010D /* KopiaFFI.swift */,
+				AB000000000000000000010F /* DomainSession.swift */,
+				AB0000000000000000000104 /* CredentialStore.swift */,
 			);
 			path = KopiaExtension;
 			sourceTree = "<group>";
@@ -306,7 +309,6 @@
 				AB0000000000000000000301 /* KopiaBrowserApp.swift in Sources */,
 				AB0000000000000000000302 /* ContentView.swift in Sources */,
 				AB0000000000000000000303 /* DomainModel.swift in Sources */,
-				AB0000000000000000000304 /* KeychainHelper.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -327,6 +329,8 @@
 				AB0000000000000000000323 /* Item.swift in Sources */,
 				AB0000000000000000000324 /* KopiaFFI.swift in Sources */,
 				AB0000000000000000000325 /* SharedConstants.swift in Sources */,
+				AB0000000000000000000326 /* CredentialStore.swift in Sources */,
+				AB0000000000000000000327 /* DomainSession.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
