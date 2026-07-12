@@ -74,12 +74,22 @@ final class DomainSession {
 
         try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
 
-        let result: RepoOpenResult = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
-            configPath: configURL.path,
-            password: password,
-            source: config.source,
-            stateDir: stateDir.path,
-            readOnly: config.readOnly))
+        let result: RepoOpenResult
+        do {
+            result = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
+                configPath: configURL.path,
+                password: password,
+                source: config.source,
+                stateDir: stateDir.path,
+                readOnly: config.readOnly))
+        } catch {
+            // Log the underlying open failure (bad password, unreachable
+            // backend, unregistered storage type, …) to our subsystem so
+            // tools/diagnose.sh can surface it; the framework only shows a
+            // truncated string in Finder. Password is never logged.
+            extLog.error("repo.open failed for \(config.displayName, privacy: .public) source \(config.source, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
 
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
 

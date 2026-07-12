@@ -62,10 +62,77 @@ final class DomainModel: ObservableObject {
         do {
             let raw = try Data(contentsOf: URL(fileURLWithPath: userConfigPath))
 
-            guard var cfg = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+            guard let cfg = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
                 statusMessage = "config is not a JSON object: \(userConfigPath)"
                 return false
             }
+
+            return finishImport(config: cfg, password: password, source: source,
+                                displayName: displayName, readOnly: readOnly)
+        } catch {
+            statusMessage = "import failed: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// Import a repository from a kopia connection token (the output of
+    /// `kopia repository status -st`). The token base64url-encodes a JSON blob
+    /// containing the storage connection info AND the repository password, so it
+    /// is a complete, self-contained descriptor — no config file or separate
+    /// password entry needed. SECURITY: the token embeds the password; it is
+    /// never logged and never persisted by the UI. Only the derived storage
+    /// config is written to disk and the password goes to the CredentialStore.
+    @discardableResult
+    func importToken(_ token: String, source: String, displayName: String,
+                     readOnly: Bool) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let (storage, password) = Self.decodeToken(trimmed) else {
+            statusMessage = "could not decode token — run `kopia repository status -st` and paste its token"
+            return false
+        }
+
+        // A repository.config's `storage` section is exactly the token's
+        // connection info; kopia fills hostname/username/etc. with local
+        // defaults when absent. Cache dir is rewritten below in finishImport.
+        let cfg: [String: Any] = ["storage": storage]
+        return finishImport(config: cfg, password: password, source: source,
+                            displayName: displayName, readOnly: readOnly)
+    }
+
+    /// Decode a kopia `from-config` token: base64url(no padding) of
+    /// `{"version":"1","storage":{…},"password":"…"}`. Returns the storage dict
+    /// and the password, or nil if the token is malformed / unsupported.
+    static func decodeToken(_ token: String) -> (storage: [String: Any], password: String)? {
+        // base64url → standard base64 with padding for Foundation.
+        var b64 = token.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 { b64 += String(repeating: "=", count: 4 - rem) }
+
+        guard let data = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["version"] as? String) == "1",
+              let storage = obj["storage"] as? [String: Any],
+              let password = obj["password"] as? String, !password.isEmpty
+        else { return nil }
+
+        return (storage, password)
+    }
+
+    /// Shared tail for both config-file and token imports: rewrite the cache
+    /// directory into the writable container, persist the config and password,
+    /// and add the domain. Never logs the password.
+    @discardableResult
+    private func finishImport(config: [String: Any], password: String, source: String,
+                              displayName: String, readOnly: Bool) -> Bool {
+        guard let containerConfig = Shared.kopiaConfigPath else {
+            statusMessage = "no app group container — check entitlements"
+            return false
+        }
+
+        do {
+            var cfg = config
 
             // rewrite the cache directory to a writable container path
             let cacheDir = containerConfig.deletingLastPathComponent()
@@ -74,6 +141,20 @@ final class DomainModel: ObservableObject {
 
             var caching = cfg["caching"] as? [String: Any] ?? [:]
             caching["cacheDirectory"] = cacheDir.path
+            // A cache directory with a zero/absent size makes kopia build a
+            // content cache whose persistent backing is nil, then crash
+            // (SIGSEGV) on the first blob fetch (internal/cache: NewStorageOrNil
+            // returns nil when maxBytes<=0, but NewContentCache still wraps it).
+            // The config-file import inherits sizes from the user's config; the
+            // token import has only cacheDirectory, so default the sizes here.
+            // 5 GB matches kopia's own defaults.
+            let defaultCacheBytes = 5_242_880_000
+            if (caching["maxCacheSize"] as? Int ?? 0) <= 0 {
+                caching["maxCacheSize"] = defaultCacheBytes
+            }
+            if (caching["maxMetadataCacheSize"] as? Int ?? 0) <= 0 {
+                caching["maxMetadataCacheSize"] = defaultCacheBytes
+            }
             cfg["caching"] = caching
 
             try FileManager.default.createDirectory(

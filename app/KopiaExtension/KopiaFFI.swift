@@ -111,6 +111,14 @@ public enum KopiaFFI {
     /// invoked on any thread.
     public static var eventHandler: ((String) -> Void)?
 
+    /// Redirect the Go archive's stderr (where panics and fatal tracebacks go)
+    /// to a durable file in the app-group container. A sandboxed appex discards
+    /// stderr, so without this a crash in Go leaves no trace. Call this once,
+    /// as early as possible, before any repo open. Safe to call repeatedly.
+    public static func setLogPath(_ path: String) {
+        path.withCString { kfp_set_log_path(UnsafeMutablePointer(mutating: $0)) }
+    }
+
     public static func installEventCallback() {
         kfp_set_event_callback { cJSON in
             guard let cJSON else { return }

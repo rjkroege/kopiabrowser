@@ -20,6 +20,12 @@ struct ContentView: View {
     @State private var importPassword = ""
     @State private var importReadOnly = false
 
+    // import-from-token form (any backend; token carries storage + password)
+    @State private var tokenText = ""
+    @State private var tokenSource = ""
+    @State private var tokenName = "MyRepo"
+    @State private var tokenReadOnly = false
+
     var body: some View {
         Form {
             Section("Repository (filesystem, create new)") {
@@ -48,6 +54,22 @@ struct ContentView: View {
                 .disabled(importConfigPath.isEmpty || importSource.isEmpty || importPassword.isEmpty)
                 Text("Point this at the config your `kopia repository connect` created. The tool copies it into its container and redirects the cache there.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Paste a kopia connection token (any backend, incl. Storj)") {
+                Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; only the derived storage config and password are stored.")
+                    .font(.caption).foregroundStyle(.secondary)
+                SecureField("Connection token", text: $tokenText)
+                TextField("Snapshot source (user@host:/path)", text: $tokenSource)
+                TextField("Display name", text: $tokenName)
+                Toggle("Read-only", isOn: $tokenReadOnly)
+                Button("Import token & Add Domain") {
+                    if model.importToken(tokenText, source: tokenSource,
+                                         displayName: tokenName, readOnly: tokenReadOnly) {
+                        tokenText = "" // drop the secret from memory once consumed
+                    }
+                }
+                .disabled(tokenText.isEmpty || tokenSource.isEmpty)
             }
 
             Section("Add domain") {

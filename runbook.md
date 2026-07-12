@@ -283,11 +283,28 @@ it into the container and redirecting its cache there. Backend details
    ```
    Note the **source** it prints (`user@host:/path`) and the **password**.
 
-2. **Import it into KopiaBrowser** — either:
-   - **App UI:** the *"Use an existing kopia config"* section → choose the
-     config file, enter the source, a display name, and the password →
-     *Import & Add Domain*.
-   - **Scripted:** write a descriptor and launch with it:
+2. **Import it into KopiaBrowser** — pick one:
+
+   - **Paste a connection token (simplest — carries storage + password):**
+     ```sh
+     kopia --config-file=/path/to/myrepo.config repository status -st
+     ```
+     Copy the printed `--token …` string (everything after `--token`). In the
+     app, use the *"Paste a kopia connection token"* section → paste the token,
+     enter the source, a display name → *Import token & Add Domain*. The token
+     base64url-encodes the storage config **and** the password, so no separate
+     password entry is needed. **The token is a secret** (the password is
+     trivially decodable from it): the app never logs or persists the raw token
+     — it decodes it in memory, writes only the derived storage config, hands
+     the password to the credential store, and clears the field. For the same
+     reason there is deliberately **no CLI flag** for the token (process args
+     show up in `ps`); paste it in the UI only.
+
+   - **Point at the config file:** the *"Use an existing kopia config"* section
+     → choose the config file, enter the source, a display name, and the
+     password → *Import & Add Domain*.
+
+   - **Scripted (config descriptor):** write a descriptor and launch with it:
      ```sh
      cat > /tmp/import.json <<EOF
      {"configPath":"/path/to/myrepo.config",

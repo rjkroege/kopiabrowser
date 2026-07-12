@@ -27,6 +27,20 @@ public enum Shared {
             .appendingPathComponent(domainID, isDirectory: true)
     }
 
+    /// Durable log directory inside the group container: <container>/logs/.
+    /// Holds the Go archive's redirected stderr (panics/tracebacks) so a
+    /// crashing extension still leaves evidence. Read via tools/diagnose.sh.
+    public static var logDir: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+            .appendingPathComponent("logs", isDirectory: true)
+    }
+
+    /// File the Go archive's stderr is redirected to (see KopiaFFI.setLogPath).
+    public static var extensionLogPath: URL? {
+        logDir?.appendingPathComponent("extension-stderr.log")
+    }
+
     /// Kopia config file location inside the group container.
     public static var kopiaConfigPath: URL? {
         FileManager.default

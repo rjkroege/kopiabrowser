@@ -39,7 +39,12 @@ static void kfp_invoke_event_cb(kfp_event_cb cb, const char* json) {
 import "C"
 
 import (
+	"fmt"
+	"os"
+	"runtime/debug"
 	"sync/atomic"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
@@ -52,14 +57,65 @@ var (
 	eventCB unsafe.Pointer
 )
 
+// logStderr is fd 2 after redirection (see kfp_set_log_path). Go's runtime
+// writes panics and fatal tracebacks to fd 2; a sandboxed appex discards fd 2,
+// so without this the most important failures are invisible. We keep the
+// original *os.File so recover() handlers can write to it directly.
+var logStderr atomic.Pointer[os.File]
+
+func logf(format string, args ...any) {
+	if f := logStderr.Load(); f != nil {
+		fmt.Fprintf(f, "[kfp %s] "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, args...)...)
+		return
+	}
+
+	fmt.Fprintf(os.Stderr, "[kfp] "+format+"\n", args...)
+}
+
+//export kfp_set_log_path
+func kfp_set_log_path(path *C.char) {
+	p := C.GoString(path)
+
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[kfp] cannot open log %q: %v\n", p, err)
+		return
+	}
+
+	// Redirect fd 2 so the Go runtime's fatal tracebacks (nil map writes,
+	// unrecovered panics, runtime.throw) land in this durable file even when
+	// the process aborts immediately afterwards. Full tracebacks aid triage.
+	if err := syscall.Dup2(int(f.Fd()), int(os.Stderr.Fd())); err != nil {
+		fmt.Fprintf(os.Stderr, "[kfp] dup2 stderr failed: %v\n", err)
+	}
+
+	debug.SetTraceback("all")
+	logStderr.Store(f)
+	logf("log path set to %s (pid %d)", p, os.Getpid())
+}
+
 //export kfp_call
-func kfp_call(requestJSON *C.char) *C.char {
+func kfp_call(requestJSON *C.char) (out *C.char) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("PANIC in kfp_call: %v\n%s", r, debug.Stack())
+			out = C.CString(`{"error":{"code":"panic","message":"internal panic; see extension log"}}`)
+		}
+	}()
+
 	resp := mgr.Call([]byte(C.GoString(requestJSON)))
 	return C.CString(string(resp))
 }
 
 //export kfp_read
-func kfp_read(handle C.uint64_t, itemID *C.char, offset C.int64_t, buf *C.uint8_t, bufCap C.int64_t) C.int64_t {
+func kfp_read(handle C.uint64_t, itemID *C.char, offset C.int64_t, buf *C.uint8_t, bufCap C.int64_t) (n C.int64_t) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("PANIC in kfp_read: %v\n%s", r, debug.Stack())
+			n = C.int64_t(session.ReadErrInternal)
+		}
+	}()
+
 	if buf == nil || bufCap <= 0 {
 		return C.int64_t(session.ReadErrInternal)
 	}

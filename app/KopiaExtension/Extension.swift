@@ -24,6 +24,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     public required init(domain: NSFileProviderDomain) {
         self.domain = domain
         super.init()
+
+        // Redirect the Go archive's stderr to a durable file FIRST, before any
+        // FFI call can crash — a sandboxed appex otherwise discards the panic
+        // traceback and the process just vanishes (crash-loops invisibly).
+        if let logURL = Shared.logDir {
+            try? FileManager.default.createDirectory(at: logURL, withIntermediateDirectories: true)
+        }
+        if let logPath = Shared.extensionLogPath?.path {
+            KopiaFFI.setLogPath(logPath)
+        }
+        extLog.info("extension init for domain \(domain.identifier.rawValue, privacy: .public) pid \(ProcessInfo.processInfo.processIdentifier)")
+
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()
     }
@@ -58,7 +70,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             return s
         }
 
+        extLog.info("opening session (no cached session) for \(self.domain.identifier.rawValue, privacy: .public)")
         let s = try DomainSession.open(domain: domain)
+        extLog.info("session opened, handle \(s.handle)")
         cachedSession = s
         startPollTimerLocked()
 
@@ -338,6 +352,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     public func enumerator(for containerItemIdentifier: NSFileProviderItemIdentifier,
                            request: NSFileProviderRequest) throws -> NSFileProviderEnumerator {
+        extLog.info("enumerator(for: \(containerItemIdentifier.rawValue, privacy: .public))")
         if containerItemIdentifier == .workingSet {
             return WorkingSetEnumerator(ext: self)
         }

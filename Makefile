@@ -9,6 +9,12 @@ GOMODCACHE ?= /Users/rjkroege/.go-mod
 BUILD      := build
 GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 
+# Storage backends. Dev builds register the lean set (gokopiafp/backends.go);
+# release builds add the cloud-SDK backends via `KFPTAGS=release` (see
+# gokopiafp/backends_release.go). Example: make app KFPTAGS=release
+KFPTAGS    ?=
+TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
+
 .PHONY: libkopiafp smoke test app clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
@@ -21,7 +27,7 @@ libkopiafp: $(BUILD)/libkopiafp.a
 
 $(BUILD)/libkopiafp.a: $(wildcard gokopiafp/*.go gokopiafp/*/*.go gokopiafp/go.mod)
 	mkdir -p $(BUILD)
-	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive \
+	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive $(TAGFLAG) \
 		-o ../$(BUILD)/libkopiafp.a ./ffi
 
 # The smoke test (design.md P3 acceptance): drive the C ABI end to end
