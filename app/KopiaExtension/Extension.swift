@@ -163,11 +163,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let storeID = DomainSession.storeID(itemIdentifier)
                 let ffi = try session.item(identifier: itemIdentifier)
 
-                progress.totalUnitCount = ffi.size
+                // Drive Finder's circular download indicator: totalUnitCount is
+                // the file size and session.read advances completedUnitCount per
+                // chunk (P1). Guarantee it reaches 100% on success so a byte
+                // count that falls short of the estimate never leaves Finder
+                // showing a perpetually-downloading pie. Empty files complete at
+                // once (total 1/1 rather than 0/0).
+                progress.totalUnitCount = max(ffi.size, 1)
 
                 let url = try session.makeScratchFile(domain: self.domain)
                 _ = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
 
+                progress.completedUnitCount = progress.totalUnitCount
                 completionHandler(url, self.makeItem(ffi), nil)
             } catch {
                 completionHandler(nil, nil, Self.mapError(error))
@@ -199,7 +206,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let end = min(((requestedEnd + align - 1) / align) * align, ffi.size)
                 let length = end - start
 
-                progress.totalUnitCount = length
+                progress.totalUnitCount = max(length, 1)
 
                 // the fetched range must sit at its true offset; the file
                 // must be at least `end` bytes (sparse elsewhere is fine)
@@ -210,6 +217,8 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
 
+                // guarantee the indicator completes for this range (P1)
+                progress.completedUnitCount = progress.totalUnitCount
                 extLog.debug("partial fetch \(ffi.name, privacy: .public) [\(start), \(end))")
 
                 completionHandler(url, self.makeItem(ffi),
