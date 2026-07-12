@@ -14,6 +14,24 @@ final class DomainModel: ObservableObject {
     @Published var domains: [DomainConfig] = DomainConfig.loadAll()
     @Published var statusMessage = ""
 
+    /// A repository import that is waiting on the user to confirm that it will
+    /// replace the current repository and invalidate existing domains. Non-nil
+    /// drives the confirmation alert in ContentView.
+    @Published var pendingSwitch: PendingSwitch?
+
+    /// One kopia config + cache live in the App Group container, and the
+    /// extension resolves them through a single shared path (runbook §1), so
+    /// the tool hosts one repository at a time. Importing a different repo is a
+    /// *switch*: existing domains (backed by the outgoing repo) must be removed
+    /// first — removal drives the extension's flush-on-close, which snapshots
+    /// any pending local edits into the still-current repo — and only then is
+    /// the new config written. `apply` performs that write + addDomain.
+    struct PendingSwitch {
+        let newRepoName: String
+        let existing: [DomainConfig]
+        let apply: () -> Void
+    }
+
     // MARK: repository connection
 
     func connect(storagePath: String, password: String) {
@@ -178,6 +196,84 @@ final class DomainModel: ObservableObject {
             statusMessage = "import failed: \(error.localizedDescription)"
             return false
         }
+    }
+
+    // MARK: repository switching
+
+    /// Gate a token import: if domains already exist they are backed by the
+    /// current repository, so importing a new one is a switch — ask first.
+    func requestImportToken(_ token: String, source: String, displayName: String, readOnly: Bool) {
+        gateImport(newRepoName: displayName) { [weak self] in
+            self?.importToken(token, source: source, displayName: displayName, readOnly: readOnly)
+        }
+    }
+
+    /// Gate a config-file import (see `requestImportToken`).
+    func requestImportConfig(fromPath path: String, source: String, password: String,
+                             displayName: String, readOnly: Bool) {
+        gateImport(newRepoName: displayName) { [weak self] in
+            self?.importConfig(fromPath: path, source: source, password: password,
+                               displayName: displayName, readOnly: readOnly)
+        }
+    }
+
+    private func gateImport(newRepoName: String, apply: @escaping () -> Void) {
+        if domains.isEmpty {
+            apply() // first repo — nothing to invalidate
+        } else {
+            pendingSwitch = PendingSwitch(newRepoName: newRepoName, existing: domains, apply: apply)
+        }
+    }
+
+    /// User confirmed the switch: remove the outgoing repo's domains (each
+    /// removal flushes a final snapshot via the extension), then apply the
+    /// import. The new config is written only after every old domain is gone,
+    /// so flush-on-close snapshots land in the correct (outgoing) repository.
+    func confirmSwitch() {
+        guard let ps = pendingSwitch else { return }
+        pendingSwitch = nil
+        removeDomains(ps.existing) { ps.apply() }
+    }
+
+    func cancelSwitch() {
+        pendingSwitch = nil
+        statusMessage = "switch cancelled — current repository unchanged"
+    }
+
+    /// Remove `configs` one at a time, then run `completion`. Removal triggers
+    /// the extension's `invalidate → session.close → debounce flushAndClose`,
+    /// which snapshots pending edits before the domain disappears.
+    private func removeDomains(_ configs: [DomainConfig], completion: @escaping () -> Void) {
+        var remaining = configs
+
+        func step() {
+            guard let cfg = remaining.first else {
+                completion()
+                return
+            }
+            remaining.removeFirst()
+
+            statusMessage = "snapshotting & removing \(cfg.displayName)…"
+            let domain = NSFileProviderDomain(
+                identifier: NSFileProviderDomainIdentifier(rawValue: cfg.id),
+                displayName: cfg.displayName)
+
+            NSFileProviderManager.remove(domain) { error in
+                Task { @MainActor in
+                    if let error {
+                        // Stop the switch: leave the current repo intact rather
+                        // than half-switching with a stale config.
+                        self.statusMessage = "could not remove \(cfg.displayName): \(error.localizedDescription) — switch aborted"
+                        return
+                    }
+                    self.domains.removeAll { $0.id == cfg.id }
+                    DomainConfig.saveAll(self.domains)
+                    step()
+                }
+            }
+        }
+
+        step()
     }
 
     // MARK: domains

@@ -47,9 +47,9 @@ struct ContentView: View {
                 SecureField("Repository password", text: $importPassword)
                 Toggle("Read-only", isOn: $importReadOnly)
                 Button("Import & Add Domain") {
-                    model.importConfig(fromPath: importConfigPath, source: importSource,
-                                       password: importPassword, displayName: importName,
-                                       readOnly: importReadOnly)
+                    model.requestImportConfig(fromPath: importConfigPath, source: importSource,
+                                              password: importPassword, displayName: importName,
+                                              readOnly: importReadOnly)
                 }
                 .disabled(importConfigPath.isEmpty || importSource.isEmpty || importPassword.isEmpty)
                 Text("Point this at the config your `kopia repository connect` created. The tool copies it into its container and redirects the cache there.")
@@ -64,10 +64,9 @@ struct ContentView: View {
                 TextField("Display name", text: $tokenName)
                 Toggle("Read-only", isOn: $tokenReadOnly)
                 Button("Import token & Add Domain") {
-                    if model.importToken(tokenText, source: tokenSource,
-                                         displayName: tokenName, readOnly: tokenReadOnly) {
-                        tokenText = "" // drop the secret from memory once consumed
-                    }
+                    model.requestImportToken(tokenText, source: tokenSource,
+                                             displayName: tokenName, readOnly: tokenReadOnly)
+                    tokenText = "" // drop the secret from memory once consumed
                 }
                 .disabled(tokenText.isEmpty || tokenSource.isEmpty)
             }
@@ -129,6 +128,15 @@ struct ContentView: View {
         .formStyle(.grouped)
         .frame(minWidth: 560, minHeight: 520)
         .navigationTitle("KopiaBrowser")
+        .alert("Switch repository?",
+               isPresented: Binding(get: { model.pendingSwitch != nil },
+                                    set: { if !$0 { model.cancelSwitch() } }),
+               presenting: model.pendingSwitch) { pending in
+            Button("Snapshot & Switch", role: .destructive) { model.confirmSwitch() }
+            Button("Cancel", role: .cancel) { model.cancelSwitch() }
+        } message: { pending in
+            Text("KopiaBrowser hosts one kopia repository at a time. Adding “\(pending.newRepoName)” will replace the current repository, so the \(pending.existing.count) existing domain\(pending.existing.count == 1 ? "" : "s") will be snapshotted (any pending edits saved) and then removed before switching.")
+        }
     }
 
     private func chooseConfigFile() {

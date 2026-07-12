@@ -54,6 +54,20 @@ $CONTAINER/
   app-group `UserDefaults` under key `domains`
   (`defaults read $CONTAINER/Library/Preferences/$GROUP.plist` — or via the
   app UI).
+- **One repository at a time.** There is a single `kopia/config` +
+  `kopia/cache/` and a single credential, and `DomainSession.open` resolves
+  them through fixed shared paths — a `DomainConfig` records only the *source*,
+  not which repository backs it. All domains therefore share the one imported
+  repository. Importing a *different* repository is a **switch**, not an
+  addition: the new config overwrites the old one, which would silently break
+  every existing domain (each would look up its source in the wrong repo). The
+  app guards this: importing while domains exist raises a "Switch repository?"
+  confirmation; on confirm it removes the outgoing domains first — removal
+  drives the extension's `invalidate → session.close → debounce flushAndClose`,
+  snapshotting any pending edits into the still-current repo — and only then
+  writes the new config and adds the new domain (`DomainModel.confirmSwitch` /
+  `removeDomains`). The session/FFI layer's support for distinct sequential
+  repos is locked by `TestSwitchRepositories` (`session/switch_test.go`).
 - `tools/container.sh` **[planned P5]** — prints the resolved container path,
   disk usage per subdirectory, and per-domain summary (item count, dirty
   count, queue depth via kvdump).
