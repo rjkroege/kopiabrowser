@@ -137,6 +137,7 @@ public struct FFIItem: Codable {
     public let size: Int64
     public let modTime: Date
     public let dirty: Bool?
+    public let uploading: Bool?
     public let version: String
 }
 

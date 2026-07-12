@@ -133,6 +133,15 @@ func (s *Session) doSnapshot(trigger string) {
 		return
 	}
 
+	// Mark the push in flight so currently-dirty items report `uploading`
+	// (P2 spinner), and tell Swift to re-fetch them so the spinner appears.
+	s.uploading.Store(true)
+	s.emit("snapshot.started", map[string]any{"trigger": trigger})
+
+	defer func() {
+		s.uploading.Store(false)
+	}()
+
 	ctx := context.Background()
 
 	conflict := s.detectConflict(ctx)

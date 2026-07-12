@@ -47,6 +47,15 @@ final class Item: NSObject, NSFileProviderItemProtocol {
 
     var contentModificationDate: Date? { ffi.modTime }
 
+    /// Upload (snapshot) state (design followup P2). A dirty item has local
+    /// edits not yet captured in a kopia snapshot — Finder shows the "waiting"
+    /// badge (`isUploaded == false`) across the debounce window, and spins
+    /// (`isUploading == true`) while the snapshot push is actually running.
+    /// Clean items (including all read-only/`.snapshots/` items) are uploaded.
+    var isUploaded: Bool { !(ffi.dirty ?? false) }
+
+    var isUploading: Bool { ffi.uploading ?? false }
+
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data(ffi.version.utf8),

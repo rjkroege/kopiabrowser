@@ -25,6 +25,9 @@ type Item struct {
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"modTime"`
 	Dirty   bool      `json:"dirty,omitempty"`
+	// Uploading is true for a dirty item while its snapshot push is in flight
+	// (P2): Swift maps it to NSFileProviderItem.isUploading (the spinner).
+	Uploading bool `json:"uploading,omitempty"`
 	// Version backs NSFileProviderItemVersion.contentVersion: the kopia
 	// object ID for clean items, "local:<generation>" for dirty ones.
 	Version string `json:"version"`
@@ -208,7 +211,7 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
 	}
 
-	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+	return okResponse(map[string]any{"item": s.markUploading(itemFromRecord(rec))})
 }
 
 // opDirEnumerate returns the merged listing of a directory: store children
@@ -241,7 +244,7 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	byName := map[string]Item{}
 
 	for _, kid := range s.st.ChildrenOf(a.ItemID) {
-		byName[kid.Name] = itemFromRecord(kid)
+		byName[kid.Name] = s.markUploading(itemFromRecord(kid))
 	}
 
 	if rec.Base != nil {

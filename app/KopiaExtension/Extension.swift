@@ -53,7 +53,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         }
 
         switch kind {
-        case "snapshot.completed":
+        case "snapshot.started", "snapshot.completed":
+            // started: dirty items now report `uploading` → Finder spins them.
+            // completed: items go clean → the pending/upload badge clears (P2).
             NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
         case "conflict.detected":
             extLog.error("CONFLICT: \(obj["note"] as? String ?? "external snapshot advanced the source", privacy: .public)")

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -61,6 +62,21 @@ type Session struct {
 	hist     *histCache
 	deb      *debouncer
 	emit     func(kind string, fields map[string]any)
+
+	// uploading is true while a snapshot push is in flight. Dirty items report
+	// it as `uploading` so Finder can spin them (P2); it flips false again when
+	// the push completes and the items go clean.
+	uploading atomic.Bool
+}
+
+// markUploading tags a dirty item as actively uploading when a snapshot push is
+// in flight, so Swift maps it to NSFileProviderItem.isUploading (P2 spinner).
+func (s *Session) markUploading(it Item) Item {
+	if it.Dirty && s.uploading.Load() {
+		it.Uploading = true
+	}
+
+	return it
 }
 
 // Manager owns the handle registry and dispatch. One process-wide instance
