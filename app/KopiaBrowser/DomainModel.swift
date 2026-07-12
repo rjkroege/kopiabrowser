@@ -32,6 +32,17 @@ final class DomainModel: ObservableObject {
         let apply: () -> Void
     }
 
+    /// True once a repository is attached — its config exists in the App Group
+    /// container — whether via filesystem connect or a token/config import. The
+    /// "Add domain" tab needs this: a domain just names a source inside the
+    /// already-attached repo, so there is nothing to add before one is attached.
+    /// Re-evaluated on each render (connect/import publish statusMessage, which
+    /// re-renders), so the gate updates as soon as a repo is attached.
+    var hasRepository: Bool {
+        guard let cfg = Shared.kopiaConfigPath else { return false }
+        return FileManager.default.fileExists(atPath: cfg.path)
+    }
+
     // MARK: repository connection
 
     func connect(storagePath: String, password: String) {

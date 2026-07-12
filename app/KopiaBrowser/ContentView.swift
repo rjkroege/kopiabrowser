@@ -4,7 +4,13 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var model = DomainModel()
 
-    // connect form
+    /// The four ways to attach/extend a repository, presented as tabs
+    /// (followup P3). Token is the default — it is the recommended, most
+    /// self-contained path (runbook §8).
+    private enum ConnectTab: Hashable { case token, config, filesystem, addDomain }
+    @State private var selectedTab: ConnectTab = .token
+
+    // connect form (new filesystem repo)
     @State private var storagePath = "/tmp/kopiabrowser-testrepo/repo"
     @State private var password = ""
 
@@ -27,16 +33,65 @@ struct ContentView: View {
     @State private var tokenReadOnly = false
 
     var body: some View {
-        Form {
-            Section("Repository (filesystem, create new)") {
-                TextField("Repository path", text: $storagePath)
-                SecureField("Password", text: $password)
-                Button("Connect") {
-                    model.connect(storagePath: storagePath, password: password)
-                }
-                .disabled(storagePath.isEmpty || password.isEmpty)
+        VStack(spacing: 0) {
+            TabView(selection: $selectedTab) {
+                tokenTab
+                    .tabItem { Label("Token", systemImage: "key.fill") }
+                    .tag(ConnectTab.token)
+                configTab
+                    .tabItem { Label("Config file", systemImage: "doc.text") }
+                    .tag(ConnectTab.config)
+                filesystemTab
+                    .tabItem { Label("New repo", systemImage: "internaldrive") }
+                    .tag(ConnectTab.filesystem)
+                addDomainTab
+                    .tabItem { Label("Add domain", systemImage: "plus.rectangle.on.folder") }
+                    .tag(ConnectTab.addDomain)
             }
+            .padding()
+            .frame(height: 300)
 
+            Divider()
+
+            domainsAndStatus
+        }
+        .frame(minWidth: 560, minHeight: 560)
+        .navigationTitle("KopiaBrowser")
+        .alert("Switch repository?",
+               isPresented: Binding(get: { model.pendingSwitch != nil },
+                                    set: { if !$0 { model.cancelSwitch() } }),
+               presenting: model.pendingSwitch) { pending in
+            Button("Snapshot & Switch", role: .destructive) { model.confirmSwitch() }
+            Button("Cancel", role: .cancel) { model.cancelSwitch() }
+        } message: { pending in
+            Text("KopiaBrowser hosts one kopia repository at a time. Adding “\(pending.newRepoName)” will replace the current repository, so the \(pending.existing.count) existing domain\(pending.existing.count == 1 ? "" : "s") will be snapshotted (any pending edits saved) and then removed before switching.")
+        }
+    }
+
+    // MARK: attach-method tabs
+
+    private var tokenTab: some View {
+        Form {
+            Section("Paste a kopia connection token (any backend, incl. Storj)") {
+                Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; only the derived storage config and password are stored.")
+                    .font(.caption).foregroundStyle(.secondary)
+                SecureField("Connection token", text: $tokenText)
+                TextField("Snapshot source (user@host:/path)", text: $tokenSource)
+                TextField("Display name", text: $tokenName)
+                Toggle("Read-only", isOn: $tokenReadOnly)
+                Button("Import token & Add Domain") {
+                    model.requestImportToken(tokenText, source: tokenSource,
+                                             displayName: tokenName, readOnly: tokenReadOnly)
+                    tokenText = "" // drop the secret from memory once consumed
+                }
+                .disabled(tokenText.isEmpty || tokenSource.isEmpty)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var configTab: some View {
+        Form {
             Section("Use an existing kopia config (any backend, incl. Storj)") {
                 HStack {
                     TextField("Path to kopia config file", text: $importConfigPath)
@@ -55,32 +110,49 @@ struct ContentView: View {
                 Text("Point this at the config your `kopia repository connect` created. The tool copies it into its container and redirects the cache there.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .formStyle(.grouped)
+    }
 
-            Section("Paste a kopia connection token (any backend, incl. Storj)") {
-                Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; only the derived storage config and password are stored.")
-                    .font(.caption).foregroundStyle(.secondary)
-                SecureField("Connection token", text: $tokenText)
-                TextField("Snapshot source (user@host:/path)", text: $tokenSource)
-                TextField("Display name", text: $tokenName)
-                Toggle("Read-only", isOn: $tokenReadOnly)
-                Button("Import token & Add Domain") {
-                    model.requestImportToken(tokenText, source: tokenSource,
-                                             displayName: tokenName, readOnly: tokenReadOnly)
-                    tokenText = "" // drop the secret from memory once consumed
+    private var filesystemTab: some View {
+        Form {
+            Section("Create a new filesystem repository") {
+                TextField("Repository path", text: $storagePath)
+                SecureField("Password", text: $password)
+                Button("Connect") {
+                    model.connect(storagePath: storagePath, password: password)
                 }
-                .disabled(tokenText.isEmpty || tokenSource.isEmpty)
+                .disabled(storagePath.isEmpty || password.isEmpty)
+                Text("Creates and connects a local filesystem-backed repo. Add a domain (next tab) to mount a source from it.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        .formStyle(.grouped)
+    }
 
-            Section("Add domain") {
+    private var addDomainTab: some View {
+        Form {
+            Section("Add a domain to the attached repository") {
+                if !model.hasRepository {
+                    Text("Attach a repository first (Token, Config file, or New repo tab). A domain names a source inside the connected repo.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 TextField("Display name", text: $displayName)
                 TextField("Snapshot source (user@host:/path)", text: $source)
                 Toggle("Read-only", isOn: $readOnly)
                 Button("Add Domain") {
                     model.addDomain(displayName: displayName, source: source, readOnly: readOnly)
                 }
-                .disabled(displayName.isEmpty || source.isEmpty)
+                .disabled(displayName.isEmpty || source.isEmpty || !model.hasRepository)
             }
+        }
+        .formStyle(.grouped)
+    }
 
+    // MARK: always-visible domains list + status
+
+    private var domainsAndStatus: some View {
+        Form {
             Section("Domains") {
                 if model.domains.isEmpty {
                     Text("No domains").foregroundStyle(.secondary)
@@ -126,17 +198,6 @@ struct ContentView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 560, minHeight: 520)
-        .navigationTitle("KopiaBrowser")
-        .alert("Switch repository?",
-               isPresented: Binding(get: { model.pendingSwitch != nil },
-                                    set: { if !$0 { model.cancelSwitch() } }),
-               presenting: model.pendingSwitch) { pending in
-            Button("Snapshot & Switch", role: .destructive) { model.confirmSwitch() }
-            Button("Cancel", role: .cancel) { model.cancelSwitch() }
-        } message: { pending in
-            Text("KopiaBrowser hosts one kopia repository at a time. Adding “\(pending.newRepoName)” will replace the current repository, so the \(pending.existing.count) existing domain\(pending.existing.count == 1 ? "" : "s") will be snapshotted (any pending edits saved) and then removed before switching.")
-        }
     }
 
     private func chooseConfigFile() {
