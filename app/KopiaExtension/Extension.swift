@@ -343,11 +343,65 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     completionHandler(Self.mapError(error))
                 }
             }
+        case "org.liqui.kopiabrowser.action.RemoveDownload":
+            queue.async { self.removeDownload(itemIdentifiers, completionHandler: completionHandler) }
         default:
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
         }
 
         return Progress()
+    }
+
+    /// "Remove Download" (followup P0): evict the selected items so they revert
+    /// to dataless placeholders and free local disk, without touching the
+    /// repository. Folders recurse — every materialized *file* beneath a
+    /// selected folder is evicted (directories hold no bytes, so only files are
+    /// evicted). Best-effort: a per-item failure (e.g. an item that was never
+    /// downloaded) is logged, not surfaced, so freeing space never "fails".
+    private func removeDownload(_ identifiers: [NSFileProviderItemIdentifier],
+                               completionHandler: @escaping (Error?) -> Void) {
+        var files: [NSFileProviderItemIdentifier] = []
+        var seen = Set<String>()
+
+        func collect(_ id: NSFileProviderItemIdentifier) {
+            let storeID = DomainSession.storeID(id)
+            // Skip the read-only history tree — never a user "download" (Q3).
+            if storeID == ".snapshots" || storeID.hasPrefix("snap:") { return }
+            guard seen.insert(storeID).inserted else { return }
+
+            guard let session = try? self.session(),
+                  let ffi = try? session.item(identifier: id) else { return }
+
+            if ffi.type == "d" {
+                for kid in (try? session.enumerate(container: id)) ?? [] {
+                    collect(DomainSession.fpID(kid.id))
+                }
+            } else if ffi.type == "f" {
+                files.append(id)
+            }
+        }
+
+        for id in identifiers { collect(id) }
+
+        guard let manager = NSFileProviderManager(for: domain) else {
+            completionHandler(NSFileProviderError(.providerNotFound))
+            return
+        }
+
+        let group = DispatchGroup()
+        for id in files {
+            group.enter()
+            manager.evictItem(identifier: id) { error in
+                if let error {
+                    extLog.debug("evict \(id.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+                group.leave()
+            }
+        }
+        group.wait()
+
+        extLog.info("Remove Download: evicted \(files.count) file(s) from \(identifiers.count) selection(s)")
+        completionHandler(nil)
     }
 
     // MARK: enumeration

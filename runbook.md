@@ -157,6 +157,22 @@ still proceeds (last-writer-wins). Both `accept` and `write-accept` add a
 manifest to the fixture repo — rerun `tools/mkrepo.sh` afterward to reset it
 for the Go unit tests.
 
+**Finder integration extras (followup phase).**
+- **Remove Download** (right-click a file/folder → *Remove Download*): evicts
+  the selected items back to dataless placeholders and frees local disk without
+  touching the repository. Folders recurse — every materialized *file* beneath
+  the folder is evicted. Best-effort (a not-downloaded item is skipped, not an
+  error). Verify: open a file (materializes it, `du` grows), Remove Download,
+  confirm `fileproviderctl dump` shows it non-materialized and `du` drops;
+  re-opening re-fetches. Custom action id
+  `org.liqui.kopiabrowser.action.RemoveDownload` (`Provider/Info.plist`,
+  handler `Extension.removeDownload`).
+- **Pending / uploading badge** (P2): a file edited in the mount but not yet
+  snapshotted shows Finder's "waiting to upload" badge (`isUploaded=false`)
+  during the debounce window, and spins (`isUploading=true`) while the snapshot
+  push runs; both clear when it completes. Driven by the store `dirty` flag and
+  the `snapshot.started`/`snapshot.completed` events.
+
 - **`add` never modifies fixture files** — kopia's "ignore identical
   snapshots" policy is off, so an identical-content snapshot still gets a
   fresh manifest. This keeps the deterministic P0 fixture intact for the Go
