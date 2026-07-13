@@ -53,6 +53,18 @@ struct ContentView: View {
 
             Divider()
 
+            if let progress = model.connectProgress {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(progress.stage).font(.callout)
+                    Spacer()
+                    Button("Cancel") { model.cancelConnect() }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                Divider()
+            }
+
             domainsAndStatus
         }
         .frame(minWidth: 560, minHeight: 560)

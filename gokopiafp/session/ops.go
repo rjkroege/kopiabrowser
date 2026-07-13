@@ -105,6 +105,52 @@ func (m *Manager) opRepoConnect(ctx context.Context, args json.RawMessage) []byt
 	return okResponse(map[string]any{})
 }
 
+// opRepoValidate opens the repository the app just wrote a config for, warms
+// the shared metadata cache by listing the source's latest snapshot, then
+// closes it — validating credentials + reachability before a domain is added,
+// and giving the app a progress moment (followup P4). It emits `connect.stage`
+// events at each milestone so the app can show staged, indeterminate progress;
+// the request is cancellable (Call wires ctx cancellation when requestId is
+// set) so a wedged network connect is escapable.
+func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []byte {
+	var a struct {
+		ConfigPath string `json:"configPath"`
+		Password   string `json:"password"`
+		Source     string `json:"source"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errResponse(CodeInvalidRequest, "decoding repo.validate args: %v", err)
+	}
+
+	if a.ConfigPath == "" || a.Password == "" {
+		return errResponse(CodeInvalidRequest, "repo.validate needs configPath and password")
+	}
+
+	m.emit("connect.stage", map[string]any{"stage": "opening"})
+
+	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	if err != nil {
+		return errResponse(openErrorCode(err), "opening repository: %v", err)
+	}
+	defer r.Close(ctx) //nolint:errcheck
+
+	// Listing the source's latest snapshot forces the index/manifest fetch —
+	// this is the actual cache-warming work (slow on Storj/S3) — and confirms
+	// the source has something to mount before we add a domain for it.
+	if a.Source != "" {
+		m.emit("connect.stage", map[string]any{"stage": "loading-index"})
+
+		if _, lerr := r.LatestSnapshot(ctx, a.Source); lerr != nil {
+			return errResponse(CodeOpFailed, "no snapshot for source %q: %v", a.Source, lerr)
+		}
+	}
+
+	m.emit("connect.stage", map[string]any{"stage": "ready"})
+
+	return okResponse(map[string]any{"ok": true})
+}
+
 // ------------------------------------------------------------ snapshot ops
 
 type manifestOut struct {

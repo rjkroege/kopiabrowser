@@ -14,6 +14,43 @@ final class DomainModel: ObservableObject {
     @Published var domains: [DomainConfig] = DomainConfig.loadAll()
     @Published var statusMessage = ""
 
+    /// Live progress of a repository validation/warm-up (followup P4). Non-nil
+    /// drives a staged, indeterminate progress view; `stage` is a human label
+    /// updated from Go `connect.stage` events; `requestId` cancels the in-flight
+    /// FFI call.
+    @Published var connectProgress: ConnectProgress?
+
+    struct ConnectProgress {
+        var stage: String
+        let requestId: String
+    }
+
+    init() {
+        // Receive Go→Swift events in the app process (the extension installs its
+        // own separate callback). Used for connect.stage during P4 validation.
+        KopiaFFI.eventHandler = { [weak self] json in
+            Task { @MainActor in self?.handleConnectEvent(json) }
+        }
+        KopiaFFI.installEventCallback()
+    }
+
+    private func handleConnectEvent(_ json: String) {
+        guard connectProgress != nil,
+              let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["kind"] as? String == "connect.stage",
+              let stage = obj["stage"] as? String else {
+            return
+        }
+
+        switch stage {
+        case "opening":       connectProgress?.stage = "Opening repository…"
+        case "loading-index": connectProgress?.stage = "Loading snapshot index…"
+        case "ready":         connectProgress?.stage = "Ready"
+        default:              connectProgress?.stage = "Connecting…"
+        }
+    }
+
     /// A repository import that is waiting on the user to confirm that it will
     /// replace the current repository and invalidate existing domains. Non-nil
     /// drives the confirmation alert in ContentView.
@@ -199,14 +236,60 @@ final class DomainModel: ObservableObject {
             let storageType = ((cfg["storage"] as? [String: Any])?["type"] as? String) ?? "?"
             appLog.info("imported \(storageType, privacy: .public) config for \(source, privacy: .public)")
 
-            addDomain(displayName: displayName, source: source, readOnly: readOnly)
-
-            statusMessage = "imported \(storageType) config; adding domain \(displayName)…"
+            // Validate + warm the cache before adding the domain (P4): opening
+            // the repo now fails fast on a bad token/unreachable backend and
+            // shows staged progress, instead of silently creating a broken
+            // domain the extension can't open.
+            validateAndAddDomain(source: source, displayName: displayName, readOnly: readOnly)
             return true
         } catch {
             statusMessage = "import failed: \(error.localizedDescription)"
             return false
         }
+    }
+
+    /// Open the just-written repository config on a background thread to
+    /// validate credentials/reachability and warm the shared metadata cache,
+    /// showing staged progress; add the domain only on success (followup P4).
+    func validateAndAddDomain(source: String, displayName: String, readOnly: Bool) {
+        guard let configURL = Shared.kopiaConfigPath,
+              let password = CredentialStore.password(account: configURL.path) else {
+            statusMessage = "no repository config/password to validate"
+            return
+        }
+
+        let requestId = UUID().uuidString
+        connectProgress = ConnectProgress(stage: "Connecting…", requestId: requestId)
+        statusMessage = ""
+
+        let args = RepoValidateArgs(configPath: configURL.path, password: password, source: source)
+
+        Task.detached {
+            do {
+                try KopiaFFI.callVoid(op: "repo.validate", requestID: requestId, args: args)
+                await MainActor.run { [weak self] in
+                    guard let self, self.connectProgress?.requestId == requestId else { return }
+                    self.connectProgress = nil
+                    self.addDomain(displayName: displayName, source: source, readOnly: readOnly)
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self, self.connectProgress?.requestId == requestId else { return }
+                    self.connectProgress = nil
+                    self.statusMessage = "connect failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    /// Cancel an in-flight validation (P4): ask Go to cancel the request and
+    /// drop the progress. The detached task's completion is ignored because the
+    /// requestId no longer matches.
+    func cancelConnect() {
+        guard let p = connectProgress else { return }
+        try? KopiaFFI.callVoid(op: "request.cancel", args: ["requestId": p.requestId])
+        connectProgress = nil
+        statusMessage = "connect cancelled"
     }
 
     // MARK: repository switching

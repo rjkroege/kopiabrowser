@@ -349,6 +349,19 @@ it into the container and redirecting its cache there. Backend details
 3. **Enable the extension** the first time (runbook §0), then find
    **KopiaBrowser-MyRepo** in Finder.
 
+**Connect progress & validation (followup P4).** On import, the app opens the
+repository on a background thread *before* adding the domain — validating the
+token/config/password and reachability, and warming the shared metadata cache
+(the slow part on Storj/S3). The UI shows staged, indeterminate progress
+(*Connecting… → Opening repository… → Loading snapshot index… → Ready*) with a
+**Cancel** button; a bad password / missing repo / unreachable backend / missing
+source snapshot fails fast with a message and the domain is *not* added. Driven
+by the Go `repo.validate` op (`session/ops.go`), which emits `connect.stage`
+events; the app receives them via its own `kfp_set_event_callback`. Go-level
+coverage: `session/validate_test.go` (stage ordering + bad-password / bad-source
+error paths). Note: a filesystem "New repo" connect stays synchronous (local and
+instant, and it has no source snapshot to warm yet).
+
 Constraints:
 - **Storj / any network backend: no extra steps** — the extension has the
   network-client entitlement, and config + cache live in the container.

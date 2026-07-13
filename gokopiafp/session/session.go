@@ -194,6 +194,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 	switch req.Op {
 	case "repo.connect":
 		return m.opRepoConnect(ctx, req.Args)
+	case "repo.validate":
+		return m.opRepoValidate(ctx, req.Args)
 	case "repo.open":
 		return m.opRepoOpen(ctx, req.Args)
 	case "repo.close":

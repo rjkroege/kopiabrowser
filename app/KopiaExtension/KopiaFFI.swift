@@ -87,8 +87,8 @@ public enum KopiaFFI {
     private struct AnyResult: Decodable {}
 
     /// Convenience for ops with no result payload worth decoding.
-    public static func callVoid<Args: Encodable>(op: String, handle: UInt64? = nil, args: Args?) throws {
-        let _: AnyResult = try call(op: op, handle: handle, args: args)
+    public static func callVoid<Args: Encodable>(op: String, handle: UInt64? = nil, requestID: String? = nil, args: Args?) throws {
+        let _: AnyResult = try call(op: op, handle: handle, requestID: requestID, args: args)
     }
 
     /// Ranged content read (backs fetchContents / partial fetch). Returns
@@ -161,6 +161,18 @@ public struct RepoOpenResult: Decodable {
     public let handle: UInt64
     public let root: FFIItem
     public let baseManifest: String
+}
+
+public struct RepoValidateArgs: Encodable {
+    public var configPath: String
+    public var password: String
+    public var source: String
+
+    public init(configPath: String, password: String, source: String) {
+        self.configPath = configPath
+        self.password = password
+        self.source = source
+    }
 }
 
 public struct RepoConnectArgs: Encodable {
