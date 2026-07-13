@@ -36,7 +36,7 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Fetch Now</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileProviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
+				<string>SUBQUERY(fileproviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionIdentifier</key>
@@ -44,7 +44,7 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Snapshot Now</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileProviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
+				<string>SUBQUERY(fileproviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
 			</dict>
 			<dict>
 				<key>NSExtensionFileProviderActionIdentifier</key>
@@ -52,7 +52,7 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Remove Download</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileProviderItems, $item, $item.itemIdentifier != "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
+				<string>SUBQUERY(fileproviderItems, $item, $item.itemIdentifier != "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
 			</dict>
 		</array>
 	</dict>
