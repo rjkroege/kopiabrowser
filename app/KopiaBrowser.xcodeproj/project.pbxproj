@@ -24,6 +24,7 @@
 		AB0000000000000000000325 /* SharedConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000106; };
 		AB0000000000000000000331 /* EvictionSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000110; };
 		AB0000000000000000000332 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
+		AB0000000000000000000333 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000111; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -103,6 +104,7 @@
 		AB0000000000000000000203 /* KopiaExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = KopiaExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000110 /* EvictionSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EvictionSafetyTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000204 /* KopiaExtensionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KopiaExtensionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB0000000000000000000111 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -159,6 +161,7 @@
 				AB0000000000000000000101 /* KopiaBrowserApp.swift */,
 				AB0000000000000000000102 /* ContentView.swift */,
 				AB0000000000000000000103 /* DomainModel.swift */,
+				AB0000000000000000000111 /* Assets.xcassets */,
 				AB0000000000000000000105 /* KopiaBrowser.entitlements */,
 			);
 			path = KopiaBrowser;
@@ -343,6 +346,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AB0000000000000000000333 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -466,6 +470,7 @@
 		AB0000000000000000000913 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = KopiaBrowser/KopiaBrowser.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
@@ -484,6 +489,7 @@
 		AB0000000000000000000914 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = KopiaBrowser/KopiaBrowser.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
