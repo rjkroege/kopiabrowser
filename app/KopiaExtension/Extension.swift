@@ -353,84 +353,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     completionHandler(Self.mapError(error))
                 }
             }
-        case "org.liqui.kopiabrowser.action.RemoveDownload":
-            queue.async { self.removeDownload(itemIdentifiers, completionHandler: completionHandler) }
         default:
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
         }
 
         return Progress()
-    }
-
-    /// "Remove Download" (followup P0): evict the selected items so they revert
-    /// to dataless placeholders and free local disk, without touching the
-    /// repository. Folders recurse — every materialized *file* beneath a
-    /// selected folder is evicted (directories hold no bytes, so only files are
-    /// evicted). Best-effort: a per-item failure (e.g. an item that was never
-    /// downloaded) is logged, not surfaced, so freeing space never "fails".
-    private func removeDownload(_ identifiers: [NSFileProviderItemIdentifier],
-                               completionHandler: @escaping (Error?) -> Void) {
-        var files: [NSFileProviderItemIdentifier] = []
-        var seen = Set<String>()
-
-        func collect(_ id: NSFileProviderItemIdentifier) {
-            let storeID = DomainSession.storeID(id)
-            // Skip the read-only history tree — never a user "download" (Q3).
-            if storeID == ".snapshots" || storeID.hasPrefix("snap:") { return }
-            guard seen.insert(storeID).inserted else { return }
-
-            do {
-                let ffi = try self.session().item(identifier: id)
-                if ffi.type == "d" {
-                    let kids = try self.session().enumerate(container: id)
-                    extLog.debug("Remove Download: folder \(ffi.name, privacy: .public) has \(kids.count) child(ren)")
-                    for kid in kids { collect(DomainSession.fpID(kid.id)) }
-                } else if ffi.type == "f" {
-                    files.append(id)
-                }
-            } catch {
-                extLog.error("Remove Download: collect \(id.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
-
-        for id in identifiers { collect(id) }
-
-        guard let manager = NSFileProviderManager(for: domain) else {
-            extLog.error("Remove Download: no NSFileProviderManager for domain")
-            completionHandler(NSFileProviderError(.providerNotFound))
-            return
-        }
-
-        extLog.info("Remove Download: collected \(files.count) file(s) to evict: \(files.map { $0.rawValue }.joined(separator: ","), privacy: .public)")
-
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var failures = 0
-        var firstError: Error?
-
-        for id in files {
-            group.enter()
-            manager.evictItem(identifier: id) { error in
-                if let error {
-                    let ns = error as NSError
-                    extLog.error("Remove Download: evict \(id.rawValue, privacy: .public) FAILED: \(ns.localizedDescription, privacy: .public) [\(ns.domain, privacy: .public) \(ns.code)]")
-                    lock.lock()
-                    failures += 1
-                    if firstError == nil { firstError = error }
-                    lock.unlock()
-                } else {
-                    extLog.info("Remove Download: evict \(id.rawValue, privacy: .public) OK")
-                }
-                group.leave()
-            }
-        }
-        group.wait()
-
-        extLog.info("Remove Download: done — \(files.count - failures)/\(files.count) evicted, \(failures) failed")
-
-        // If every eviction failed, surface the error so Finder shows feedback
-        // rather than a silent no-op; partial success stays best-effort.
-        completionHandler(files.isEmpty || failures < files.count ? nil : firstError)
     }
 
     // MARK: enumeration

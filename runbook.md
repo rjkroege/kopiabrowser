@@ -158,15 +158,18 @@ manifest to the fixture repo — rerun `tools/mkrepo.sh` afterward to reset it
 for the Go unit tests.
 
 **Finder integration extras (followup phase).**
-- **Remove Download** (right-click a file/folder → *Remove Download*): evicts
-  the selected items back to dataless placeholders and frees local disk without
-  touching the repository. Folders recurse — every materialized *file* beneath
-  the folder is evicted. Best-effort (a not-downloaded item is skipped, not an
-  error). Verify: open a file (materializes it, `du` grows), Remove Download,
-  confirm `fileproviderctl dump` shows it non-materialized and `du` drops;
-  re-opening re-fetches. Custom action id
-  `org.liqui.kopiabrowser.action.RemoveDownload` (`Provider/Info.plist`,
-  handler `Extension.removeDownload`).
+- **Remove Download** (right-click a downloaded file/folder → *Remove Download*):
+  Finder's **built-in** eviction item handles this — it appears (with its native
+  icon) once files are evictable, which the `contentPolicy = .downloadLazily`
+  setting provides (see "Eviction safety" below). It evicts back to dataless
+  placeholders and frees local disk without touching the repository. We do NOT
+  ship a custom action for this: File Provider Info.plist actions cannot carry an
+  icon and the native item is strictly better. Verify: open a file (materializes
+  it, `du` grows), Remove Download, confirm `fileproviderctl dump` shows it
+  non-materialized and `du` drops; re-opening re-fetches. NOTE: content policy is
+  cached per item at enumeration time, so only files re-enumerated *after* the
+  policy shipped are evictable — a file downloaded before it will not show the
+  option until the domain re-enumerates it.
 - **Pending / uploading badge** (P2): a file edited in the mount but not yet
   snapshotted shows Finder's "waiting to upload" badge (`isUploaded=false`)
   during the debounce window, and spins (`isUploading=true`) while the snapshot

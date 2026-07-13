@@ -55,7 +55,18 @@ unresolved mechanism question — flagged inline with ❓ for sign-off.
 evicts the selected item(s) — turning materialized files back into dataless
 placeholders and reclaiming local disk, while leaving the repository untouched.
 
-**Mechanism.** Two routes exist:
+> **RESOLUTION (shipped).** Route 2 (system-native) won. A custom action was
+> built first, but the real blocker was that materialized files were
+> non-evictable (no content policy) — fixing that (`Item.contentPolicy =
+> .downloadLazily`, plus `isUploaded=false` on dirty items so un-snapshotted
+> edits are never purged) makes Finder's **built-in** "Remove Download" appear
+> with its native icon and native recursive behavior. The custom action was
+> then **removed**: Info.plist actions can't carry an icon, so the native item
+> is strictly better. What remains from P0 is the content-policy + eviction-
+> safety work (pinned by `eviction_test.go` / `EvictionSafetyTests.swift`); the
+> mechanism discussion below is retained for history.
+
+**Mechanism (historical — see RESOLUTION above).** Two routes existed:
 
 1. **Custom action (recommended, reliable).** Add a third
    `NSExtensionFileProviderActions` entry

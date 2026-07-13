@@ -69,10 +69,10 @@ final class Item: NSObject, NSFileProviderItemProtocol {
     }
 
     /// Content policy (design followup P0). Files download on demand and may be
-    /// purged — this is what makes "Remove Download" / `evictItem` work at all:
-    /// the default `.inherited` leaves items non-evictable, so eviction failed
-    /// with NSFileProviderErrorNonEvictable (-2008). Directories have no content
-    /// to evict, so they keep the default.
+    /// purged — this is what makes Finder's built-in "Remove Download" (and OS
+    /// eviction) work at all: the default `.inherited` leaves items
+    /// non-evictable, so eviction fails with NSFileProviderErrorNonEvictable
+    /// (-2008). Directories have no content to evict, so they keep the default.
     var contentPolicy: NSFileProviderContentPolicy {
         ffi.type == "f" ? .downloadLazily : .inherited
     }

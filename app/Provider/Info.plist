@@ -46,14 +46,6 @@
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>SUBQUERY(fileproviderItems, $item, $item.itemIdentifier == "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
 			</dict>
-			<dict>
-				<key>NSExtensionFileProviderActionIdentifier</key>
-				<string>org.liqui.kopiabrowser.action.RemoveDownload</string>
-				<key>NSExtensionFileProviderActionName</key>
-				<string>Remove Download</string>
-				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileproviderItems, $item, $item.itemIdentifier != "NSFileProviderRootContainerItemIdentifier").@count &gt; 0</string>
-			</dict>
 		</array>
 	</dict>
 </dict>
