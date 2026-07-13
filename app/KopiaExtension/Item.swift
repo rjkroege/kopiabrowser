@@ -68,6 +68,15 @@ final class Item: NSObject, NSFileProviderItemProtocol {
         ffi.id == ".snapshots" || ffi.id.hasPrefix("snap:")
     }
 
+    /// Content policy (design followup P0). Files download on demand and may be
+    /// purged — this is what makes "Remove Download" / `evictItem` work at all:
+    /// the default `.inherited` leaves items non-evictable, so eviction failed
+    /// with NSFileProviderErrorNonEvictable (-2008). Directories have no content
+    /// to evict, so they keep the default.
+    var contentPolicy: NSFileProviderContentPolicy {
+        ffi.type == "f" ? .downloadLazily : .inherited
+    }
+
     var capabilities: NSFileProviderItemCapabilities {
         // History (`.snapshots/`) and read-only domains are strictly read-only.
         if isHistorical || readOnlyDomain {
