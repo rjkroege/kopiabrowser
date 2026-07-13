@@ -22,6 +22,8 @@
 		AB0000000000000000000323 /* Item.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010C; };
 		AB0000000000000000000324 /* KopiaFFI.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010D; };
 		AB0000000000000000000325 /* SharedConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000106; };
+		AB0000000000000000000331 /* EvictionSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000110; };
+		AB0000000000000000000332 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -40,6 +42,13 @@
 			remoteInfo = KopiaExtension;
 		};
 		AB0000000000000000000705 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AB0000000000000000000801;
+			proxyType = 1;
+			remoteGlobalIDString = AB0000000000000000000603;
+			remoteInfo = KopiaExtension;
+		};
+		AB0000000000000000000707 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = AB0000000000000000000801;
 			proxyType = 1;
@@ -92,6 +101,8 @@
 		AB0000000000000000000201 /* KopiaBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KopiaBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000202 /* Provider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Provider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000203 /* KopiaExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = KopiaExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB0000000000000000000110 /* EvictionSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EvictionSafetyTests.swift; sourceTree = "<group>"; };
+		AB0000000000000000000204 /* KopiaExtensionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KopiaExtensionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -118,6 +129,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AB0000000000000000000532 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB0000000000000000000332 /* KopiaExtension.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -129,6 +148,7 @@
 				AB0000000000000000000404 /* KopiaExtension */,
 				AB0000000000000000000405 /* Shared */,
 				AB0000000000000000000406 /* CKopiaFP */,
+				AB0000000000000000000408 /* KopiaExtensionTests */,
 				AB0000000000000000000407 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -189,8 +209,17 @@
 				AB0000000000000000000201 /* KopiaBrowser.app */,
 				AB0000000000000000000202 /* Provider.appex */,
 				AB0000000000000000000203 /* KopiaExtension.framework */,
+				AB0000000000000000000204 /* KopiaExtensionTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		AB0000000000000000000408 /* KopiaExtensionTests */ = {
+			isa = PBXGroup;
+			children = (
+				AB0000000000000000000110 /* EvictionSafetyTests.swift */,
+			);
+			path = KopiaExtensionTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -261,6 +290,23 @@
 			productReference = AB0000000000000000000203;
 			productType = "com.apple.product-type.framework";
 		};
+		AB0000000000000000000604 /* KopiaExtensionTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AB0000000000000000000905;
+			buildPhases = (
+				AB0000000000000000000531 /* Sources */,
+				AB0000000000000000000532 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AB0000000000000000000708 /* PBXTargetDependency */,
+			);
+			name = KopiaExtensionTests;
+			productName = KopiaExtensionTests;
+			productReference = AB0000000000000000000204;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -287,6 +333,7 @@
 				AB0000000000000000000601 /* KopiaBrowser */,
 				AB0000000000000000000602 /* Provider */,
 				AB0000000000000000000603 /* KopiaExtension */,
+				AB0000000000000000000604 /* KopiaExtensionTests */,
 			);
 		};
 /* End PBXProject section */
@@ -334,6 +381,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AB0000000000000000000531 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB0000000000000000000331 /* EvictionSafetyTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -351,6 +406,11 @@
 			isa = PBXTargetDependency;
 			target = AB0000000000000000000603;
 			targetProxy = AB0000000000000000000705;
+		};
+		AB0000000000000000000708 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AB0000000000000000000603;
+			targetProxy = AB0000000000000000000707;
 		};
 /* End PBXTargetDependency section */
 
@@ -549,6 +609,42 @@
 			};
 			name = Release;
 		};
+		AB0000000000000000000921 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.KopiaExtensionTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AB0000000000000000000922 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@loader_path/../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.KopiaExtensionTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -584,6 +680,15 @@
 			buildConfigurations = (
 				AB0000000000000000000917 /* Debug */,
 				AB0000000000000000000918 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AB0000000000000000000905 /* Build configuration list for PBXNativeTarget "KopiaExtensionTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AB0000000000000000000921 /* Debug */,
+				AB0000000000000000000922 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

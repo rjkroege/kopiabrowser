@@ -172,6 +172,17 @@ for the Go unit tests.
   during the debounce window, and spins (`isUploading=true`) while the snapshot
   push runs; both clear when it completes. Driven by the store `dirty` flag and
   the `snapshot.started`/`snapshot.completed` events.
+- **Eviction safety (data-loss guard).** Files declare `contentPolicy
+  = .downloadLazily` so they are evictable — without it, eviction fails with
+  `NSFileProviderErrorNonEvictable` (-2008). But an un-snapshotted (dirty) file
+  reports `isUploaded=false`, which the OS reads to *exclude it from eviction*
+  (`NSFileProviderItem.h`: "you must set the uploaded flag to false, in order
+  for the item to be excluded from eviction"). So Remove Download / OS purge can
+  never discard edits that aren't yet in a kopia snapshot. This invariant is
+  pinned by tests on both sides: `gokopiafp/session/eviction_test.go`
+  (`TestUnsnapshottedFileReportedDirty`, the Go dirty-reporting half) and
+  `app/KopiaExtensionTests/EvictionSafetyTests.swift` (the Swift
+  dirty→`isUploaded=false` mapping; `make test-swift`).
 
 - **`add` never modifies fixture files** — kopia's "ignore identical
   snapshots" policy is off, so an identical-content snapshot still gets a
@@ -282,6 +293,7 @@ rm -rf "$CONTAINER/domains/<domain-id>"
 make libkopiafp   # build/libkopiafp.a + build/libkopiafp.h (darwin/arm64, c-archive)
 make smoke        # builds tools/ffismoke (Swift) and drives the C ABI against the test repo
 make test         # go test ./... across gokopiafp
+make test-swift   # xcodebuild test: KopiaExtension unit tests (Item logic)
 make clean
 ```
 

@@ -3,6 +3,7 @@
 #   make libkopiafp   — build build/libkopiafp.a + build/libkopiafp.h
 #   make smoke        — build + run the FFI smoke test against the P0 repo
 #   make test         — run the Go test suites
+#   make test-swift   — run the Swift (KopiaExtension) unit tests
 #   make clean
 
 GOMODCACHE ?= /Users/rjkroege/.go-mod
@@ -15,7 +16,7 @@ GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 KFPTAGS    ?=
 TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 
-.PHONY: libkopiafp smoke test app clean
+.PHONY: libkopiafp smoke test test-swift app clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -43,6 +44,13 @@ smoke: $(BUILD)/ffismoke
 
 test:
 	cd gokopiafp && GOMODCACHE=$(GOMODCACHE) go test ./...
+
+# Swift-side unit tests (KopiaExtension logic — e.g. eviction-safety
+# invariants in Item). Needs the FFI archive since the framework links it.
+test-swift: $(BUILD)/libkopiafp.a
+	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
+		-scheme KopiaExtensionTests -configuration Debug \
+		-destination 'platform=macOS,arch=arm64'
 
 clean:
 	rm -rf $(BUILD)
