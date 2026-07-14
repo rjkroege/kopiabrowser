@@ -317,6 +317,17 @@ Transitions:
   generation (a completed snapshot whose delta unlink was interrupted) is dropped
   (`cleanup`).
 
+**Editing a file while its snapshot is uploading.** An upload can run for minutes
+while the FileProvider path keeps mutating the same file. `BuildOverlay` freezes
+each dirty file's content — hard-linking the delta file into a staging dir and
+recording the captured generation — so the uploader reads the pre-edit bytes even
+after a concurrent `UpdateContent` unlinks/replaces the delta file. `CommitSnapshot`
+compares each item's current generation with the captured one: if it advanced
+(edited mid-upload) the item stays **Content-modified** with the newer generation
+(captured next snapshot) instead of being marked clean, so the mid-upload edit is
+never lost. This is the correctness half of running reification and uploads on
+separate repository handles (perf-improvement #3).
+
 **Lock discipline (store vs. kopia).** The store's in-process mutex and its bbolt
 transactions are only ever held across in-memory map operations and local point
 reads/writes — **never** across a kopia call. The write path stages delta content

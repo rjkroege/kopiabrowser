@@ -9,6 +9,7 @@ package gokopiafp
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,17 @@ type OverlayCounters struct {
 	DirtyFileOpens int64 // content opens on dirty/new files
 }
 
+// frozenContent is a dirty file's content snapshotted at BuildOverlay time: a
+// hard link to the delta file (so a concurrent local edit can unlink/replace the
+// delta file without pulling the bytes out from under the uploader) plus the
+// metadata that must match those frozen bytes.
+type frozenContent struct {
+	path  string
+	size  int64
+	mode  uint32
+	mtime time.Time
+}
+
 type overlay struct {
 	rep      repo.Repository
 	st       *store.Store
@@ -41,20 +53,44 @@ type overlay struct {
 	// dirtyDirs holds item IDs of directories with any modification beneath
 	// them; only these are recursed into by the uploader.
 	dirtyDirs map[string]bool
+
+	// frozen/captured pin each dirty file's content and generation for the
+	// duration of the upload (perf-improvement #3). stageDir holds the hard
+	// links; the caller removes it after the snapshot.
+	frozen   map[string]frozenContent
+	captured map[string]uint64
+	stageDir string
 }
 
-// BuildOverlay constructs the upload root for the store's current state.
-// The returned counters are live during the upload.
-func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayCounters, error) {
+// OverlayResult carries the live upload counters plus the frozen-content
+// bookkeeping the caller needs after the upload: the generation captured per
+// item (so CommitSnapshot can tell an item edited mid-upload from a clean one)
+// and the staging dir to remove.
+type OverlayResult struct {
+	Counters *OverlayCounters
+	Captured map[string]uint64
+	StageDir string
+}
+
+// BuildOverlay constructs the upload root for the store's current state, and
+// freezes every dirty file's content (hard-linked into a staging dir) so a
+// local edit during the upload can't corrupt it. The returned counters are live
+// during the upload; the caller removes OverlayResult.StageDir afterwards.
+func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayResult, error) {
 	ov := &overlay{
 		rep:       rep,
 		st:        st,
 		counters:  &OverlayCounters{},
 		dirtyDirs: map[string]bool{},
+		frozen:    map[string]frozenContent{},
+		captured:  map[string]uint64{},
 	}
 
+	stageBase := filepath.Join(filepath.Dir(st.DeltaDir()), "staging", fmt.Sprintf("%d", time.Now().UnixNano()))
+
 	// O(delta): walk upward from each modification, marking ancestors dirty
-	// with point lookups — never a full store scan.
+	// with point lookups — never a full store scan — and freeze dirty file
+	// content along the way.
 	for _, rec := range st.ModifiedRecords() {
 		for pid := rec.ParentID; ; {
 			if ov.dirtyDirs[pid] {
@@ -74,6 +110,12 @@ func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayC
 		if rec.Type == string(snapshot.EntryTypeDirectory) && !rec.Tombstone {
 			ov.dirtyDirs[rec.ID] = true
 		}
+
+		if rec.Type == string(snapshot.EntryTypeFile) && rec.Dirty && rec.ContentFile != "" {
+			if err := ov.freezeContent(stageBase, rec); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 
 	root, ok := st.Get(store.RootID)
@@ -86,7 +128,36 @@ func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayC
 		return nil, nil, err
 	}
 
-	return &overlayDir{ov: ov, rec: root, baseDE: rootDE}, ov.counters, nil
+	return &overlayDir{ov: ov, rec: root, baseDE: rootDE},
+		&OverlayResult{Counters: ov.counters, Captured: ov.captured, StageDir: ov.stageDir}, nil
+}
+
+// freezeContent hard-links rec's delta content into the staging dir (creating it
+// lazily) and records the frozen generation. If the link fails it falls back to
+// the live delta path — the item is still captured, so a racing edit is handled
+// correctly by CommitSnapshot even without the link's protection.
+func (ov *overlay) freezeContent(stageBase string, rec store.Record) error {
+	ov.captured[rec.ID] = rec.Generation
+	deltaPath := filepath.Join(ov.st.DeltaDir(), rec.ContentFile)
+
+	if ov.stageDir == "" {
+		if err := os.MkdirAll(stageBase, 0o700); err != nil {
+			return errors.Wrap(err, "creating snapshot staging dir")
+		}
+
+		ov.stageDir = stageBase
+	}
+
+	linkPath := filepath.Join(ov.stageDir, rec.ID)
+
+	path := deltaPath
+	if err := os.Link(deltaPath, linkPath); err == nil {
+		path = linkPath
+	}
+
+	ov.frozen[rec.ID] = frozenContent{path: path, size: rec.Size, mode: rec.Mode, mtime: rec.ModTime}
+
+	return nil
 }
 
 // ---------------------------------------------------------------- entries
@@ -404,7 +475,21 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 	}
 
 	if rec.Dirty {
-		return &dirtyFile{rec: rec, path: filepath.Join(ov.st.DeltaDir(), rec.ContentFile), ov: ov}, nil
+		path := filepath.Join(ov.st.DeltaDir(), rec.ContentFile)
+
+		// Serve the frozen content (and its matching metadata) rather than the
+		// live delta file, which a concurrent edit may have already replaced.
+		if fz, ok := ov.frozen[rec.ID]; ok {
+			path = fz.path
+			rec.Size = fz.size
+			rec.ModTime = fz.mtime
+
+			if fz.mode != 0 {
+				rec.Mode = fz.mode
+			}
+		}
+
+		return &dirtyFile{rec: rec, path: path, ov: ov}, nil
 	}
 
 	if rec.Base == nil {

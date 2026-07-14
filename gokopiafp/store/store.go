@@ -1097,8 +1097,12 @@ func (s *Store) DeltaDir() string {
 // CommitSnapshot atomically applies post-snapshot state: every item in
 // updates gets a fresh base DirEntry and its placement becomes the new base
 // placement; tombstones are dropped; delta content is released; the base
-// manifest advances.
-func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, manifestID string) error {
+// manifest advances. captured maps each item to the generation this snapshot
+// actually uploaded (from the frozen overlay); an item whose current generation
+// is newer was edited locally while the upload was in flight, so it is left
+// dirty for the next snapshot rather than being marked clean — its newer content
+// must not be discarded (design §5.2, perf-improvement #3).
+func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[string]uint64, manifestID string) error {
 	s.mu.Lock()
 
 	var released []string // delta basenames to unlink after the lock is dropped
@@ -1112,6 +1116,19 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, manifestID st
 
 		rec.Base = append(json.RawMessage(nil), baseJSON...)
 		rec.BaseParentID = rec.ParentID
+
+		if rec.Dirty && rec.Generation > captured[id] {
+			// Edited locally while this snapshot was uploading: the newer
+			// generation was not part of it. Keep it dirty so the next snapshot
+			// captures the newer content — do not clear it or release the newer
+			// delta file. (The captured generation's delta file was already
+			// superseded by that edit; its content lived in the snapshot staging
+			// area, which the caller removes.)
+			s.putRecordLocked(&rec)
+
+			continue
+		}
+
 		rec.Dirty = false
 
 		if rec.ContentFile != "" {

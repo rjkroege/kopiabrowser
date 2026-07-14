@@ -3,6 +3,7 @@ package gokopiafp
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"time"
 
 	"github.com/pkg/errors"
@@ -22,6 +23,12 @@ type SnapshotResult struct {
 	Counters OverlayCounters
 }
 
+// afterOverlayHook, if non-nil, runs after the overlay is built (content frozen)
+// and before the upload starts. Tests use it to inject a concurrent local edit
+// and prove the snapshot captured the frozen pre-edit content. Always nil in
+// production.
+var afterOverlayHook func()
+
 // CreateSnapshot uploads the store's current state (base snapshot merged
 // with local deltas) as a new snapshot of source, then commits the result
 // back into the store: modified items get their fresh DirEntries, dirty
@@ -35,9 +42,17 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, errors.Wrapf(err, "parsing source %q", source)
 	}
 
-	root, counters, err := BuildOverlay(r.rep, st)
+	root, ov, err := BuildOverlay(r.rep, st)
 	if err != nil {
 		return SnapshotResult{}, err
+	}
+
+	// The staging dir holds hard links pinning the frozen dirty content for the
+	// duration of the upload; release them once the snapshot is done.
+	defer os.RemoveAll(ov.StageDir) //nolint:errcheck
+
+	if afterOverlayHook != nil {
+		afterOverlayHook()
 	}
 
 	var man *snapshot.Manifest
@@ -67,7 +82,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, err
 	}
 
-	if err := r.commitSnapshotToStore(ctx, st, man); err != nil {
+	if err := r.commitSnapshotToStore(ctx, st, man, ov.Captured); err != nil {
 		return SnapshotResult{}, err
 	}
 
@@ -75,9 +90,9 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		"trigger":      trigger,
 		"manifest":     string(man.ID),
 		"duration_ms":  time.Since(start).Milliseconds(),
-		"files_reused": counters.CleanReuses,
-		"files_hashed": counters.DirtyFileOpens,
-		"clean_opens":  counters.CleanFileOpens,
+		"files_reused": ov.Counters.CleanReuses,
+		"files_hashed": ov.Counters.DirtyFileOpens,
+		"clean_opens":  ov.Counters.CleanFileOpens,
 	})
 
 	rootJSON, err := EncodeDirEntry(man.RootEntry)
@@ -92,13 +107,13 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			StartTime: man.StartTime.ToTime(),
 			RootEntry: rootJSON,
 		},
-		Counters: *counters,
+		Counters: *ov.Counters,
 	}, nil
 }
 
 // commitSnapshotToStore refreshes every modified record's base DirEntry from
 // the freshly uploaded tree, then commits (design.md §7 post-snapshot step).
-func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest) error {
+func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, captured map[string]uint64) error {
 	modified := st.ModifiedRecords() // O(delta); parent chains resolve via point lookups
 
 	dirCache := map[string]map[string]json.RawMessage{} // itemID -> child name -> DirEntry JSON
@@ -181,5 +196,5 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		updates[rec.ID] = j
 	}
 
-	return st.CommitSnapshot(updates, string(man.ID))
+	return st.CommitSnapshot(updates, captured, string(man.ID))
 }

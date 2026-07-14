@@ -229,7 +229,8 @@ func TestCommitSnapshotReleasesDeltaOutsideLock(t *testing.T) {
 
 	// Simulate a completed snapshot: the item goes clean against a fresh base.
 	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kbbbb"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, "manifest-2"); err != nil {
+	captured := map[string]uint64{id: rec.Generation}
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, captured, "manifest-2"); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -264,6 +265,64 @@ func TestCommitSnapshotReleasesDeltaOutsideLock(t *testing.T) {
 	}
 	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
 		t.Errorf("reconcile did not clean up the committed leftover: %v", err)
+	}
+}
+
+// TestCommitSnapshotKeepsItemEditedDuringUpload verifies that an item edited
+// locally while its snapshot was uploading (current generation newer than the
+// captured one) is kept dirty rather than marked clean, so the newer content is
+// not discarded (perf-improvement #3).
+func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
+	dir := t.TempDir()
+	s := hydrated(t, dir)
+
+	id, err := s.CreateFile(RootID, "a.txt", strings.NewReader("gen one"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	rec0, _ := s.Get(id)
+	capturedGen := rec0.Generation // the generation the snapshot froze
+
+	// Edit again — models the local mutation that lands while the upload runs.
+	if err := s.UpdateContent(id, strings.NewReader("gen two, newer"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	newerPath := s.ContentPath(func() *Record { r, _ := s.Get(id); return &r }())
+
+	// Commit the snapshot that captured only the older generation.
+	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kgenone"}`)
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{id: capturedGen}, "manifest-2"); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	rec, _ := s.Get(id)
+	if !rec.Dirty {
+		t.Fatal("item edited during upload was marked clean; its newer content would be lost")
+	}
+	if rec.Generation <= capturedGen {
+		t.Errorf("generation = %d, want newer than captured %d", rec.Generation, capturedGen)
+	}
+	if s.DirtyCount() == 0 {
+		t.Error("item left the modified set; newer content would not be re-snapshotted")
+	}
+	if _, err := os.Stat(newerPath); err != nil {
+		t.Errorf("newer delta generation was deleted by the snapshot: %v", err)
+	}
+
+	// The next snapshot captures the newer generation and cleans it.
+	base2 := json.RawMessage(`{"name":"a.txt","type":"f","size":14,"obj":"kgentwo"}`)
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base2}, map[string]uint64{id: rec.Generation}, "manifest-3"); err != nil {
+		t.Fatalf("second CommitSnapshot: %v", err)
+	}
+
+	rec2, _ := s.Get(id)
+	if rec2.Dirty || s.DirtyCount() != 0 {
+		t.Errorf("item still dirty after capturing its newest generation: dirty=%v count=%d", rec2.Dirty, s.DirtyCount())
+	}
+	if _, err := os.Stat(newerPath); !os.IsNotExist(err) {
+		t.Errorf("committed delta not released: %v", err)
 	}
 }
 
