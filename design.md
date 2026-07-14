@@ -449,8 +449,12 @@ domain's store, but is not on any request path.
     the Keychain one, so production hardening is a backing-store swap.
 - Storj: supported via the subtree's `better-storj` branch storage backend;
   connection params entered in the app UI, stored in kopia config as usual.
-- Concurrency: **one** `repo.Repository` handle per domain inside the extension
-  process; kopia's own locking handles multi-client repo access.
+- Concurrency: **two** `repo.Repository` handles per domain inside the extension
+  process — one for reads (reification, enumeration, history, polling) and one
+  for snapshot uploads — so a minutes-long upload doesn't contend with content
+  reification (perf-improvement #3). kopia's own locking handles multi-client
+  access, including these two in-process handles. The read handle is refreshed
+  after each upload so listing/history/conflict detection see the new manifest.
 - **Q10 *(resolved)*** — extension entitlements include outgoing network
   (Storj); no proxy requirements beyond what Go networking already supports
   (`HTTPS_PROXY` et al. via `net/http` defaults). Nothing extra to design.

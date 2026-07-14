@@ -414,7 +414,7 @@ func (d *overlayDir) buildEntries(ctx context.Context) ([]fs.Entry, error) {
 			return nil, err
 		}
 
-		children, err := (&Repo{rep: d.ov.rep}).ReadDir(ctx, baseJSON)
+		children, err := readDirWith(ctx, d.ov.rep, baseJSON)
 		if err != nil {
 			return nil, err
 		}

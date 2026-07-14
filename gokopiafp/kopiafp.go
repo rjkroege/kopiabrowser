@@ -20,9 +20,14 @@ import (
 	"github.com/kopia/kopia/snapshot/snapshotfs"
 )
 
-// Repo is an open kopia repository.
+// Repo is an open kopia repository. It holds two independent handles to the
+// same repository so a minutes-long upload doesn't contend with content
+// reification on one shared handle (perf-improvement #3): read serves
+// reification, enumeration, history and polling; upload serves snapshot
+// creation (WriteSession/Upload) and the reads that commit its result.
 type Repo struct {
-	rep repo.Repository
+	read   repo.Repository
+	upload repo.Repository
 }
 
 // ManifestInfo describes one snapshot manifest, FFI-ready.
@@ -35,27 +40,41 @@ type ManifestInfo struct {
 	RootEntry []byte `json:"rootEntry"`
 }
 
-// OpenRepository opens the kopia repository described by the config file.
+// OpenRepository opens the kopia repository described by the config file,
+// establishing the separate read and upload handles (perf-improvement #3).
 func OpenRepository(ctx context.Context, configPath, password string) (*Repo, error) {
-	rep, err := repo.Open(ctx, configPath, password, &repo.Options{})
+	read, err := repo.Open(ctx, configPath, password, &repo.Options{})
 	if err != nil {
-		return nil, errors.Wrap(err, "opening repository")
+		return nil, errors.Wrap(err, "opening repository (read)")
 	}
 
-	return &Repo{rep: rep}, nil
+	upload, err := repo.Open(ctx, configPath, password, &repo.Options{})
+	if err != nil {
+		read.Close(ctx) //nolint:errcheck
+		return nil, errors.Wrap(err, "opening repository (upload)")
+	}
+
+	return &Repo{read: read, upload: upload}, nil
 }
 
-// Close releases the repository.
+// Close releases both repository handles.
 func (r *Repo) Close(ctx context.Context) error {
-	return errors.Wrap(r.rep.Close(ctx), "closing repository")
+	rerr := r.read.Close(ctx)
+	uerr := r.upload.Close(ctx)
+
+	if rerr != nil {
+		return errors.Wrap(rerr, "closing repository (read)")
+	}
+
+	return errors.Wrap(uerr, "closing repository (upload)")
 }
 
 // Refresh makes externally-created snapshots (e.g. taken by another kopia
-// client) visible to this repository handle. Kopia caches the manifest set at
-// open, so listing without a refresh misses manifests created since (design
-// Q4 polling relies on this).
+// client) visible to the read handle, which serves listing/history/polling.
+// Kopia caches the manifest set at open, so listing without a refresh misses
+// manifests created since (design Q4 polling relies on this).
 func (r *Repo) Refresh(ctx context.Context) error {
-	return errors.Wrap(r.rep.Refresh(ctx), "refreshing repository")
+	return errors.Wrap(r.read.Refresh(ctx), "refreshing repository")
 }
 
 // ListSnapshotManifests returns the manifests for source (fully qualified
@@ -68,12 +87,12 @@ func (r *Repo) ListSnapshotManifests(ctx context.Context, source string) ([]Mani
 	)
 
 	if source == "" {
-		ids, lerr := snapshot.ListSnapshotManifests(ctx, r.rep, nil, nil)
+		ids, lerr := snapshot.ListSnapshotManifests(ctx, r.read, nil, nil)
 		if lerr != nil {
 			return nil, errors.Wrap(lerr, "listing snapshot manifests")
 		}
 
-		manifests, err = snapshot.LoadSnapshots(ctx, r.rep, ids)
+		manifests, err = snapshot.LoadSnapshots(ctx, r.read, ids)
 		if err != nil {
 			return nil, errors.Wrap(err, "loading snapshot manifests")
 		}
@@ -83,7 +102,7 @@ func (r *Repo) ListSnapshotManifests(ctx context.Context, source string) ([]Mani
 			return nil, errors.Wrapf(perr, "parsing source %q", source)
 		}
 
-		manifests, err = snapshot.ListSnapshots(ctx, r.rep, si)
+		manifests, err = snapshot.ListSnapshots(ctx, r.read, si)
 		if err != nil {
 			return nil, errors.Wrapf(err, "listing snapshots for %q", source)
 		}
@@ -120,7 +139,7 @@ func (r *Repo) ListSnapshotManifests(ctx context.Context, source string) ([]Mani
 // ManifestRoot returns the root DirEntry (placeholder-compatible JSON) of a
 // single snapshot manifest, identified by its manifest ID.
 func (r *Repo) ManifestRoot(ctx context.Context, manifestID string) ([]byte, error) {
-	m, err := snapshot.LoadSnapshot(ctx, r.rep, manifest.ID(manifestID))
+	m, err := snapshot.LoadSnapshot(ctx, r.read, manifest.ID(manifestID))
 	if err != nil {
 		return nil, errors.Wrapf(err, "loading manifest %q", manifestID)
 	}
@@ -146,6 +165,13 @@ func (r *Repo) LatestSnapshot(ctx context.Context, source string) (ManifestInfo,
 // dirEntryJSON (placeholder-compatible DirEntry JSON), each encoded the same
 // way, in the repository's storage order (sorted by name).
 func (r *Repo) ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error) {
+	return readDirWith(ctx, r.read, dirEntryJSON)
+}
+
+// readDirWith is ReadDir against a specific handle. Browsing/history use the
+// read handle; the snapshot commit reads the just-uploaded tree through the
+// upload handle, which already has the new content.
+func readDirWith(ctx context.Context, rep repo.Repository, dirEntryJSON []byte) ([][]byte, error) {
 	de, err := DecodeDirEntry(dirEntryJSON)
 	if err != nil {
 		return nil, err
@@ -155,7 +181,7 @@ func (r *Repo) ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, erro
 		return nil, errors.Errorf("ReadDir on non-directory entry %q (type %q)", de.Name, de.Type)
 	}
 
-	dir, ok := snapshotfs.EntryFromDirEntry(r.rep, de).(fs.Directory)
+	dir, ok := snapshotfs.EntryFromDirEntry(rep, de).(fs.Directory)
 	if !ok {
 		return nil, errors.Errorf("entry %q did not yield a directory", de.Name)
 	}
@@ -198,7 +224,7 @@ func (r *Repo) ReadFile(ctx context.Context, dirEntryJSON []byte, offset int64, 
 		return 0, errors.Errorf("ReadFile on non-file entry %q (type %q)", de.Name, de.Type)
 	}
 
-	f, ok := snapshotfs.EntryFromDirEntry(r.rep, de).(fs.File)
+	f, ok := snapshotfs.EntryFromDirEntry(r.read, de).(fs.File)
 	if !ok {
 		return 0, errors.Errorf("entry %q did not yield a file", de.Name)
 	}

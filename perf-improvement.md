@@ -6,6 +6,12 @@ files in ~276 s. None of these change behavior on their own; they reduce lock
 contention and shorten the upload window. Ordered by effort/risk (cheapest,
 safest first). Related invariant is documented in `design.md` §5.2.
 
+**Status (2026-07-14): all three implemented.** #1 as a store guard test; #2 by
+moving the CommitSnapshot delta unlink outside the lock (with a reconcile
+`cleanup` result); #3 as the content-freeze/captured-generation correctness fix
+(#3a) plus the separate read/upload handles (#3b). The subsections below are the
+original spec.
+
 ## 1. Keep the store-lock-vs-kopia invariant explicit
 
 **Observation.** The store's in-process mutex (`store.Store.mu`) and its bbolt

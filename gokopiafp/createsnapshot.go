@@ -42,7 +42,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, errors.Wrapf(err, "parsing source %q", source)
 	}
 
-	root, ov, err := BuildOverlay(r.rep, st)
+	root, ov, err := BuildOverlay(r.upload, st)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -57,7 +57,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 
 	var man *snapshot.Manifest
 
-	err = repo.WriteSession(ctx, r.rep, repo.WriteSessionOptions{Purpose: "kopiabrowser snapshot"},
+	err = repo.WriteSession(ctx, r.upload, repo.WriteSessionOptions{Purpose: "kopiabrowser snapshot"},
 		func(ctx context.Context, w repo.RepositoryWriter) error {
 			policyTree, perr := policy.TreeForSource(ctx, w, si)
 			if perr != nil {
@@ -84,6 +84,15 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 
 	if err := r.commitSnapshotToStore(ctx, st, man, ov.Captured); err != nil {
 		return SnapshotResult{}, err
+	}
+
+	// The read handle cached its manifest/index set at open and doesn't know
+	// about the snapshot the upload handle just wrote. Refresh it so history,
+	// polling and conflict detection (all on the read handle) see the new
+	// manifest — and so the next detectConflict doesn't read a stale "latest"
+	// that lags our own base and reports a spurious conflict.
+	if rerr := r.read.Refresh(ctx); rerr != nil {
+		return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle after snapshot")
 	}
 
 	rec.Event("snapshot", map[string]any{
@@ -155,7 +164,10 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 			dirJSON = j
 		}
 
-		children, err := r.ReadDir(ctx, dirJSON)
+		// Read the just-uploaded tree through the upload handle: it wrote the new
+		// content, so it can resolve it immediately; the read handle hasn't
+		// refreshed yet.
+		children, err := readDirWith(ctx, r.upload, dirJSON)
 		if err != nil {
 			return nil, err
 		}
