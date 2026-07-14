@@ -23,6 +23,7 @@
 		AB0000000000000000000324 /* KopiaFFI.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010D; };
 		AB0000000000000000000325 /* SharedConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000106; };
 		AB0000000000000000000331 /* EvictionSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000110; };
+		AB0000000000000000000334 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000112; };
 		AB0000000000000000000332 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 		AB0000000000000000000333 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000111; };
 /* End PBXBuildFile section */
@@ -103,6 +104,7 @@
 		AB0000000000000000000202 /* Provider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Provider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000203 /* KopiaExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = KopiaExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000110 /* EvictionSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EvictionSafetyTests.swift; sourceTree = "<group>"; };
+		AB0000000000000000000112 /* ConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000204 /* KopiaExtensionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KopiaExtensionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000111 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -221,6 +223,7 @@
 			isa = PBXGroup;
 			children = (
 				AB0000000000000000000110 /* EvictionSafetyTests.swift */,
+				AB0000000000000000000112 /* ConnectionTests.swift */,
 			);
 			path = KopiaExtensionTests;
 			sourceTree = "<group>";
@@ -390,6 +393,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB0000000000000000000331 /* EvictionSafetyTests.swift in Sources */,
+				AB0000000000000000000334 /* ConnectionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

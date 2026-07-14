@@ -26,6 +26,17 @@ final class DomainModel: ObservableObject {
     }
 
     init() {
+        // Capture the Go archive's stderr (connection diagnostics, panics) into
+        // a durable app-group file. The app runs repo.connect/repo.validate
+        // in-process, so without this its Go-side logging is lost. Do this first,
+        // before any FFI call, so the very first connect is logged.
+        if let logPath = Shared.appLogPath {
+            try? FileManager.default.createDirectory(
+                at: logPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+            KopiaFFI.setLogPath(logPath.path)
+            appLog.info("app Go stderr → \(logPath.path, privacy: .public)")
+        }
+
         // Receive Go→Swift events in the app process (the extension installs its
         // own separate callback). Used for connect.stage during P4 validation.
         KopiaFFI.eventHandler = { [weak self] json in
@@ -42,6 +53,8 @@ final class DomainModel: ObservableObject {
               let stage = obj["stage"] as? String else {
             return
         }
+
+        appLog.info("connect.stage: \(stage, privacy: .public)")
 
         switch stage {
         case "opening":       connectProgress?.stage = "Opening repository…"
@@ -154,9 +167,14 @@ final class DomainModel: ObservableObject {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard let (storage, password) = Self.decodeToken(trimmed) else {
+            // SECURITY: never log the token itself — it embeds the password.
+            appLog.error("importToken: could not decode token (\(trimmed.count, privacy: .public) chars)")
             statusMessage = "could not decode token — run `kopia repository status -st` and paste its token"
             return false
         }
+
+        let storageType = (storage["type"] as? String) ?? "?"
+        appLog.info("importToken: decoded \(storageType, privacy: .public) storage for source \(source, privacy: .public)")
 
         // A repository.config's `storage` section is exactly the token's
         // connection info; kopia fills hostname/username/etc. with local
@@ -262,17 +280,27 @@ final class DomainModel: ObservableObject {
         connectProgress = ConnectProgress(stage: "Connecting…", requestId: requestId)
         statusMessage = ""
 
+        // SECURITY: log the non-secret validate inputs (config path + source),
+        // never the password.
+        appLog.info("validate: config=\(configURL.path, privacy: .public) source=\(source, privacy: .public) req=\(requestId, privacy: .public)")
+
         let args = RepoValidateArgs(configPath: configURL.path, password: password, source: source)
 
         Task.detached {
             do {
                 try KopiaFFI.callVoid(op: "repo.validate", requestID: requestId, args: args)
+                appLog.info("validate: succeeded for \(source, privacy: .public); adding domain")
                 await MainActor.run { [weak self] in
                     guard let self, self.connectProgress?.requestId == requestId else { return }
                     self.connectProgress = nil
                     self.addDomain(displayName: displayName, source: source, readOnly: readOnly)
                 }
             } catch {
+                // FFIError.errorDescription is "<code>: <message>" — the Go code
+                // classifies the failure (bad-password/repo-not-found/op-failed);
+                // the app-stderr.log holds the matching Go-side detail, including
+                // the sources that actually exist when this is a source miss.
+                appLog.error("validate: FAILED for \(source, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 await MainActor.run { [weak self] in
                     guard let self, self.connectProgress?.requestId == requestId else { return }
                     self.connectProgress = nil

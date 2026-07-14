@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/kopia/kopia/repo"
@@ -124,16 +125,23 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 	}
 
 	if a.ConfigPath == "" || a.Password == "" {
+		logf("repo.validate: rejected — missing configPath and/or password (configPath=%q source=%q)", a.ConfigPath, a.Source)
 		return errResponse(CodeInvalidRequest, "repo.validate needs configPath and password")
 	}
 
+	// SECURITY: a.Password is intentionally absent from every log line here.
+	logf("repo.validate: opening config=%q source=%q", a.ConfigPath, a.Source)
 	m.emit("connect.stage", map[string]any{"stage": "opening"})
 
 	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
 	if err != nil {
-		return errResponse(openErrorCode(err), "opening repository: %v", err)
+		code := openErrorCode(err)
+		logf("repo.validate: open failed [%s]: %v", code, err)
+		return errResponse(code, "opening repository: %v", err)
 	}
 	defer r.Close(ctx) //nolint:errcheck
+
+	logf("repo.validate: repository opened, credentials accepted")
 
 	// Listing the source's latest snapshot forces the index/manifest fetch —
 	// this is the actual cache-warming work (slow on Storj/S3) — and confirms
@@ -141,14 +149,53 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 	if a.Source != "" {
 		m.emit("connect.stage", map[string]any{"stage": "loading-index"})
 
-		if _, lerr := r.LatestSnapshot(ctx, a.Source); lerr != nil {
+		info, lerr := r.LatestSnapshot(ctx, a.Source)
+		if lerr != nil {
+			// The single most common "token and path were both good but the
+			// connect still failed" cause: the snapshot source (user@host:path)
+			// differs from the machine that created the repo. Enumerate the
+			// sources that DO exist so the log names the right one to use.
+			logf("repo.validate: no snapshot for source %q: %v", a.Source, lerr)
+			if avail := m.availableSources(ctx, r); len(avail) > 0 {
+				logf("repo.validate: sources present in this repository: %s", strings.Join(avail, ", "))
+			} else {
+				logf("repo.validate: this repository contains no snapshots at all")
+			}
 			return errResponse(CodeOpFailed, "no snapshot for source %q: %v", a.Source, lerr)
 		}
+
+		logf("repo.validate: source %q resolved to latest snapshot %s (%s)", a.Source, info.ID, info.StartTime.Format(time.RFC3339))
 	}
 
+	logf("repo.validate: ready")
 	m.emit("connect.stage", map[string]any{"stage": "ready"})
 
 	return okResponse(map[string]any{"ok": true})
+}
+
+// availableSources returns the distinct snapshot sources (user@host:path) that
+// actually exist in the repository, sorted. Used purely for diagnostics when a
+// requested source has no snapshot, so the log can point at the real source
+// identity (which differs between the machines that wrote and mounted the repo).
+func (m *Manager) availableSources(ctx context.Context, r *gokopiafp.Repo) []string {
+	infos, err := r.ListSnapshotManifests(ctx, "")
+	if err != nil {
+		logf("repo.validate: could not enumerate available sources: %v", err)
+		return nil
+	}
+
+	seen := map[string]bool{}
+	out := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if !seen[info.Source] {
+			seen[info.Source] = true
+			out = append(out, info.Source)
+		}
+	}
+
+	sort.Strings(out)
+
+	return out
 }
 
 // ------------------------------------------------------------ snapshot ops

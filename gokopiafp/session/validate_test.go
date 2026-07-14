@@ -6,12 +6,29 @@ package session
 // connect.stage events the app renders as staged progress.
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 )
+
+// captureLog redirects the session logger to a buffer for the duration of fn
+// and returns everything it wrote. Serialized by the caller (logSink is
+// process-global); these connection tests do not run in parallel.
+func captureLog(t *testing.T, fn func()) string {
+	t.Helper()
+
+	var buf bytes.Buffer
+	prev := logSink
+	logSink = &buf
+	defer func() { logSink = prev }()
+
+	fn()
+
+	return buf.String()
+}
 
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
@@ -119,5 +136,55 @@ func TestValidateBadSource(t *testing.T) {
 		if s == "ready" {
 			t.Error("reached ready despite a missing source snapshot")
 		}
+	}
+}
+
+// A successful connect logs the milestones that let us confirm from the durable
+// log which stage was reached — and never writes the repository password.
+func TestValidateLogsConnectionMilestonesWithoutPassword(t *testing.T) {
+	requireTestRepo(t)
+
+	out := captureLog(t, func() {
+		collectStages(t, map[string]any{
+			"configPath": testConfig,
+			"password":   testPassword,
+			"source":     testSource,
+		})
+	})
+
+	for _, want := range []string{"repo.validate: opening", "credentials accepted", "ready", testSource} {
+		if !strings.Contains(out, want) {
+			t.Errorf("connect log missing %q; got:\n%s", want, out)
+		}
+	}
+	// SECURITY: the password must never appear in the diagnostic log.
+	if strings.Contains(out, testPassword) {
+		t.Errorf("password leaked into the connection log:\n%s", out)
+	}
+}
+
+// When the requested source has no snapshot (the classic "token and path were
+// good but connect failed because the source differs per machine" case), the
+// log enumerates the sources that DO exist so the user can see the right one.
+func TestValidateBadSourceLogsAvailableSources(t *testing.T) {
+	requireTestRepo(t)
+
+	out := captureLog(t, func() {
+		collectStages(t, map[string]any{
+			"configPath": testConfig,
+			"password":   testPassword,
+			"source":     "nobody@nowhere:/does/not/exist",
+		})
+	})
+
+	if !strings.Contains(out, "sources present in this repository") {
+		t.Errorf("expected the log to enumerate available sources; got:\n%s", out)
+	}
+	// The real source is the one it should be steering the user toward.
+	if !strings.Contains(out, testSource) {
+		t.Errorf("expected the real source %q in the available-sources log; got:\n%s", testSource, out)
+	}
+	if strings.Contains(out, testPassword) {
+		t.Errorf("password leaked into the connection log:\n%s", out)
 	}
 }

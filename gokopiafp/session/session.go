@@ -165,6 +165,21 @@ func okResponse(result any) []byte {
 	return data
 }
 
+// logf writes a timestamped diagnostic line to fd 2. After kfp_set_log_path
+// redirects fd 2 to the durable app-group log file (the extension does this at
+// startup; the app now does too), these lines land there next to the Go
+// runtime's own stderr and are readable via tools/diagnose.sh; before any
+// redirect they go to the process stderr. SECURITY: never pass a repository
+// password or connection token to logf — the connection path in particular
+// handles both and must log only non-secret fields (config path, source, error
+// classification).
+var logSink io.Writer = os.Stderr // overridable in tests
+
+func logf(format string, args ...any) {
+	fmt.Fprintf(logSink, "[session %s] "+format+"\n",
+		append([]any{time.Now().Format("15:04:05.000")}, args...)...)
+}
+
 // Call dispatches one kfp_call request and always returns a JSON response.
 func (m *Manager) Call(requestJSON []byte) []byte {
 	var req request

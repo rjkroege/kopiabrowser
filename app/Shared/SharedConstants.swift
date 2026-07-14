@@ -41,6 +41,14 @@ public enum Shared {
         logDir?.appendingPathComponent("extension-stderr.log")
     }
 
+    /// The app process links the same Go archive and runs repo.connect /
+    /// repo.validate in-process, but (unlike the extension) never redirected its
+    /// stderr, so Go-side connection diagnostics were discarded. This gives the
+    /// app its own durable log so a failed connect leaves evidence.
+    public static var appLogPath: URL? {
+        logDir?.appendingPathComponent("app-stderr.log")
+    }
+
     /// Kopia config file location inside the group container.
     public static var kopiaConfigPath: URL? {
         FileManager.default
