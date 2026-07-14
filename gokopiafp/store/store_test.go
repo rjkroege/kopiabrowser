@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,6 +205,65 @@ func TestKillAndReconcile(t *testing.T) {
 	content, err := os.ReadFile(s2.ContentPath(&rec))
 	if err != nil || string(content) != "crash content" {
 		t.Errorf("reconciled content = %q, %v", content, err)
+	}
+}
+
+// TestCommitSnapshotReleasesDeltaOutsideLock verifies that a completed snapshot
+// unlinks the released delta content (design §5.2 moves this out of the store
+// lock), and that a leftover delta file surviving a crash before the unlink is
+// dropped by reconcile rather than resurrected as a dirty edit.
+func TestCommitSnapshotReleasesDeltaOutsideLock(t *testing.T) {
+	dir := t.TempDir()
+	s := hydrated(t, dir)
+
+	id, err := s.CreateFile(RootID, "a.txt", strings.NewReader("content"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	rec, _ := s.Get(id)
+	deltaPath := s.ContentPath(&rec)
+	if _, err := os.Stat(deltaPath); err != nil {
+		t.Fatalf("delta content missing before commit: %v", err)
+	}
+
+	// Simulate a completed snapshot: the item goes clean against a fresh base.
+	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kbbbb"}`)
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, "manifest-2"); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	// The released delta content is unlinked (now outside the lock).
+	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
+		t.Fatalf("CommitSnapshot did not release delta content: %v", err)
+	}
+
+	if rec2, _ := s.Get(id); rec2.Dirty || rec2.ContentFile != "" {
+		t.Fatalf("committed record still dirty: %+v", rec2)
+	}
+
+	// Re-plant the leftover to model a crash between the metadata update and the
+	// unlink. On reopen, reconcile must drop it, leaving the record clean.
+	if err := os.WriteFile(deltaPath, []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s2 := openStore(t, dir)
+	defer s2.Close() //nolint:errcheck
+
+	rec3, ok := s2.Get(id)
+	if !ok {
+		t.Fatal("record lost across reopen")
+	}
+	if rec3.Dirty {
+		t.Errorf("committed item resurrected as dirty by reconcile: %+v", rec3)
+	}
+	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
+		t.Errorf("reconcile did not clean up the committed leftover: %v", err)
 	}
 }
 

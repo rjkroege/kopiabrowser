@@ -588,6 +588,17 @@ func (s *Store) reconcile() error {
 			continue // consistent
 		}
 
+		if !rec.Dirty && gen <= rec.Generation {
+			// Leftover delta content from a completed snapshot: CommitSnapshot
+			// cleared the record's reference and advanced the base at this
+			// generation, but a crash preceded the (now unlocked) unlink. Drop it
+			// — do not resurrect an edit that is already captured in a snapshot.
+			os.Remove(filepath.Join(s.deltaDir, name)) //nolint:errcheck
+			s.rec.Event("reconcile", map[string]any{"result": "cleanup", "content": name})
+
+			continue
+		}
+
 		fi, err := os.Stat(filepath.Join(s.deltaDir, name))
 		if err != nil {
 			return errors.Wrap(err, "stat during reconcile")
@@ -1089,11 +1100,13 @@ func (s *Store) DeltaDir() string {
 // manifest advances.
 func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, manifestID string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+
+	var released []string // delta basenames to unlink after the lock is dropped
 
 	for id, baseJSON := range updates {
 		rec, ok := s.getLocked(id)
 		if !ok {
+			s.mu.Unlock()
 			return errors.Errorf("CommitSnapshot: unknown item %q", id)
 		}
 
@@ -1102,7 +1115,7 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, manifestID st
 		rec.Dirty = false
 
 		if rec.ContentFile != "" {
-			os.Remove(filepath.Join(s.deltaDir, rec.ContentFile)) //nolint:errcheck
+			released = append(released, rec.ContentFile)
 			rec.ContentFile = ""
 		}
 
@@ -1121,6 +1134,19 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, manifestID st
 	}
 
 	s.setMetaLocked("baseManifest", manifestID)
+
+	s.mu.Unlock()
+
+	// Unlink released delta content only after the records that dereferenced it
+	// are updated (KV may lag, never lead — §5.1), and outside the store lock so
+	// a large post-snapshot GC never blocks FileProvider-facing store access
+	// (design §5.2 lock discipline). A crash between the update and the unlink
+	// leaves a leftover delta file whose record is already clean at that
+	// generation; the open-time reconcile pass drops it rather than resurrecting
+	// the edit.
+	for _, name := range released {
+		os.Remove(filepath.Join(s.deltaDir, name)) //nolint:errcheck
+	}
 
 	return nil
 }

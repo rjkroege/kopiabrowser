@@ -312,7 +312,10 @@ Transitions:
   **Clean**; **Tombstones** are deleted. This clean transition is what the
   working-set change feed re-reports so the "waiting to upload" badge clears.
 - **Crash reconcile** (open): delta content newer than the KV state re-marks the
-  record **Content-modified**, or leaves it as an `orphan` for manual recovery.
+  record **Content-modified**; content with no known record is left as an
+  `orphan` for manual recovery; content whose record is already clean at that
+  generation (a completed snapshot whose delta unlink was interrupted) is dropped
+  (`cleanup`).
 
 **Lock discipline (store vs. kopia).** The store's in-process mutex and its bbolt
 transactions are only ever held across in-memory map operations and local point

@@ -233,6 +233,9 @@ go run ./cmd/kvdump -store … -meta
   dirty by the reconcile pass on open (`design.md` §5.1); a `reconcile` event
   appears in the stats log when this happens. `delta/` files whose itemID the
   store doesn't know are left in place (`result:"orphan"`) for manual recovery.
+  A leftover file whose record is already clean at that generation — a snapshot
+  completed but a crash preceded the (unlocked) unlink — is dropped
+  (`result:"cleanup"`) rather than resurrected as a dirty edit.
 
 ## 5. Statistics log
 
@@ -248,7 +251,7 @@ Current kinds and fields:
 |------|--------|
 | `snapshot` | `trigger`, `manifest`, `duration_ms`, `files_hashed`, `files_reused`, `clean_opens` (must stay 0), or `err` |
 | `store` | `op:"drain"`, `batch` (ops per bbolt txn), `err` |
-| `reconcile` | `result:"remarked-dirty"\|"orphan"`, `item`/`content` |
+| `reconcile` | `result:"remarked-dirty"\|"orphan"\|"cleanup"`, `item`/`content` |
 | `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |
 | `poll`, `conflict` | reserved — wired in P6–P8 |
 
