@@ -575,6 +575,20 @@ func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error)
 		}
 	}
 
+	// Re-report mutable-top items whose upload state changed since the last feed
+	// (dirty→uploading on snapshot.started, →clean on snapshot.completed). Swift
+	// maps Added to didUpdate, so Finder re-reads them and the badge/spinner
+	// tracks reality. Items deleted meanwhile are simply dropped from the batch;
+	// their removal flows through the ordinary change path.
+	for _, id := range s.drainItemUpdates() {
+		rec, ok := s.st.Get(id)
+		if !ok || rec.Tombstone {
+			continue
+		}
+
+		out.Added = append(out.Added, s.markUploading(itemFromRecord(rec)))
+	}
+
 	s.setReported(currentIDs)
 
 	return out, nil

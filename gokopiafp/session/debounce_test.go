@@ -73,6 +73,105 @@ func TestDebounceMaxLatencyCap(t *testing.T) {
 	t.Fatal("max-latency cap never fired the snapshot")
 }
 
+// TestDebounceCoalescesWhileSnapshotInFlight verifies that mutations arriving
+// while a snapshot is in flight are not lost: their debounce timers fire during
+// the running snapshot and coalesce into exactly one follow-up snapshot once it
+// completes. This is the "slow upload, badges stuck" bug — a long upload used
+// to swallow those timers and never re-arm.
+func TestDebounceCoalescesWhileSnapshotInFlight(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		fires int
+	)
+
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+
+	d := newDebouncer(20*time.Millisecond, time.Second, func(string) {
+		mu.Lock()
+		fires++
+		n := fires
+		mu.Unlock()
+
+		if n == 1 {
+			started <- struct{}{}
+			<-release // hold the first snapshot "in flight"
+		}
+	})
+
+	d.schedule()
+	<-started // first snapshot is now running and blocked
+
+	// Three mutations arrive during the in-flight snapshot. Each arms a timer
+	// that fires (40ms > 20ms quiet) while the snapshot is still running, so all
+	// three must coalesce into a single follow-up.
+	for i := 0; i < 3; i++ {
+		d.schedule()
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	close(release) // first snapshot completes → coalesced follow-up should arm
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := fires
+		mu.Unlock()
+
+		if n >= 2 {
+			break
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Give any (erroneous) extra snapshots a chance to fire before asserting.
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if fires != 2 {
+		t.Fatalf("fires = %d; want exactly 2 (one in-flight + one coalesced follow-up)", fires)
+	}
+}
+
+// TestDebounceSnapshotIsAsynchronous verifies that a snapshot in flight never
+// blocks the caller path: scheduling further mutations (and, in the real
+// session, polling) returns immediately while the upload runs on its own
+// goroutine.
+func TestDebounceSnapshotIsAsynchronous(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+
+	d := newDebouncer(10*time.Millisecond, time.Second, func(string) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+	})
+
+	d.schedule()
+	<-started // snapshot in flight, fire callback blocked
+
+	done := make(chan struct{})
+	go func() {
+		d.schedule() // must not block on the in-flight snapshot
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		close(release)
+		t.Fatal("schedule() blocked while a snapshot was in flight")
+	}
+
+	close(release)
+	d.flushAndClose()
+}
+
 // TestDebounceFlushOnClose verifies pending mutations snapshot at close.
 func TestDebounceFlushOnClose(t *testing.T) {
 	var (

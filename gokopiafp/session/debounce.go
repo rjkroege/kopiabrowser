@@ -23,9 +23,15 @@ type debouncer struct {
 	timer      *time.Timer
 	firstDirty time.Time
 	running    bool
-	closed     bool
-	fire       func(trigger string)
-	wg         sync.WaitGroup
+	// pending records that a snapshot became due (a debounce timer fired, or a
+	// mutation scheduled) while one was already in flight. A snapshot upload can
+	// take minutes over a slow network; mutations made during that window must
+	// not be lost. It is coalesced into a single follow-up snapshot when the
+	// in-flight one finishes, no matter how many requests arrived meanwhile.
+	pending bool
+	closed  bool
+	fire    func(trigger string)
+	wg      sync.WaitGroup
 }
 
 func newDebouncer(quiet, maxLatency time.Duration, fire func(string)) *debouncer {
@@ -43,6 +49,11 @@ func (d *debouncer) schedule() {
 		return
 	}
 
+	d.armLocked()
+}
+
+// armLocked (re)arms the quiet/cap timer. The caller holds d.mu.
+func (d *debouncer) armLocked() {
 	now := time.Now()
 	if d.firstDirty.IsZero() {
 		d.firstDirty = now
@@ -65,16 +76,29 @@ func (d *debouncer) schedule() {
 	d.timer = time.AfterFunc(delay, func() { d.trigger("debounce") })
 }
 
-// trigger runs the snapshot asynchronously unless one is already running.
+// trigger runs the snapshot asynchronously. If one is already running it does
+// not drop the request: it records that a follow-up is due (coalescing any
+// number of concurrent requests into one) and the completing goroutine re-arms
+// the debounce so the newly-dirty items are captured. Without this, mutations
+// made during a long in-flight upload would sit un-snapshotted — "not uploaded
+// yet" forever — until the next mutation or an extension restart.
 func (d *debouncer) trigger(trigger string) {
 	d.mu.Lock()
 
-	if d.running || d.closed {
+	if d.closed {
 		d.mu.Unlock()
 		return
 	}
 
+	if d.running {
+		d.pending = true
+		d.mu.Unlock()
+
+		return
+	}
+
 	d.running = true
+	d.pending = false
 	d.firstDirty = time.Time{}
 
 	if d.timer != nil {
@@ -91,6 +115,15 @@ func (d *debouncer) trigger(trigger string) {
 		defer func() {
 			d.mu.Lock()
 			d.running = false
+
+			// A snapshot became due while this one ran: re-arm so the coalesced
+			// follow-up captures those mutations. doSnapshot no-ops when the store
+			// is already clean, so a spurious re-arm is harmless.
+			if d.pending && !d.closed {
+				d.pending = false
+				d.armLocked()
+			}
+
 			d.mu.Unlock()
 		}()
 
@@ -116,10 +149,12 @@ func (d *debouncer) flushAndClose() {
 		d.timer = nil
 	}
 
-	pending := !d.firstDirty.IsZero()
+	// Pending work is anything not yet captured: a scheduled-but-unfired burst
+	// (firstDirty set) or a snapshot that came due while one was in flight.
+	pending := !d.firstDirty.IsZero() || d.pending
 	d.mu.Unlock()
 
-	d.wg.Wait() // let any running snapshot finish
+	d.wg.Wait() // let any running snapshot finish (its re-arm is suppressed: closed)
 
 	if pending {
 		d.fire("shutdown")
@@ -133,9 +168,17 @@ func (s *Session) doSnapshot(trigger string) {
 		return
 	}
 
+	// Items whose Finder badge changes across this push: dirty now (→ spinner),
+	// clean when it completes (→ badge clears). Captured before the upload so the
+	// SAME items can be re-reported as clean afterwards, even though they've left
+	// the modified set by then.
+	affected := s.dirtyItemIDs()
+
 	// Mark the push in flight so currently-dirty items report `uploading`
-	// (P2 spinner), and tell Swift to re-fetch them so the spinner appears.
+	// (P2 spinner), and re-report them through the working-set change feed so
+	// Finder re-reads them and the spinner appears.
 	s.uploading.Store(true)
+	s.markItemsChanged(affected...)
 	s.emit("snapshot.started", map[string]any{"trigger": trigger})
 
 	defer func() {
@@ -162,6 +205,11 @@ func (s *Session) doSnapshot(trigger string) {
 		})
 		s.rec.Event("conflict", map[string]any{"manifest": res.Manifest.ID, "trigger": trigger})
 	}
+
+	// The push is done and the affected items are clean; re-report them so the
+	// working-set change feed clears their "waiting to upload" badge / spinner.
+	s.uploading.Store(false)
+	s.markItemsChanged(affected...)
 
 	s.emit("snapshot.completed", map[string]any{
 		"manifest": res.Manifest.ID,

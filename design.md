@@ -278,6 +278,52 @@ durable work asynchronously.**
 - Queue depth and drain latency are reported through the statistics subsystem
   (§9.1).
 
+### 5.2 States of a stored record
+
+Every item Finder can see (other than the synthetic `.snapshots/` history, which
+has **no** record — see Q3) is one `store.Record`. Its state is a combination of
+`Base` (the base-snapshot DirEntry, or nil for locally-created items), `Dirty`,
+`Tombstone`, and where it sits now (`ParentID`/`Name`) versus where it sat in the
+base (`BaseParentID` + the name inside `Base`). `Record.Modified()` is true when
+the record changes anything relative to the base — content, existence, or
+placement — and exactly the modified records form the upload overlay and the
+`modified` bucket.
+
+| State | Shape | In `modified`? | Finder | Content source |
+|-------|-------|:--:|--------|----------------|
+| **Clean (registered)** | `Base≠nil`, `Dirty=false`, `Tombstone=false`, placement == base placement | no | `isUploaded=true` | repository (reify) |
+| **Created** | `Base=nil`, `Dirty=true`; files carry `ContentFile` (`gen 1`), dirs don't | yes | `isUploaded=false` | delta area |
+| **Content-modified** | `Base≠nil`, `Dirty=true`, `ContentFile` set, `Generation` bumped | yes | `isUploaded=false` | delta area |
+| **Moved / renamed** | `Base≠nil`, `Dirty=false`, placement ≠ base placement | yes (placement) | `isUploaded=true` | repository |
+| **Tombstone** | `Tombstone=true` at the base placement, masking a removed/renamed-away base entry | yes | not shown | — |
+| **Uploading** *(transient view)* | any **Created/Content-modified** record while a push is in flight (`s.uploading`); **not** a stored field | — | `isUploading=true` (spinner) | delta area |
+
+Transitions:
+
+- **Enumeration** faults base children in via `Register` → **Clean**.
+- **`item.create`** → **Created**; **`item.modify`** with content → **Content-modified**;
+  **`item.modify`** with a rename/reparent → **Moved/renamed** (and a **Tombstone**
+  is planted at the old base placement if the record still occupied it).
+- **`item.delete`** → **Tombstone** for a base-backed record, or the record is
+  removed outright for a local-only one.
+- **Snapshot commit** (`CommitSnapshot`, after a successful upload): every
+  Created / Content-modified / Moved record gets a fresh `Base` at its current
+  placement, `Dirty` clears, and its delta content is released → back to
+  **Clean**; **Tombstones** are deleted. This clean transition is what the
+  working-set change feed re-reports so the "waiting to upload" badge clears.
+- **Crash reconcile** (open): delta content newer than the KV state re-marks the
+  record **Content-modified**, or leaves it as an `orphan` for manual recovery.
+
+**Lock discipline (store vs. kopia).** The store's in-process mutex and its bbolt
+transactions are only ever held across in-memory map operations and local point
+reads/writes — **never** across a kopia call. The write path stages delta content
+(`writeContent`) and the drain commits bbolt batches with the mutex released, and
+the upload overlay reads the store through ordinary `Get`/`ChildrenOf` calls that
+each lock and unlock, so a minutes-long `Upload` never blocks FileProvider-facing
+store access. The only long-held lock is bbolt's OS **file** lock, held for the
+domain's lifetime — which is why external inspection (`kvdump`) can't open a live
+domain's store, but is not on any request path.
+
 ## 6. Read path (browse + reify)
 
 - `enumerator(for: containerID)` → Go: walk that directory's DirEntry via
@@ -320,6 +366,12 @@ durable work asynchronously.**
     + `snapshot.SaveSnapshot` — the same path the CLI uses.
   - On success: replace stored DirEntries with the fresh ones from the upload
     result, clear dirty flags, GC delta content, bump sync anchor.
+  - **The upload runs asynchronously** on the debouncer's goroutine; mutations
+    and polling continue against the store meanwhile. An upload can take minutes
+    over a slow network, so any snapshot that becomes due while one is in flight
+    is **coalesced** into a single follow-up that the completing goroutine
+    re-arms — otherwise mutations made during the in-flight window would sit
+    un-snapshotted until the next edit or a restart (`session/debounce.go`).
 - **Q7 *(resolved)* — snapshot cadence**: debounce accepted — snapshot when the
   tree has been quiet for 30 s, max-latency cap 5 min, plus
   snapshot-on-domain-idle/app-quit; tunables in the app UI. **Requirement:

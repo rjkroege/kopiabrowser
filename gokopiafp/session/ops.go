@@ -262,10 +262,17 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 		a.Trigger = "manual"
 	}
 
+	affected := s.dirtyItemIDs()
+
 	res, err := s.repo.CreateSnapshot(ctx, s.st, s.source, a.Trigger, s.rec)
 	if err != nil {
 		return errResponse(CodeOpFailed, "creating snapshot: %v", err)
 	}
+
+	// Re-report the now-clean items through the working-set change feed so the
+	// badge clears (see snapshotsChanges); Swift signals .workingSet on the
+	// snapshot.completed event.
+	s.markItemsChanged(affected...)
 
 	m.emit("snapshot.completed", map[string]any{
 		"manifest": res.Manifest.ID,

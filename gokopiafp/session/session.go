@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,73 @@ type Session struct {
 	// it as `uploading` so Finder can spin them (P2); it flips false again when
 	// the push completes and the items go clean.
 	uploading atomic.Bool
+
+	// itemUpd holds the IDs of mutable-top items whose upload state changed
+	// (dirty→uploading when a push starts, →clean when it completes) but which
+	// the system has not been re-read for yet. The working-set change feed
+	// (snapshotsChanges) drains this and reports the items as didUpdate, so
+	// Finder re-reads them and the "waiting to upload" badge / spinner tracks
+	// reality. Without it, the .workingSet signal on snapshot.started/completed
+	// reached an enumerateChanges that only diffed the .snapshots manifest set,
+	// so the badge never cleared.
+	muUpd   sync.Mutex
+	itemUpd map[string]bool
+}
+
+// markItemsChanged records item IDs to re-report through the working-set change
+// feed the next time the system asks for changes.
+func (s *Session) markItemsChanged(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
+
+	s.muUpd.Lock()
+	defer s.muUpd.Unlock()
+
+	if s.itemUpd == nil {
+		s.itemUpd = map[string]bool{}
+	}
+
+	for _, id := range ids {
+		s.itemUpd[id] = true
+	}
+}
+
+// drainItemUpdates returns and clears the pending item-update set (sorted).
+func (s *Session) drainItemUpdates() []string {
+	s.muUpd.Lock()
+	defer s.muUpd.Unlock()
+
+	if len(s.itemUpd) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(s.itemUpd))
+	for id := range s.itemUpd {
+		ids = append(ids, id)
+	}
+
+	s.itemUpd = map[string]bool{}
+
+	sort.Strings(ids)
+
+	return ids
+}
+
+// dirtyItemIDs lists the mutable-top items that currently change the base
+// snapshot and carry a Finder badge (created/modified/moved), excluding
+// tombstones (already gone from Finder). Captured before a push so the same
+// items can be re-reported as clean when it completes.
+func (s *Session) dirtyItemIDs() []string {
+	var ids []string
+
+	for _, rec := range s.st.ModifiedRecords() {
+		if !rec.Tombstone {
+			ids = append(ids, rec.ID)
+		}
+	}
+
+	return ids
 }
 
 // markUploading tags a dirty item as actively uploading when a snapshot push is
