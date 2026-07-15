@@ -249,7 +249,7 @@ Current kinds and fields:
 
 | kind | fields |
 |------|--------|
-| `snapshot` | `trigger`, `manifest`, `duration_ms`, `files_hashed`, `files_reused`, `clean_opens` (must stay 0), or `err` |
+| `snapshot` | `trigger`, `manifest`, `duration_ms`, `files_hashed`, `files_reused`, `clean_opens` (must stay 0), `skipped` (items created/renamed mid-upload, left dirty for the next snapshot), or `err` |
 | `store` | `op:"drain"`, `batch` (ops per bbolt txn), `err` |
 | `reconcile` | `result:"remarked-dirty"\|"orphan"\|"cleanup"`, `item`/`content` |
 | `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |

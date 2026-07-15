@@ -380,6 +380,12 @@ domain's store, but is not on any request path.
     + `snapshot.SaveSnapshot` — the same path the CLI uses.
   - On success: replace stored DirEntries with the fresh ones from the upload
     result, clear dirty flags, GC delta content, bump sync anchor.
+  - The post-upload commit reconciles only the items actually present in the
+    uploaded manifest. An item created or renamed *after* the overlay was frozen
+    isn't in that manifest; it is **skipped and left dirty** for the next
+    snapshot, never treated as a fatal error. Aborting the whole commit on such a
+    straggler was the stuck-badge bug: one file added as a snapshot started left
+    every pending item dirty forever.
   - **The upload runs asynchronously** on the debouncer's goroutine; mutations
     and polling continue against the store meanwhile. An upload can take minutes
     over a slow network, so any snapshot that becomes due while one is in flight

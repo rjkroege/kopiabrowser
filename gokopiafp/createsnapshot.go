@@ -82,7 +82,8 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, err
 	}
 
-	if err := r.commitSnapshotToStore(ctx, st, man, ov.Captured); err != nil {
+	skipped, err := r.commitSnapshotToStore(ctx, st, man, ov.Captured)
+	if err != nil {
 		return SnapshotResult{}, err
 	}
 
@@ -102,6 +103,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		"files_reused": ov.Counters.CleanReuses,
 		"files_hashed": ov.Counters.DirtyFileOpens,
 		"clean_opens":  ov.Counters.CleanFileOpens,
+		"skipped":      skipped,
 	})
 
 	rootJSON, err := EncodeDirEntry(man.RootEntry)
@@ -120,16 +122,27 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 	}, nil
 }
 
+// errNotInUploadedTree marks a modified item (or an ancestor directory) that
+// isn't in the just-uploaded manifest because it was created or renamed after
+// the overlay was frozen.
+var errNotInUploadedTree = errors.New("not present in the uploaded tree")
+
 // commitSnapshotToStore refreshes every modified record's base DirEntry from
 // the freshly uploaded tree, then commits (design.md §7 post-snapshot step).
-func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, captured map[string]uint64) error {
+// Items that aren't in the uploaded tree — created or renamed while the upload
+// ran — are skipped and left dirty for the next snapshot; the count of skipped
+// items is returned. Only a genuine error (repo read failure, store
+// inconsistency) aborts the commit: a straggler must never poison the whole
+// batch, or one file added as the snapshot starts leaves every pending item
+// dirty forever (the stuck-badge bug).
+func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, captured map[string]uint64) (int, error) {
 	modified := st.ModifiedRecords() // O(delta); parent chains resolve via point lookups
 
 	dirCache := map[string]map[string]json.RawMessage{} // itemID -> child name -> DirEntry JSON
 
 	rootJSON, err := EncodeDirEntry(man.RootEntry)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// listChildren returns the new snapshot's listing of the directory *item*
@@ -158,7 +171,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 
 			j, ok := parentChildren[rec.Name]
 			if !ok {
-				return nil, errors.Errorf("directory %q missing from uploaded tree", rec.Name)
+				return nil, errors.Wrapf(errNotInUploadedTree, "directory %q", rec.Name)
 			}
 
 			dirJSON = j
@@ -190,6 +203,8 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 
 	updates := map[string]json.RawMessage{store.RootID: json.RawMessage(rootJSON)}
 
+	skipped := 0
+
 	for _, rec := range modified {
 		if rec.Tombstone || rec.ID == store.RootID {
 			continue
@@ -197,16 +212,31 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 
 		siblings, err := listChildren(rec.ParentID)
 		if err != nil {
-			return err
+			if errors.Is(err, errNotInUploadedTree) {
+				// An ancestor directory isn't in this snapshot: rec was created or
+				// renamed after the overlay was frozen. Leave it dirty for the next
+				// snapshot instead of aborting the whole commit.
+				skipped++
+
+				continue
+			}
+
+			return 0, err
 		}
 
 		j, ok := siblings[rec.Name]
 		if !ok {
-			return errors.Errorf("item %q (%s) missing from uploaded tree", rec.Name, rec.ID)
+			skipped++ // same case at the leaf
+
+			continue
 		}
 
 		updates[rec.ID] = j
 	}
 
-	return st.CommitSnapshot(updates, captured, string(man.ID))
+	if err := st.CommitSnapshot(updates, captured, string(man.ID)); err != nil {
+		return 0, err
+	}
+
+	return skipped, nil
 }
