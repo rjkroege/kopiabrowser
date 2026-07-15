@@ -32,6 +32,17 @@ struct ContentView: View {
     @State private var tokenName = "MyRepo"
     @State private var tokenReadOnly = false
 
+    init() {
+        // Default tab on open: if a repository is already attached, land on
+        // "Add domain" (the next thing the user wants); otherwise land on
+        // "Token", the recommended way to attach one. Mirrors
+        // DomainModel.hasRepository without needing the model at init time.
+        let hasRepo = (Shared.kopiaConfigPath.map {
+            FileManager.default.fileExists(atPath: $0.path)
+        }) ?? false
+        _selectedTab = State(initialValue: hasRepo ? .addDomain : .token)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             TabView(selection: $selectedTab) {
@@ -49,11 +60,15 @@ struct ContentView: View {
                     .tag(ConnectTab.addDomain)
             }
             .padding()
-            .frame(height: 300)
+            .frame(height: 340)
 
-            Divider()
+            // Stretchy space below the connect/token section: keeps the domains
+            // list pinned to the bottom of the window and grows when the window
+            // is taller than the content needs.
+            Spacer(minLength: 16)
 
             if let progress = model.connectProgress {
+                Divider()
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text(progress.stage).font(.callout)
@@ -62,12 +77,13 @@ struct ContentView: View {
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 8)
-                Divider()
             }
 
+            Divider()
             domainsAndStatus
         }
-        .frame(minWidth: 560, minHeight: 560)
+        .frame(minWidth: 560, maxWidth: .infinity,
+               minHeight: 420, maxHeight: Self.maxWindowHeight())
         .navigationTitle("KopiaBrowser")
         .alert("Switch repository?",
                isPresented: Binding(get: { model.pendingSwitch != nil },
@@ -161,55 +177,86 @@ struct ContentView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: always-visible domains list + status
+    // MARK: always-visible domains list + status (pinned to the bottom)
+
+    /// Largest the window should open/grow to: 80% of the screen's usable
+    /// height, so everything fits without scrolling on typical displays while
+    /// never overflowing the screen.
+    private static func maxWindowHeight() -> CGFloat {
+        (NSScreen.main?.visibleFrame.height ?? 900) * 0.8
+    }
 
     private var domainsAndStatus: some View {
-        Form {
-            Section("Domains") {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 0) {
                 if model.domains.isEmpty {
-                    Text("No domains").foregroundStyle(.secondary)
-                }
-
-                ForEach(model.domains) { config in
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(config.displayName).bold()
-                            Text(config.source).font(.caption).foregroundStyle(.secondary)
-                        }
-
-                        if config.readOnly {
-                            Text("read-only")
-                                .font(.caption2)
-                                .padding(.horizontal, 4)
-                                .background(.quaternary, in: Capsule())
-                        }
-
+                        Text("No domains").foregroundStyle(.secondary)
                         Spacer()
-
-                        Button("Refresh") { model.refresh(config) }
-                            .help("Fetch now — full repo.poll lands in P6")
-
-                        Button("Snapshot now") {}
-                            .disabled(true)
-                            .help("Snapshots are automatic (debounced). Force one from Finder: right-click the domain → Snapshot Now.")
-
-                        Button(role: .destructive) {
-                            model.removeDomain(config)
-                        } label: {
-                            Text("Remove")
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    // Hugs content for a few domains; scrolls only when the list
+                    // would otherwise push the window past its height cap.
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(model.domains) { config in
+                                domainRow(config)
+                                if config.id != model.domains.last?.id {
+                                    Divider()
+                                }
+                            }
                         }
                     }
+                    .frame(maxHeight: 300)
+                }
+
+                if !model.statusMessage.isEmpty {
+                    Divider().padding(.vertical, 6)
+                    Text(model.statusMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Domains").font(.headline)
+        }
+        .padding([.horizontal, .bottom])
+        .padding(.top, 6)
+    }
 
-            if !model.statusMessage.isEmpty {
-                Text(model.statusMessage)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+    private func domainRow(_ config: DomainConfig) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(config.displayName).bold()
+                Text(config.source).font(.caption).foregroundStyle(.secondary)
+            }
+
+            if config.readOnly {
+                Text("read-only")
+                    .font(.caption2)
+                    .padding(.horizontal, 4)
+                    .background(.quaternary, in: Capsule())
+            }
+
+            Spacer()
+
+            Button("Refresh") { model.refresh(config) }
+                .help("Fetch now — full repo.poll lands in P6")
+
+            Button("Snapshot now") {}
+                .disabled(true)
+                .help("Snapshots are automatic (debounced). Force one from Finder: right-click the domain → Snapshot Now.")
+
+            Button(role: .destructive) {
+                model.removeDomain(config)
+            } label: {
+                Text("Remove")
             }
         }
-        .formStyle(.grouped)
+        .padding(.vertical, 4)
     }
 
     private func chooseConfigFile() {
