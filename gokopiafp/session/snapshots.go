@@ -408,6 +408,17 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 	res.Count = len(current)
 	res.Changed = len(res.Added)+len(res.Removed) > 0
 
+	// Emit arrays, never JSON null: a nil slice marshals to null, which a
+	// non-optional Swift [String] cannot decode ("data couldn't be read because
+	// it is missing"), breaking the poll peek.
+	if res.Added == nil {
+		res.Added = []string{}
+	}
+
+	if res.Removed == nil {
+		res.Removed = []string{}
+	}
+
 	s.st.SetMeta(metaManifestSet, strings.Join(ids, ","))
 
 	// invalidate cached manifest roots/names so a rename or new manifest is

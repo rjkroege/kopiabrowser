@@ -26,6 +26,18 @@ public struct PollResult: Decodable {
     let removed: [String]
     let count: Int
     let changed: Bool
+
+    enum CodingKeys: String, CodingKey { case added, removed, count, changed }
+
+    // Tolerate a null or missing added/removed (an empty poll): decode them as
+    // absent → empty, rather than failing the whole response.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        added = try c.decodeIfPresent([String].self, forKey: .added) ?? []
+        removed = try c.decodeIfPresent([String].self, forKey: .removed) ?? []
+        count = try c.decode(Int.self, forKey: .count)
+        changed = try c.decode(Bool.self, forKey: .changed)
+    }
 }
 
 final class DomainSession {
