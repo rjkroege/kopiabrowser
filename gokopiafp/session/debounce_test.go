@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -170,6 +171,46 @@ func TestDebounceSnapshotIsAsynchronous(t *testing.T) {
 
 	close(release)
 	d.flushAndClose()
+}
+
+// TestFlushAndCloseBoundedByContextCancel models the close() teardown bound: a
+// snapshot upload that blocks on a stalled backend must not make flushAndClose
+// (and hence session close) hang forever. Once the session snapshot context is
+// cancelled — which close() does after a grace period — the fire callback
+// returns and flushAndClose completes. This is the fix for the wedged extension
+// that had to be force-killed.
+func TestFlushAndCloseBoundedByContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	started := make(chan struct{}, 1)
+
+	d := newDebouncer(10*time.Millisecond, time.Second, func(string) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done() // a "stalled upload": returns only when the context is cancelled
+	})
+
+	d.schedule()
+	<-started // the snapshot is running and blocked
+
+	// Mimic close()'s grace timer cancelling the snapshot context.
+	grace := time.AfterFunc(50*time.Millisecond, cancel)
+	defer grace.Stop()
+
+	done := make(chan struct{})
+	go func() {
+		d.flushAndClose()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("flushAndClose hung despite the snapshot context being cancelled")
+	}
 }
 
 // TestDebounceFlushOnClose verifies pending mutations snapshot at close.

@@ -79,6 +79,25 @@ type Session struct {
 	// so the badge never cleared.
 	muUpd   sync.Mutex
 	itemUpd map[string]bool
+
+	// snapCtx scopes every snapshot upload to the session lifetime. A snapshot
+	// can block on a stalled repo backend; cancelling this on close (after a
+	// grace period) aborts a wedged upload so teardown always returns instead of
+	// hanging forever (which previously left a zombie extension holding the
+	// domain). Abandoning a slow quit-time flush is safe — dirty content is
+	// durable in the delta area and re-snapshotted on the next open.
+	snapCtx    context.Context
+	snapCancel context.CancelFunc
+}
+
+// snapshotContext returns the session-scoped snapshot context, falling back to
+// Background for sessions constructed without one (some unit tests).
+func (s *Session) snapshotContext() context.Context {
+	if s.snapCtx != nil {
+		return s.snapCtx
+	}
+
+	return context.Background()
 }
 
 // markItemsChanged records item IDs to re-report through the working-set change
@@ -496,8 +515,16 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "opening store: %v", err)
 	}
 
+	// A previous run may have left a snapshot staging dir (hard links pinning
+	// frozen content) if it was killed mid-upload; no snapshot is running at
+	// open, so any staging is stale — reclaim it.
+	if serr := gokopiafp.SweepStaging(st); serr != nil {
+		logf("repo.open: sweeping stale staging: %v", serr)
+	}
+
 	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache()}
 	s.emit = m.emit
+	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(defaultQuietPeriod, defaultMaxLatency, s.doSnapshot)
 
 	// first open of this domain: hydrate the store from the latest snapshot
@@ -577,9 +604,28 @@ func isUnreachable(err error) bool {
 	return false
 }
 
+// snapshotCloseGrace bounds how long close() waits for the debounce flush (and
+// any in-flight upload) before cancelling the snapshot context to force teardown
+// to return. Long enough for a healthy flush, short enough that a stalled
+// backend can't wedge the extension.
+const snapshotCloseGrace = 15 * time.Second
+
 func (s *Session) close(ctx context.Context) {
 	if s.deb != nil {
-		s.deb.flushAndClose() // snapshot any pending edits before shutting down (Q7)
+		// flushAndClose snapshots any pending edits and waits for a running
+		// upload (Q7). Bound that wait: if it exceeds the grace, cancel the
+		// snapshot context so a wedged upload aborts and close() returns.
+		if s.snapCancel != nil {
+			grace := time.AfterFunc(snapshotCloseGrace, s.snapCancel)
+			s.deb.flushAndClose()
+			grace.Stop()
+		} else {
+			s.deb.flushAndClose()
+		}
+	}
+
+	if s.snapCancel != nil {
+		s.snapCancel()
 	}
 
 	s.st.Close()      //nolint:errcheck

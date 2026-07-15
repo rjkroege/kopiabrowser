@@ -185,7 +185,8 @@ func (s *Session) doSnapshot(trigger string) {
 		s.uploading.Store(false)
 	}()
 
-	ctx := context.Background()
+	// Scope the upload to the session so close() can abort a wedged one.
+	ctx := s.snapshotContext()
 
 	conflict := s.detectConflict(ctx)
 

@@ -47,6 +47,9 @@ $CONTAINER/
   domains/<domain-id>/
     store/store.bbolt       # metadata store (see §4)
     store/delta/            # dirty content, files named <itemID>.<generation>
+    store/staging/<ns>/     # per-snapshot hard links pinning frozen dirty content
+                            # during an upload; swept at open (SweepStaging) — a
+                            # leftover means a run was killed mid-upload
     stats/events.ndjson     # statistics event log (see §5), size-rotated
 ```
 

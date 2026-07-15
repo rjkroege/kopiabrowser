@@ -72,6 +72,19 @@ type OverlayResult struct {
 	StageDir string
 }
 
+// stagingRoot is where BuildOverlay hard-links frozen dirty content for the
+// duration of a snapshot (one subdir per snapshot).
+func stagingRoot(st *store.Store) string {
+	return filepath.Join(filepath.Dir(st.DeltaDir()), "staging")
+}
+
+// SweepStaging removes any leftover snapshot staging directory. It is called at
+// domain open, when no snapshot is running, so anything present is stale — e.g.
+// hard links left pinning frozen content by a run that was killed mid-upload.
+func SweepStaging(st *store.Store) error {
+	return os.RemoveAll(stagingRoot(st))
+}
+
 // BuildOverlay constructs the upload root for the store's current state, and
 // freezes every dirty file's content (hard-linked into a staging dir) so a
 // local edit during the upload can't corrupt it. The returned counters are live
@@ -86,7 +99,7 @@ func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayR
 		captured:  map[string]uint64{},
 	}
 
-	stageBase := filepath.Join(filepath.Dir(st.DeltaDir()), "staging", fmt.Sprintf("%d", time.Now().UnixNano()))
+	stageBase := filepath.Join(stagingRoot(st), fmt.Sprintf("%d", time.Now().UnixNano()))
 
 	// O(delta): walk upward from each modification, marking ancestors dirty
 	// with point lookups — never a full store scan — and freeze dirty file

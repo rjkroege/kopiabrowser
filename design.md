@@ -392,6 +392,15 @@ domain's store, but is not on any request path.
     is **coalesced** into a single follow-up that the completing goroutine
     re-arms — otherwise mutations made during the in-flight window would sit
     un-snapshotted until the next edit or a restart (`session/debounce.go`).
+  - **Bounded teardown.** Every upload is scoped to a session-lifetime context.
+    An upload can block on a stalled repo backend, and the close-time flush waits
+    for it; `close()` therefore cancels that context after a grace period
+    (`snapshotCloseGrace`) so teardown always returns instead of hanging (a
+    wedged upload previously left a zombie extension holding the domain).
+    Abandoning a slow quit-time flush is safe: dirty content is durable in the
+    delta area and re-snapshotted on the next open. Frozen content is hard-linked
+    into a per-snapshot `staging/` dir; a run killed mid-upload leaves that dir
+    behind, so it is swept at the next open (`SweepStaging`).
 - **Q7 *(resolved)* — snapshot cadence**: debounce accepted — snapshot when the
   tree has been quiet for 30 s, max-latency cap 5 min, plus
   snapshot-on-domain-idle/app-quit; tunables in the app UI. **Requirement:
