@@ -1,11 +1,18 @@
 package gokopiafp
 
-// All KopiaBrowser domains share one kopia repository (runbook §1), so a
-// subtree's DirEntry/ObjectID from one domain is valid in another. Moving an
-// unmaterialized directory tree from domain A to domain B therefore need not
-// materialize it: the subtree travels as its DirEntry, and B's snapshot reuses
-// that object via the uploader's HasDirEntryOrNil short-circuit — reading and
-// hashing no file content at all.
+// This exercises the store + overlay layer only. All KopiaBrowser domains share
+// one kopia repository, so a clean subtree carried by its DirEntry (ObjectID)
+// into another domain's store is uploaded *by reference*: the snapshot's
+// HasDirEntryOrNil short-circuit reuses the object without opening or hashing any
+// file content.
+//
+// NOTE: this is NOT the FileProvider cross-domain move path, and must not be read
+// as "a cross-domain move needs no materialization." A real Finder move between
+// domains is mediated by the system as a by-value copy — it materializes the
+// source via fetchContents and hands the destination the bytes — so it DOES
+// materialize (empirically ~GBs of fetch events). This test proves only the
+// narrower, true property: given a DirEntry already in hand, the snapshot layer
+// reuses it rather than re-hashing.
 
 import (
 	"testing"
@@ -13,7 +20,7 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
-func TestMoveUnmaterializedSubtreeAcrossDomains(t *testing.T) {
+func TestSnapshotReusesGraftedSubtreeByObjectID(t *testing.T) {
 	ctx, r := openTestRepo(t) // one repository, shared by both domains
 
 	latest, err := r.LatestSnapshot(ctx, testSource)
