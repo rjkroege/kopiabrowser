@@ -1,0 +1,185 @@
+package gokopiafp
+
+// Rebase fast-forwards the store's mutable top onto a newer snapshot of the same
+// source — the missing piece that makes files/dirs added by another kopia client
+// appear in the live Finder view rather than only under .snapshots/ (design Q3).
+//
+// It preserves item IDs (FileProvider stability) and local dirty edits
+// (last-writer-wins): clean records advance to the new base, new external
+// children are registered, clean records that vanished are forgotten, and dirty
+// records are kept — reported as conflicts if the same path also changed
+// upstream. It is O(changed subtree): kopia is content-addressed, so a directory
+// whose ObjectID is unchanged prunes its whole subtree.
+
+import (
+	"context"
+
+	"github.com/pkg/errors"
+
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
+)
+
+// RebaseResult reports what changed so the caller can notify FileProvider.
+type RebaseResult struct {
+	Updated   []string // clean records whose base advanced (→ didUpdate)
+	Added     []string // newly registered external items (→ didUpdate)
+	Removed   []string // items that vanished upstream (→ didDeleteItems)
+	Conflicts []string // dirty items whose path also changed upstream (LWW: kept local)
+}
+
+// Rebase advances st's mutable top onto newRoot (the source's latest snapshot
+// root DirEntry) and records newManifestID as the new base manifest.
+func Rebase(ctx context.Context, r *Repo, st *store.Store, newRootJSON []byte, newManifestID string) (RebaseResult, error) {
+	var res RebaseResult
+
+	root, ok := st.Get(store.RootID)
+	if !ok || root.Base == nil {
+		return res, errors.New("store has no hydrated root")
+	}
+
+	oldRootDE, err := DecodeDirEntry(root.Base)
+	if err != nil {
+		return res, err
+	}
+
+	newRootDE, err := DecodeDirEntry(newRootJSON)
+	if err != nil {
+		return res, err
+	}
+
+	if oldRootDE.ObjectID != newRootDE.ObjectID {
+		if err := rebaseDir(ctx, r, st, store.RootID, newRootJSON, &res); err != nil {
+			return res, err
+		}
+
+		if err := st.AdvanceBase(store.RootID, newRootJSON); err != nil {
+			return res, err
+		}
+	}
+
+	st.SetMeta("baseManifest", newManifestID)
+
+	return res, nil
+}
+
+// rebaseDir reconciles the registered children of dirID against the new
+// snapshot's listing of that directory (newDirJSON).
+func rebaseDir(ctx context.Context, r *Repo, st *store.Store, dirID string, newDirJSON []byte, res *RebaseResult) error {
+	newChildren, err := r.ReadDir(ctx, newDirJSON) // kopia read, outside any store lock
+	if err != nil {
+		return err
+	}
+
+	newByName := make(map[string][]byte, len(newChildren))
+
+	for _, c := range newChildren {
+		de, derr := DecodeDirEntry(c)
+		if derr != nil {
+			return derr
+		}
+
+		newByName[de.Name] = c
+	}
+
+	seen := map[string]bool{}
+
+	for _, rec := range st.ChildrenOf(dirID) {
+		seen[rec.Name] = true
+
+		nc, present := newByName[rec.Name]
+		if !present {
+			// Vanished upstream. Keep local-only or locally-modified items (LWW);
+			// forget a clean base-backed subtree.
+			if !rec.Dirty && rec.Base != nil {
+				forgetSubtree(st, rec.ID, res)
+			}
+
+			continue
+		}
+
+		ncDE, derr := DecodeDirEntry(nc)
+		if derr != nil {
+			return derr
+		}
+
+		// A path that changed kind (file⇄dir) is a remove + add.
+		if string(ncDE.Type) != rec.Type {
+			forgetSubtree(st, rec.ID, res)
+
+			id, rerr := st.Register(dirID, nc)
+			if rerr != nil {
+				return rerr
+			}
+
+			res.Added = append(res.Added, id)
+
+			continue
+		}
+
+		if rec.Dirty {
+			// LWW: keep the local edit; flag a conflict if it also changed upstream.
+			if rec.Base != nil {
+				if oldDE, e := DecodeDirEntry(rec.Base); e == nil && oldDE.ObjectID != ncDE.ObjectID {
+					res.Conflicts = append(res.Conflicts, rec.ID)
+				}
+			}
+
+			continue
+		}
+
+		changed := true
+		if rec.Base != nil {
+			if oldDE, e := DecodeDirEntry(rec.Base); e == nil {
+				changed = oldDE.ObjectID != ncDE.ObjectID
+			}
+		}
+
+		if !changed {
+			continue // identical ObjectID: this item and (for a dir) its subtree are unchanged
+		}
+
+		if err := st.AdvanceBase(rec.ID, nc); err != nil {
+			return err
+		}
+
+		res.Updated = append(res.Updated, rec.ID)
+
+		if ncDE.Type == snapshot.EntryTypeDirectory {
+			if err := rebaseDir(ctx, r, st, rec.ID, nc, res); err != nil {
+				return err
+			}
+		}
+	}
+
+	// New external children not registered and not locally tombstoned.
+	tombstoned := st.TombstonesUnder(dirID)
+
+	for name, nc := range newByName {
+		if seen[name] || tombstoned[name] {
+			continue
+		}
+
+		id, rerr := st.Register(dirID, nc)
+		if rerr != nil {
+			return rerr
+		}
+
+		res.Added = append(res.Added, id)
+		// Do not recurse: an unregistered subtree faults fresh from its parent's
+		// (now-updated) base when the user first enumerates it.
+	}
+
+	return nil
+}
+
+// forgetSubtree removes a registered subtree bottom-up, recording every ID.
+func forgetSubtree(st *store.Store, id string, res *RebaseResult) {
+	for _, c := range st.ChildrenOf(id) {
+		forgetSubtree(st, c.ID, res)
+	}
+
+	st.Forget(id) //nolint:errcheck
+	res.Removed = append(res.Removed, id)
+}

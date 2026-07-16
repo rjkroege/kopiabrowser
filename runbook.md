@@ -257,6 +257,7 @@ Current kinds and fields:
 | `reconcile` | `result:"remarked-dirty"\|"orphan"\|"cleanup"`, `item`/`content` |
 | `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |
 | `poll`, `conflict` | reserved — wired in P6–P8 |
+| `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
 
 ```sh
 tools/statsview.sh <events.ndjson>            # event counts by kind

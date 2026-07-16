@@ -463,6 +463,51 @@ func (s *Session) currentManifestIDs(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// rebaseToLatest advances the mutable top onto the source's latest snapshot when
+// another kopia client has moved it ahead of our base, so external additions,
+// edits and deletions surface in the live Finder view rather than only under
+// .snapshots/ (design Q3). It preserves item IDs and local dirty edits
+// (last-writer-wins). Idempotent: a no-op once the base already equals the latest
+// manifest, so it is cheap to call on every working-set enumeration.
+func (s *Session) rebaseToLatest(ctx context.Context) error {
+	if err := s.repo.Refresh(ctx); err != nil {
+		return err
+	}
+
+	latest, err := s.repo.LatestSnapshot(ctx, s.source)
+	if err != nil {
+		return err
+	}
+
+	if latest.ID == s.st.GetMeta("baseManifest") {
+		return nil
+	}
+
+	res, err := gokopiafp.Rebase(ctx, s.repo, s.st, latest.RootEntry, latest.ID)
+	if err != nil {
+		return err
+	}
+
+	s.markItemsChanged(append(append([]string(nil), res.Updated...), res.Added...)...)
+	s.markItemsRemoved(res.Removed...)
+
+	for _, id := range res.Conflicts {
+		s.emit("conflict.detected", map[string]any{
+			"item": id,
+			"note": "another client changed a file with pending local edits; kept local (last-writer-wins)",
+		})
+	}
+
+	if len(res.Updated)+len(res.Added)+len(res.Removed)+len(res.Conflicts) > 0 {
+		s.rec.Event("rebase", map[string]any{
+			"manifest": latest.ID, "updated": len(res.Updated), "added": len(res.Added),
+			"removed": len(res.Removed), "conflicts": len(res.Conflicts),
+		})
+	}
+
+	return nil
+}
+
 // The working-set sync anchor and change feed are anchored on the *reported
 // set*: the manifest IDs the system's materialized `.snapshots` view currently
 // reflects, persisted in the store. This is deliberately NOT the live repo —
@@ -540,6 +585,13 @@ type SnapshotChanges struct {
 // delta, and advances the reported set (the system applies enumerateChanges
 // deltas reliably, so advancing here is correct and avoids re-reporting).
 func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error) {
+	// Fast-forward the mutable top onto the source's latest snapshot so files
+	// added by another kopia client appear in the live view, not just under
+	// .snapshots/. Non-fatal: a rebase failure must not break the history feed.
+	if rerr := s.rebaseToLatest(ctx); rerr != nil {
+		logf("rebase to latest failed: %v", rerr)
+	}
+
 	currentIDs, err := s.currentManifestIDs(ctx)
 	if err != nil {
 		return SnapshotChanges{}, err
@@ -599,6 +651,10 @@ func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error)
 
 		out.Added = append(out.Added, s.markUploading(itemFromRecord(rec)))
 	}
+
+	// Mutable-top items a rebase forgot (removed by another client) are reported
+	// as deletions.
+	out.Removed = append(out.Removed, s.drainItemRemovals()...)
 
 	s.setReported(currentIDs)
 

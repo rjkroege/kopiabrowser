@@ -1094,6 +1094,51 @@ func (s *Store) DeltaDir() string {
 	return s.deltaDir
 }
 
+// AdvanceBase updates a clean, base-backed record's base DirEntry to a newer
+// snapshot's version of the same path (used by Rebase to fast-forward the
+// mutable top onto an externally-created snapshot). Placement is unchanged, so
+// the record stays unmodified; a clean file's size/mtime/version derive from the
+// base at read time, so replacing the base is all that's needed. Callers must
+// not advance a dirty record — its local edits win (LWW).
+func (s *Store) AdvanceBase(itemID string, baseJSON []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok {
+		return errors.Errorf("AdvanceBase: unknown item %q", itemID)
+	}
+
+	rec.Base = append(json.RawMessage(nil), baseJSON...)
+	rec.BaseParentID = rec.ParentID
+	s.putRecordLocked(&rec)
+
+	return nil
+}
+
+// Forget removes a record and its child-index entry outright — used by Rebase
+// for a clean, base-backed item that vanished from the source (as opposed to
+// Delete, which tombstones a *local* deletion). Callers forget a subtree
+// bottom-up. Releasing any stray delta content keeps the area tidy.
+func (s *Store) Forget(itemID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok {
+		return nil
+	}
+
+	if rec.ContentFile != "" {
+		os.Remove(filepath.Join(s.deltaDir, rec.ContentFile)) //nolint:errcheck
+	}
+
+	s.removeChildLocked(rec.ParentID, rec.Name)
+	s.deleteRecordLocked(itemID)
+
+	return nil
+}
+
 // CommitSnapshot atomically applies post-snapshot state: every item in
 // updates gets a fresh base DirEntry and its placement becomes the new base
 // placement; tombstones are dropped; delta content is released; the base

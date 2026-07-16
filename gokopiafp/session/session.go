@@ -79,6 +79,10 @@ type Session struct {
 	// so the badge never cleared.
 	muUpd   sync.Mutex
 	itemUpd map[string]bool
+	// itemDel holds IDs of mutable-top items that vanished upstream (a Rebase
+	// forgot them because another client's snapshot removed them); the change
+	// feed reports these as didDeleteItems.
+	itemDel map[string]bool
 
 	// snapCtx scopes every snapshot upload to the session lifetime. A snapshot
 	// can block on a stalled repo backend; cancelling this on close (after a
@@ -134,6 +138,47 @@ func (s *Session) drainItemUpdates() []string {
 	}
 
 	s.itemUpd = map[string]bool{}
+
+	sort.Strings(ids)
+
+	return ids
+}
+
+// markItemsRemoved records item IDs to report as deletions through the change
+// feed (used by Rebase for items removed by another client's snapshot).
+func (s *Session) markItemsRemoved(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
+
+	s.muUpd.Lock()
+	defer s.muUpd.Unlock()
+
+	if s.itemDel == nil {
+		s.itemDel = map[string]bool{}
+	}
+
+	for _, id := range ids {
+		s.itemDel[id] = true
+		delete(s.itemUpd, id) // a removed item must not also be reported as updated
+	}
+}
+
+// drainItemRemovals returns and clears the pending item-removal set (sorted).
+func (s *Session) drainItemRemovals() []string {
+	s.muUpd.Lock()
+	defer s.muUpd.Unlock()
+
+	if len(s.itemDel) == 0 {
+		return nil
+	}
+
+	ids := make([]string, 0, len(s.itemDel))
+	for id := range s.itemDel {
+		ids = append(ids, id)
+	}
+
+	s.itemDel = map[string]bool{}
 
 	sort.Strings(ids)
 

@@ -179,6 +179,19 @@ Go structs), so the fine-grained ABI was rejected.
 
 - The domain root is the **"mutable top"**: the most recent snapshot of the
   source plus local not-yet-snapshotted modifications.
+  - **Fast-forward on refresh (followup):** the mutable top is hydrated once at
+    open, so a snapshot created by *another* kopia client does not automatically
+    show its new/changed/deleted files in the live view — only under
+    `.snapshots/`. On every working-set refresh, `gokopiafp.Rebase`
+    (`session.rebaseToLatest`) advances the mutable top onto the source's latest
+    snapshot when it has moved past our base: clean records advance to the new
+    base, new external children register, vanished clean records are forgotten,
+    and local dirty edits are kept (last-writer-wins, with a `conflict.detected`
+    event when the same path changed both places). The changed/added/removed item
+    IDs ride the working-set change feed (didUpdate / didDeleteItems), so external
+    changes appear in the live Finder view. It is O(changed subtree): kopia is
+    content-addressed, so an unchanged directory ObjectID prunes its whole
+    subtree. This completes the external-change detection deferred at P6.
 - **`.snapshots/<timestamp>/` is a requirement** (not deferred): a virtual,
   strictly read-only directory under the domain root exposing every retained
   historical snapshot of the source.
