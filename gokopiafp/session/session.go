@@ -363,6 +363,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemModify(req.Args) })
 	case "item.delete":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemDelete(req.Args) })
+	case "history.putback":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBack(ctx, req.Args) })
 	case "stats.get":
 		return m.withSession(req.Handle, func(s *Session) []byte { return okResponse(map[string]any{"aggregates": s.rec.Aggregates()}) })
 	case "request.cancel":

@@ -166,6 +166,14 @@ final class DomainSession {
         try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: ["itemID": itemID])
     }
 
+    /// Grafts a historical (`snap:`) item into the mutable top at its original
+    /// path without materializing content ("Put Back" custom action). Returns
+    /// the freshly grafted live item.
+    func putBack(_ historyID: String) throws -> FFIItem {
+        let r: ItemResult = try KopiaFFI.call(op: "history.putback", handle: handle, args: ["itemID": historyID])
+        return r.item
+    }
+
     struct SnapshotResult: Decodable {
         struct Manifest: Decodable { let id: String }
         let manifest: Manifest

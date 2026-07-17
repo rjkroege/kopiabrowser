@@ -342,6 +342,24 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 self.pollAndRefresh()
                 completionHandler(nil)
             }
+        case "org.liqui.kopiabrowser.action.PutBack":
+            queue.async {
+                do {
+                    let session = try self.session()
+                    for id in itemIdentifiers {
+                        _ = try session.putBack(DomainSession.storeID(id))
+                    }
+                    // Surface the grafts through the working-set change feed:
+                    // opPutBack marks each graft changed, and this signal drives
+                    // enumerateChanges → didUpdate, placing the item under its
+                    // parent. (Per-directory enumerateChanges is a no-op, P6, so
+                    // signaling the destination container alone shows nothing.)
+                    NSFileProviderManager(for: self.domain)?.signalEnumerator(for: .workingSet) { _ in }
+                    completionHandler(nil)
+                } catch {
+                    completionHandler(Self.mapError(error))
+                }
+            }
         case "org.liqui.kopiabrowser.action.SnapshotNow":
             queue.async {
                 do {
