@@ -15,15 +15,15 @@ import (
 )
 
 // captureLog redirects the session logger to a buffer for the duration of fn
-// and returns everything it wrote. Serialized by the caller (logSink is
+// and returns everything it wrote. Serialized by the caller (the sink is
 // process-global); these connection tests do not run in parallel.
 func captureLog(t *testing.T, fn func()) string {
 	t.Helper()
 
 	var buf bytes.Buffer
-	prev := logSink
-	logSink = &buf
-	defer func() { logSink = prev }()
+	prev := diag.Sink()
+	diag.SetSink(&buf)
+	defer func() { diag.SetSink(prev) }()
 
 	fn()
 

@@ -44,9 +44,9 @@ import (
 	"runtime/debug"
 	"sync/atomic"
 	"syscall"
-	"time"
 	"unsafe"
 
+	"github.com/rjkroege/kopiabrowser/gokopiafp/internal/diaglog"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
 )
 
@@ -57,20 +57,12 @@ var (
 	eventCB unsafe.Pointer
 )
 
-// logStderr is fd 2 after redirection (see kfp_set_log_path). Go's runtime
-// writes panics and fatal tracebacks to fd 2; a sandboxed appex discards fd 2,
-// so without this the most important failures are invisible. We keep the
-// original *os.File so recover() handlers can write to it directly.
-var logStderr atomic.Pointer[os.File]
+// diag logs to fd 2. Go's runtime writes panics and fatal tracebacks to fd 2;
+// a sandboxed appex discards fd 2, so kfp_set_log_path dup2's it onto a durable
+// file and points diag there too, keeping our lines beside the runtime's.
+var diag = diaglog.New("kfp", os.Stderr)
 
-func logf(format string, args ...any) {
-	if f := logStderr.Load(); f != nil {
-		fmt.Fprintf(f, "[kfp %s] "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, args...)...)
-		return
-	}
-
-	fmt.Fprintf(os.Stderr, "[kfp] "+format+"\n", args...)
-}
+func logf(format string, args ...any) { diag.Logf(format, args...) }
 
 //export kfp_set_log_path
 func kfp_set_log_path(path *C.char) {
@@ -90,7 +82,7 @@ func kfp_set_log_path(path *C.char) {
 	}
 
 	debug.SetTraceback("all")
-	logStderr.Store(f)
+	diag.SetSink(f)
 	logf("log path set to %s (pid %d)", p, os.Getpid())
 }
 
