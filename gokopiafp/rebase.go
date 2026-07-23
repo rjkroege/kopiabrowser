@@ -21,6 +21,14 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
+// DirReader is the single content-addressed read Rebase needs: list a
+// directory's children (each placeholder-compatible DirEntry JSON) given the
+// directory's own DirEntry JSON. *Repo satisfies it against real kopia; tests
+// substitute an in-memory fake.
+type DirReader interface {
+	ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error)
+}
+
 // RebaseResult reports what changed so the caller can notify FileProvider.
 type RebaseResult struct {
 	Updated   []string // clean records whose base advanced (→ didUpdate)
@@ -31,7 +39,7 @@ type RebaseResult struct {
 
 // Rebase advances st's mutable top onto newRoot (the source's latest snapshot
 // root DirEntry) and records newManifestID as the new base manifest.
-func Rebase(ctx context.Context, r *Repo, st *store.Store, newRootJSON []byte, newManifestID string) (RebaseResult, error) {
+func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byte, newManifestID string) (RebaseResult, error) {
 	var res RebaseResult
 
 	root, ok := st.Get(store.RootID)
@@ -66,7 +74,7 @@ func Rebase(ctx context.Context, r *Repo, st *store.Store, newRootJSON []byte, n
 
 // rebaseDir reconciles the registered children of dirID against the new
 // snapshot's listing of that directory (newDirJSON).
-func rebaseDir(ctx context.Context, r *Repo, st *store.Store, dirID string, newDirJSON []byte, res *RebaseResult) error {
+func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, newDirJSON []byte, res *RebaseResult) error {
 	newChildren, err := r.ReadDir(ctx, newDirJSON) // kopia read, outside any store lock
 	if err != nil {
 		return err

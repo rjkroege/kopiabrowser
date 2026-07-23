@@ -40,9 +40,9 @@ const (
 	CodeOpFailed       = "op-failed"
 	// Distinct open-failure codes so Swift can present actionable messages
 	// (design P8 error paths).
-	CodeBadPassword   = "bad-password"
-	CodeRepoNotFound  = "repo-not-found"
-	CodeUnreachable   = "repo-unreachable"
+	CodeBadPassword  = "bad-password"
+	CodeRepoNotFound = "repo-not-found"
+	CodeUnreachable  = "repo-unreachable"
 )
 
 // kfp_read error returns (negative; 0 and positive are byte counts).
@@ -54,9 +54,25 @@ const (
 	ReadErrIO        = -5
 )
 
+// repoBackend is the slice of *gokopiafp.Repo the session depends on. It exists
+// as a seam so tests can substitute an in-memory fake; production always assigns
+// a real *gokopiafp.Repo (which satisfies every method). Because it embeds
+// ReadDir it also satisfies gokopiafp.DirReader, so the rebase call site passes
+// s.repo straight through with no extra method.
+type repoBackend interface {
+	ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error)
+	ReadFile(ctx context.Context, deJSON []byte, offset int64, buf []byte) (int, error)
+	ManifestRoot(ctx context.Context, manifestID string) ([]byte, error)
+	ListSnapshotManifests(ctx context.Context, source string) ([]gokopiafp.ManifestInfo, error)
+	LatestSnapshot(ctx context.Context, source string) (gokopiafp.ManifestInfo, error)
+	Refresh(ctx context.Context) error
+	CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (gokopiafp.SnapshotResult, error)
+	Close(ctx context.Context) error
+}
+
 // Session is one open domain: repository + metadata store + stats.
 type Session struct {
-	repo     *gokopiafp.Repo
+	repo     repoBackend
 	st       *store.Store
 	rec      *stats.Recorder
 	source   string
@@ -552,8 +568,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	st, err := store.Open(filepath.Join(a.StateDir, storeSubdir), rec)
 	if err != nil {
-		r.Close(ctx)  //nolint:errcheck
-		rec.Close()   //nolint:errcheck
+		r.Close(ctx) //nolint:errcheck
+		rec.Close()  //nolint:errcheck
 		return errResponse(CodeOpFailed, "opening store: %v", err)
 	}
 
