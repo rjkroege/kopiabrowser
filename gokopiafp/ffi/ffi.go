@@ -46,8 +46,8 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/rjkroege/kopiabrowser/gokopiafp/internal/diaglog"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 var (
@@ -60,7 +60,7 @@ var (
 // diag logs to fd 2. Go's runtime writes panics and fatal tracebacks to fd 2;
 // a sandboxed appex discards fd 2, so kfp_set_log_path dup2's it onto a durable
 // file and points diag there too, keeping our lines beside the runtime's.
-var diag = diaglog.New("kfp", os.Stderr)
+var diag = stats.NewLogger("kfp", os.Stderr)
 
 func logf(format string, args ...any) { diag.Logf(format, args...) }
 

@@ -24,7 +24,6 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
-	"github.com/rjkroege/kopiabrowser/gokopiafp/internal/diaglog"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
@@ -318,8 +317,8 @@ func okResponse(result any) []byte {
 // which kfp_set_log_path redirects to the durable app-group log file (readable
 // via tools/diagnose.sh); before any redirect they go to the process stderr.
 // Tests point it at a buffer via diag.SetSink. SECURITY: never pass a
-// repository password or connection token to logf — see diaglog.
-var diag = diaglog.New("session", os.Stderr)
+// repository password or connection token to logf — see stats.Logger.
+var diag = stats.NewLogger("session", os.Stderr)
 
 func logf(format string, args ...any) { diag.Logf(format, args...) }
 

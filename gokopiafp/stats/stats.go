@@ -1,7 +1,10 @@
-// Package stats implements the KopiaBrowser statistics subsystem
-// (design.md §9.1): events are appended as JSON lines to a size-rotated
-// events.ndjson for offline analysis, and folded into in-memory aggregates
-// that back the `stats.get` FFI op.
+// Package stats is the KopiaBrowser observability subsystem. It has two
+// facets: Recorder (design.md §9.1) appends structured events as JSON lines to
+// a size-rotated events.ndjson for offline analysis and folds them into the
+// in-memory aggregates behind the `stats.get` FFI op; Logger (logger.go) writes
+// freeform timestamped diagnostic lines to fd 2 / the durable app-group log.
+// They share a package but not a sink — see logger.go for why they stay
+// distinct.
 package stats
 
 import (
@@ -129,7 +132,7 @@ func (r *Recorder) Event(kind string, fields map[string]any) {
 }
 
 func (r *Recorder) rotateLocked() {
-	r.f.Close() //nolint:errcheck
+	r.f.Close()                                                                        //nolint:errcheck
 	os.Rename(filepath.Join(r.dir, eventsFileName), filepath.Join(r.dir, rotatedName)) //nolint:errcheck
 
 	f, err := os.OpenFile(filepath.Join(r.dir, eventsFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
