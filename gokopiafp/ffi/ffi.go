@@ -65,9 +65,12 @@ var diag = stats.NewLogger("kfp", os.Stderr)
 func logf(format string, args ...any) { diag.Logf(format, args...) }
 
 //export kfp_set_log_path
-func kfp_set_log_path(path *C.char) {
-	p := C.GoString(path)
+func kfp_set_log_path(path *C.char) { setLogPath(C.GoString(path)) }
 
+// setLogPath is the Go-typed body of kfp_set_log_path, split out so tests can
+// exercise the fd-2 redirect directly (import "C" is not allowed in _test.go,
+// so a *C.char entry point cannot be called from a test).
+func setLogPath(p string) {
 	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[kfp] cannot open log %q: %v\n", p, err)
