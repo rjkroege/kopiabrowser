@@ -391,10 +391,7 @@ func openOnFake(t *testing.T, m *Manager, fake *fakeRepo, source string) uint64 
 
 	dir := t.TempDir()
 
-	rec, err := stats.New(dir + "/stats")
-	if err != nil {
-		t.Fatal(err)
-	}
+	rec := stats.New()
 	st, err := store.Open(dir+"/store", rec)
 	if err != nil {
 		t.Fatal(err)

@@ -6,8 +6,10 @@ package gokopiafp
 // (and the P1 tests) stay untouched.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"strings"
@@ -359,7 +361,8 @@ func TestDeleteAndCreate(t *testing.T) {
 }
 
 // TestSnapshotStatsLogged wires a real stats.Recorder through CreateSnapshot
-// and checks the §9.1 contract: an ndjson event and a queryable aggregate.
+// and checks the §9.1 contract: a queryable aggregate plus a pretty-printed
+// snapshot event on the standard logger.
 func TestSnapshotStatsLogged(t *testing.T) {
 	ctx, r := openTestRepo(t)
 
@@ -375,13 +378,22 @@ func TestSnapshotStatsLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	statsDir := t.TempDir()
+	// Capture the durable log through the same GatedWriter the FFI installs.
+	var buf bytes.Buffer
 
-	rec, err := stats.New(statsDir)
-	if err != nil {
-		t.Fatalf("stats.New: %v", err)
-	}
-	defer rec.Close() //nolint:errcheck
+	oldOut, oldFlags := log.Writer(), log.Flags()
+	log.SetOutput(stats.GatedWriter{W: &buf})
+	log.SetFlags(0)
+
+	stats.SetLoggingEnabled(true)
+
+	t.Cleanup(func() {
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+		stats.SetLoggingEnabled(false)
+	})
+
+	rec := stats.New()
 
 	if _, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "unit-test", rec); err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
@@ -396,13 +408,8 @@ func TestSnapshotStatsLogged(t *testing.T) {
 		t.Errorf("files_hashed sum = %v, want 1", agg["snapshot"].Sums["files_hashed"])
 	}
 
-	data, err := os.ReadFile(statsDir + "/events.ndjson")
-	if err != nil {
-		t.Fatalf("reading events.ndjson: %v", err)
-	}
-
-	line := string(data)
-	if !strings.Contains(line, `"kind":"snapshot"`) || !strings.Contains(line, `"trigger":"unit-test"`) {
-		t.Errorf("events.ndjson missing snapshot event: %q", line)
+	out := buf.String()
+	if !strings.Contains(out, "stats snapshot") || !strings.Contains(out, `"trigger": "unit-test"`) {
+		t.Errorf("log missing pretty-printed snapshot event: %q", out)
 	}
 }

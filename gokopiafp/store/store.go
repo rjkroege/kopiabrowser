@@ -404,10 +404,10 @@ func (s *Store) drainLoop() {
 			return nil
 		})
 
-		s.rec.Event("store", map[string]any{
-			"op":    "drain",
-			"batch": len(recs) + len(children) + len(metas),
-			"err":   errString(err),
+		s.rec.Record(stats.StoreEvent{
+			Op:    "drain",
+			Batch: len(recs) + len(children) + len(metas),
+			Err:   errString(err),
 		})
 
 		s.mu.Lock()
@@ -580,7 +580,7 @@ func (s *Store) reconcile() error {
 
 		rec, ok := s.getLocked(id)
 		if !ok {
-			s.rec.Event("reconcile", map[string]any{"result": "orphan", "content": name})
+			s.rec.Record(stats.ReconcileEvent{Result: "orphan", Content: name})
 			continue // no placement information; keep the file for manual recovery
 		}
 
@@ -594,7 +594,7 @@ func (s *Store) reconcile() error {
 			// generation, but a crash preceded the (now unlocked) unlink. Drop it
 			// — do not resurrect an edit that is already captured in a snapshot.
 			os.Remove(filepath.Join(s.deltaDir, name)) //nolint:errcheck
-			s.rec.Event("reconcile", map[string]any{"result": "cleanup", "content": name})
+			s.rec.Record(stats.ReconcileEvent{Result: "cleanup", Content: name})
 
 			continue
 		}
@@ -614,7 +614,7 @@ func (s *Store) reconcile() error {
 		}
 
 		s.putRecordLocked(&rec)
-		s.rec.Event("reconcile", map[string]any{"result": "remarked-dirty", "item": id})
+		s.rec.Record(stats.ReconcileEvent{Result: "remarked-dirty", Item: id})
 	}
 
 	return nil

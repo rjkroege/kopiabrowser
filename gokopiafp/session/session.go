@@ -476,13 +476,13 @@ func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) i
 		}
 	}
 
-	s.rec.Event("fetch", map[string]any{
-		"item":   itemID,
-		"offset": offset,
-		"bytes":  max(n, 0),
-		"err":    min(n, 0),
-		"ranged": offset != 0 || n < fullSize,
-		"ms":     time.Since(start).Milliseconds(),
+	s.rec.Record(stats.FetchEvent{
+		Item:   itemID,
+		Offset: offset,
+		Bytes:  max(n, 0),
+		Err:    min(n, 0),
+		Ranged: offset != 0 || n < fullSize,
+		Ms:     time.Since(start).Milliseconds(),
 	})
 
 	return n
@@ -531,10 +531,7 @@ func (m *Manager) Close() {
 	}
 }
 
-const (
-	storeSubdir = "store"
-	statsSubdir = "stats"
-)
+const storeSubdir = "store"
 
 func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
@@ -553,21 +550,18 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "repo.open needs configPath, source, stateDir")
 	}
 
-	rec, err := stats.New(filepath.Join(a.StateDir, statsSubdir))
-	if err != nil {
-		return errResponse(CodeOpFailed, "opening stats: %v", err)
-	}
+	// Events log through the standard logger (durable app-group file via
+	// kfp_set_log_path); the Recorder owns no file, so there is nothing to close.
+	rec := stats.New()
 
 	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
 	if err != nil {
-		rec.Close() //nolint:errcheck
 		return errResponse(openErrorCode(err), "opening repository: %v", err)
 	}
 
 	st, err := store.Open(filepath.Join(a.StateDir, storeSubdir), rec)
 	if err != nil {
 		r.Close(ctx) //nolint:errcheck
-		rec.Close()  //nolint:errcheck
 		return errResponse(CodeOpFailed, "opening store: %v", err)
 	}
 
@@ -686,7 +680,6 @@ func (s *Session) close(ctx context.Context) {
 
 	s.st.Close()      //nolint:errcheck
 	s.repo.Close(ctx) //nolint:errcheck
-	s.rec.Close()     //nolint:errcheck
 }
 
 func (m *Manager) opRepoClose(ctx context.Context, handle uint64) []byte {

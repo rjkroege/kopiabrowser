@@ -34,6 +34,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         if let logPath = Shared.extensionLogPath?.path {
             KopiaFFI.setLogPath(logPath)
         }
+        // Logging is optional (design §9.1): on by default in debug builds, off
+        // in release so the shipped extension stays quiet unless asked.
+        #if DEBUG
+        KopiaFFI.setLoggingEnabled(true)
+        #else
+        KopiaFFI.setLoggingEnabled(false)
+        #endif
         extLog.info("extension init for domain \(domain.identifier.rawValue, privacy: .public) pid \(ProcessInfo.processInfo.processIdentifier)")
 
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }

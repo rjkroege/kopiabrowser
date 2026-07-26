@@ -22,6 +22,16 @@
 //	  Register the Go→Swift event callback (may be called from any
 //	  goroutine; the callee must be thread-safe). Events are JSON with a
 //	  "kind" field, e.g. {"kind":"snapshot.completed",…}.
+//
+// Two auxiliary controls sit outside that core ABI:
+//
+//	void    kfp_set_log_path(const char* path)
+//	  Point the durable log at an app-group file; also captures fatal Go
+//	  runtime tracebacks there.
+//
+//	void    kfp_set_logging_enabled(int enabled)
+//	  Turn durable logging (stats events + diagnostics) on/off at runtime.
+//	  Swift enables it in debug builds; release builds stay quiet unless asked.
 package main
 
 /*
@@ -46,6 +56,7 @@ import (
 	"unsafe"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 var (
@@ -71,18 +82,26 @@ func kfp_set_log_path(path *C.char) { setLogPath(C.GoString(path)) }
 func setLogPath(p string) {
 	file, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
 	if err != nil {
-		log.Fatalf("[kfp] failed to open log file: %v", err)
+		// Logging is optional; a log we can't open must not take the extension
+		// down. Leave output at its default and carry on.
+		log.Printf("[kfp] failed to open log file %q: %v", p, err)
+		return
 	}
 
-	// Direct normal log output to the file.
-	log.SetOutput(file)
+	// Direct normal log output (stats events + freeform diagnostics) to the
+	// file, but through the logging gate so kfp_set_logging_enabled(0) silences
+	// it without reopening anything.
+	log.SetOutput(stats.GatedWriter{W: file})
 
-	// Also direct unhandled runtime panic output to the same file.
-	// Available in Go 1.23+.
+	// Also direct unhandled runtime panic output to the same file, unconditionally
+	// (a crash is always worth recording). Available in Go 1.23+.
 	if err := debug.SetCrashOutput(file, debug.CrashOptions{}); err != nil {
 		log.Printf("failed to set crash output: %v", err)
 	}
 }
+
+//export kfp_set_logging_enabled
+func kfp_set_logging_enabled(enabled C.int) { stats.SetLoggingEnabled(enabled != 0) }
 
 //export kfp_call
 func kfp_call(requestJSON *C.char) (out *C.char) {

@@ -23,6 +23,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 const (
@@ -431,9 +432,9 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 		s.hist.mu.Unlock()
 	}
 
-	s.rec.Event("poll", map[string]any{
-		"count": res.Count, "added": len(res.Added), "removed": len(res.Removed),
-		"ms": 0, "time": time.Now().UTC(),
+	s.rec.Record(stats.PollEvent{
+		Count: res.Count, Added: len(res.Added), Removed: len(res.Removed),
+		Ms: 0, Time: time.Now().UTC(),
 	})
 
 	return res, nil
@@ -500,9 +501,9 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 	}
 
 	if len(res.Updated)+len(res.Added)+len(res.Removed)+len(res.Conflicts) > 0 {
-		s.rec.Event("rebase", map[string]any{
-			"manifest": latest.ID, "updated": len(res.Updated), "added": len(res.Added),
-			"removed": len(res.Removed), "conflicts": len(res.Conflicts),
+		s.rec.Record(stats.RebaseEvent{
+			Manifest: latest.ID, Updated: len(res.Updated), Added: len(res.Added),
+			Removed: len(res.Removed), Conflicts: len(res.Conflicts),
 		})
 	}
 

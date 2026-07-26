@@ -1,150 +1,245 @@
-// Package stats is the KopiaBrowser observability subsystem: Recorder
-// (design.md §9.1) appends structured events as JSON lines to a size-rotated
-// events.ndjson for offline analysis and folds them into the in-memory
-// aggregates behind the `stats.get` FFI op. Freeform diagnostic logging is
-// separate — packages log timestamped lines through the standard library's
-// log package, which kfp_set_log_path points at the durable app-group log.
+// Package stats is the KopiaBrowser observability subsystem (design.md §9.1).
+// A Recorder folds strongly-typed Events into per-kind in-memory aggregates
+// (served by the `stats.get` FFI op) and, when logging is enabled, writes each
+// event as pretty-printed JSON to the standard library logger — the same
+// destination as freeform diagnostics, which the FFI's kfp_set_log_path points
+// at the durable app-group log file.
+//
+// Logging is optional (SetLoggingEnabled, exposed to Swift as
+// kfp_set_logging_enabled). The default is compiled in: on for debug builds
+// (`-tags debug`), off otherwise, and overridable at process start with the
+// KOPIAFP_LOGGING environment variable. Aggregation is never gated — stats.get
+// reflects every recorded event regardless of the logging flag.
 package stats
 
 import (
 	"encoding/json"
 	"io"
+	"log"
 	"os"
-	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/pkg/errors"
 )
 
-const (
-	eventsFileName = "events.ndjson"
-	rotatedName    = "events.1.ndjson"
+// loggingEnabled gates all standard-logger output (both events and freeform
+// diagnostics, via GatedWriter). Its default comes from the build-tag const
+// defaultLogging; init lets KOPIAFP_LOGGING override it, and Swift toggles it
+// at runtime through the FFI.
+var loggingEnabled atomic.Bool
 
-	// DefaultMaxLogBytes is the rotation threshold for events.ndjson.
-	DefaultMaxLogBytes = 8 << 20
-)
+func init() {
+	if v, ok := os.LookupEnv("KOPIAFP_LOGGING"); ok {
+		loggingEnabled.Store(v == "1" || v == "true")
+		return
+	}
 
-// Recorder logs events and maintains aggregates. A nil *Recorder is valid
-// and discards everything, so instrumentation call sites need no guards.
-type Recorder struct {
-	mu       sync.Mutex
-	dir      string
-	f        *os.File
-	size     int64
-	maxBytes int64
-	agg      map[string]*Aggregate
+	loggingEnabled.Store(defaultLogging)
 }
 
-// Aggregate summarizes all events of one kind.
+// SetLoggingEnabled turns durable logging on or off at runtime. Aggregation is
+// unaffected — stats.get always reflects every recorded event.
+func SetLoggingEnabled(on bool) { loggingEnabled.Store(on) }
+
+// GatedWriter wraps an io.Writer so writes are silently dropped while logging
+// is disabled. The FFI points the standard logger at GatedWriter{durable log
+// file}, so the single loggingEnabled flag gates both event and freeform
+// output. Fatal runtime tracebacks (debug.SetCrashOutput) bypass this and write
+// to the file unconditionally — a crash is always worth recording.
+type GatedWriter struct{ W io.Writer }
+
+func (g GatedWriter) Write(p []byte) (int, error) {
+	if !loggingEnabled.Load() {
+		return len(p), nil
+	}
+
+	return g.W.Write(p)
+}
+
+// Event is a strongly-typed statistics event. The implementations are the
+// concrete *Event structs in this package; unexported interface methods seal
+// the set so only stats knows how to fold an event. accumulate adds the event's
+// numeric fields to the running per-kind aggregate.
+type Event interface {
+	kind() string
+	accumulate(*Aggregate)
+}
+
+// Aggregate summarizes all events of one kind (backs `stats.get`).
 type Aggregate struct {
 	Count int64              `json:"count"`
 	Sums  map[string]float64 `json:"sums,omitempty"`
 	Last  time.Time          `json:"last"`
 }
 
-// New creates a Recorder logging into dir/events.ndjson (appending if it
-// already exists).
-func New(dir string) (*Recorder, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, errors.Wrap(err, "creating stats dir")
-	}
+func (a *Aggregate) add(field string, v float64) { a.Sums[field] += v }
 
-	f, err := os.OpenFile(filepath.Join(dir, eventsFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, errors.Wrap(err, "opening stats log")
-	}
+// --- event types --------------------------------------------------------------
 
-	pos, err := f.Seek(0, io.SeekEnd)
-	if err != nil {
-		f.Close() //nolint:errcheck
-		return nil, errors.Wrap(err, "sizing stats log")
-	}
-
-	return &Recorder{
-		dir:      dir,
-		f:        f,
-		size:     pos,
-		maxBytes: DefaultMaxLogBytes,
-		agg:      map[string]*Aggregate{},
-	}, nil
+// SnapshotEvent records one snapshot push (createsnapshot.go, debounce.go). A
+// failed push carries only Trigger and Err; a successful one carries the
+// manifest, timing, and short-circuit counters (CleanOpens must stay 0).
+type SnapshotEvent struct {
+	Trigger     string `json:"trigger"`
+	Manifest    string `json:"manifest,omitempty"`
+	DurationMs  int64  `json:"duration_ms,omitempty"`
+	FilesReused int64  `json:"files_reused"`
+	FilesHashed int64  `json:"files_hashed"`
+	CleanOpens  int64  `json:"clean_opens"`
+	Skipped     int    `json:"skipped"`
+	Err         string `json:"err,omitempty"`
 }
 
-// Event records one event of the given kind. Numeric field values are also
-// folded into the aggregate sums for the kind.
-func (r *Recorder) Event(kind string, fields map[string]any) {
+func (SnapshotEvent) kind() string { return "snapshot" }
+
+func (e SnapshotEvent) accumulate(a *Aggregate) {
+	a.add("duration_ms", float64(e.DurationMs))
+	a.add("files_reused", float64(e.FilesReused))
+	a.add("files_hashed", float64(e.FilesHashed))
+	a.add("clean_opens", float64(e.CleanOpens))
+	a.add("skipped", float64(e.Skipped))
+}
+
+// StoreEvent records a bbolt drain batch (store.go).
+type StoreEvent struct {
+	Op    string `json:"op"`
+	Batch int    `json:"batch"`
+	Err   string `json:"err,omitempty"`
+}
+
+func (StoreEvent) kind() string { return "store" }
+
+func (e StoreEvent) accumulate(a *Aggregate) { a.add("batch", float64(e.Batch)) }
+
+// ReconcileEvent records the outcome of the startup delta-content reconcile
+// pass for one file (store.go).
+type ReconcileEvent struct {
+	Result  string `json:"result"`
+	Item    string `json:"item,omitempty"`
+	Content string `json:"content,omitempty"`
+}
+
+func (ReconcileEvent) kind() string { return "reconcile" }
+
+func (ReconcileEvent) accumulate(*Aggregate) {}
+
+// PollEvent records a manifest poll for external changes (snapshots.go).
+type PollEvent struct {
+	Count   int       `json:"count"`
+	Added   int       `json:"added"`
+	Removed int       `json:"removed"`
+	Ms      int64     `json:"ms"`
+	Time    time.Time `json:"time"`
+}
+
+func (PollEvent) kind() string { return "poll" }
+
+func (e PollEvent) accumulate(a *Aggregate) {
+	a.add("count", float64(e.Count))
+	a.add("added", float64(e.Added))
+	a.add("removed", float64(e.Removed))
+	a.add("ms", float64(e.Ms))
+}
+
+// RebaseEvent records a mutable-top fast-forward onto another client's snapshot
+// (snapshots.go, design Q3).
+type RebaseEvent struct {
+	Manifest  string `json:"manifest"`
+	Updated   int    `json:"updated"`
+	Added     int    `json:"added"`
+	Removed   int    `json:"removed"`
+	Conflicts int    `json:"conflicts"`
+}
+
+func (RebaseEvent) kind() string { return "rebase" }
+
+func (e RebaseEvent) accumulate(a *Aggregate) {
+	a.add("updated", float64(e.Updated))
+	a.add("added", float64(e.Added))
+	a.add("removed", float64(e.Removed))
+	a.add("conflicts", float64(e.Conflicts))
+}
+
+// FetchEvent records one kfp_read content fetch (session.go). Err is the
+// negative read error code, or 0 on success.
+type FetchEvent struct {
+	Item   string `json:"item"`
+	Offset int64  `json:"offset"`
+	Bytes  int64  `json:"bytes"`
+	Err    int64  `json:"err"`
+	Ranged bool   `json:"ranged"`
+	Ms     int64  `json:"ms"`
+}
+
+func (FetchEvent) kind() string { return "fetch" }
+
+func (e FetchEvent) accumulate(a *Aggregate) {
+	a.add("bytes", float64(e.Bytes))
+	a.add("ms", float64(e.Ms))
+}
+
+// ConflictEvent records an external snapshot that advanced the source while
+// local edits were pending (debounce.go, design Q8 last-writer-wins).
+type ConflictEvent struct {
+	Manifest string `json:"manifest"`
+	Trigger  string `json:"trigger"`
+}
+
+func (ConflictEvent) kind() string { return "conflict" }
+
+func (ConflictEvent) accumulate(*Aggregate) {}
+
+// --- recorder -----------------------------------------------------------------
+
+// Recorder folds events into per-kind aggregates and logs them. A nil
+// *Recorder is valid and inert, so instrumentation call sites need no guards.
+type Recorder struct {
+	mu  sync.Mutex
+	agg map[string]*Aggregate
+}
+
+// New returns a ready Recorder. Events log through the standard library logger,
+// so there is no file to open and nothing to close.
+func New() *Recorder {
+	return &Recorder{agg: map[string]*Aggregate{}}
+}
+
+// Record folds e into the aggregates and, when logging is enabled, writes it as
+// pretty-printed JSON to the standard logger.
+func (r *Recorder) Record(e Event) {
 	if r == nil {
 		return
 	}
 
-	now := time.Now().UTC()
-
-	line := make(map[string]any, len(fields)+2)
-	line["time"] = now.Format(time.RFC3339Nano)
-	line["kind"] = kind
-
-	for k, v := range fields {
-		line[k] = v
-	}
-
-	data, err := json.Marshal(line)
-	if err != nil {
-		return // malformed field value; drop rather than fail the caller
-	}
-
-	data = append(data, '\n')
+	k := e.kind()
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
-	a := r.agg[kind]
+	a := r.agg[k]
 	if a == nil {
 		a = &Aggregate{Sums: map[string]float64{}}
-		r.agg[kind] = a
+		r.agg[k] = a
 	}
 
 	a.Count++
-	a.Last = now
+	a.Last = time.Now().UTC()
+	e.accumulate(a)
 
-	for k, v := range fields {
-		switch n := v.(type) {
-		case int:
-			a.Sums[k] += float64(n)
-		case int64:
-			a.Sums[k] += float64(n)
-		case float64:
-			a.Sums[k] += n
-		}
-	}
+	r.mu.Unlock()
 
-	if r.f == nil {
+	if !loggingEnabled.Load() {
 		return
 	}
 
-	if r.size+int64(len(data)) > r.maxBytes {
-		r.rotateLocked()
-	}
-
-	if n, err := r.f.Write(data); err == nil {
-		r.size += int64(n)
-	}
-}
-
-func (r *Recorder) rotateLocked() {
-	r.f.Close()                                                                        //nolint:errcheck
-	os.Rename(filepath.Join(r.dir, eventsFileName), filepath.Join(r.dir, rotatedName)) //nolint:errcheck
-
-	f, err := os.OpenFile(filepath.Join(r.dir, eventsFileName), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	data, err := json.MarshalIndent(e, "", "  ")
 	if err != nil {
-		r.f = nil
-		return
+		return // typed events are always marshalable; belt and suspenders
 	}
 
-	r.f = f
-	r.size = 0
+	log.Printf("stats %s\n%s", k, data)
 }
 
-// Aggregates returns a copy of the per-kind aggregates (backs `stats.get`).
+// Aggregates returns a deep copy of the per-kind aggregates (backs `stats.get`).
 func (r *Recorder) Aggregates() map[string]Aggregate {
 	if r == nil {
 		return nil
@@ -165,19 +260,4 @@ func (r *Recorder) Aggregates() map[string]Aggregate {
 	}
 
 	return out
-}
-
-// Close closes the log file.
-func (r *Recorder) Close() error {
-	if r == nil || r.f == nil {
-		return nil
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	err := r.f.Close()
-	r.f = nil
-
-	return errors.Wrap(err, "closing stats log")
 }

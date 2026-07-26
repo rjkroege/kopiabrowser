@@ -78,7 +78,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			return nil
 		})
 	if err != nil {
-		rec.Event("snapshot", map[string]any{"trigger": trigger, "err": err.Error()})
+		rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
 		return SnapshotResult{}, err
 	}
 
@@ -96,14 +96,14 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle after snapshot")
 	}
 
-	rec.Event("snapshot", map[string]any{
-		"trigger":      trigger,
-		"manifest":     string(man.ID),
-		"duration_ms":  time.Since(start).Milliseconds(),
-		"files_reused": ov.Counters.CleanReuses,
-		"files_hashed": ov.Counters.DirtyFileOpens,
-		"clean_opens":  ov.Counters.CleanFileOpens,
-		"skipped":      skipped,
+	rec.Record(stats.SnapshotEvent{
+		Trigger:     trigger,
+		Manifest:    string(man.ID),
+		DurationMs:  time.Since(start).Milliseconds(),
+		FilesReused: ov.Counters.CleanReuses,
+		FilesHashed: ov.Counters.DirtyFileOpens,
+		CleanOpens:  ov.Counters.CleanFileOpens,
+		Skipped:     skipped,
 	})
 
 	rootJSON, err := EncodeDirEntry(man.RootEntry)

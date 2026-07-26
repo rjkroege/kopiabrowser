@@ -50,8 +50,10 @@ $CONTAINER/
     store/staging/<ns>/     # per-snapshot hard links pinning frozen dirty content
                             # during an upload; swept at open (SweepStaging) — a
                             # leftover means a run was killed mid-upload
-    stats/events.ndjson     # statistics event log (see §5), size-rotated
 ```
+
+There is no longer a per-domain `stats/` directory: statistics events are
+written to the shared extension log (see §2/§5), not a separate rotated file.
 
 - Domain configs (id, display name, source, read-only flag) live in the
   app-group `UserDefaults` under key `domains`
@@ -91,9 +93,18 @@ log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info --
 ```
 
 - `tools/logs.sh [stream|show <window>]` **[planned P5]** wraps the above.
-- Go-side log lines are also appended to
-  `$CONTAINER/domains/<id>/stats/events.ndjson` when they are statistics
-  events (§5); plain Go logs go to os_log via the Swift callback **[planned P5]**.
+- **Go-side log** (both statistics events and freeform diagnostics) is written
+  by the standard Go logger to a durable app-group file, set once at extension
+  startup via `kfp_set_log_path` (`Shared.extensionLogPath`; the app process
+  uses `Shared.appLogPath`). Statistics events appear there as pretty-printed
+  JSON blocks — see §5.
+- **Logging is optional.** It is controlled from Swift via
+  `KopiaFFI.setLoggingEnabled(_:)` → `kfp_set_logging_enabled`, and is **on by
+  default only in debug builds** (`#if DEBUG`); release builds start silent.
+  A Go build with `-tags debug` also defaults it on, and setting the
+  `KOPIAFP_LOGGING=1` (or `=0`) environment variable overrides the default at
+  process start — handy for `go test` and CLI tooling. Turning logging off
+  never affects the aggregates served by the `stats.get` op.
 
 ### System FileProvider machinery
 
@@ -242,11 +253,30 @@ go run ./cmd/kvdump -store … -meta
 
 ## 5. Statistics log
 
-Format: JSON lines, one event per line (implementation `gokopiafp/stats/`),
-in the domain's stats directory (`events.ndjson`, rotated to
-`events.1.ndjson` at 8 MiB). Every event has `time` and `kind`; numeric
-fields are also folded into in-memory aggregates served by the `stats.get`
+Implementation `gokopiafp/stats/`. Each event is a strongly-typed Go struct
+(one type per kind: `SnapshotEvent`, `StoreEvent`, `ReconcileEvent`,
+`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`) that folds its
+numeric fields into per-kind in-memory aggregates served by the `stats.get`
 FFI op (app-UI summary, later stage).
+
+When logging is enabled (§2 — on by default in debug builds), each event is
+also written to the standard Go logger as a **pretty-printed JSON block**,
+preceded by a `stats <kind>` header line, into the shared extension log. There
+is **no separate `events.ndjson` and no size rotation** — the OS/logging layer
+owns the file's lifetime. A single event looks like:
+
+```
+2026/07/26 12:00:01 stats snapshot
+{
+  "trigger": "manual",
+  "manifest": "…",
+  "duration_ms": 42,
+  "files_reused": 10,
+  "files_hashed": 1,
+  "clean_opens": 0,
+  "skipped": 0
+}
+```
 
 Current kinds and fields:
 
@@ -256,23 +286,29 @@ Current kinds and fields:
 | `store` | `op:"drain"`, `batch` (ops per bbolt txn), `err` |
 | `reconcile` | `result:"remarked-dirty"\|"orphan"\|"cleanup"`, `item`/`content` |
 | `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |
-| `poll`, `conflict` | reserved — wired in P6–P8 |
+| `poll` | `count`, `added`, `removed`, `ms`, `time` — one per manifest poll |
+| `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
 | `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
 
+`tools/statsview.sh` parses those JSON blocks out of the extension log
+(injecting `kind` and the log timestamp as `logtime`), so it now takes the
+**log file**, not an ndjson file:
+
 ```sh
-tools/statsview.sh <events.ndjson>            # event counts by kind
-tools/statsview.sh <events.ndjson> snapshots  # per-snapshot hash/reuse/latency
-tools/statsview.sh <events.ndjson> fetches    # ranged-vs-whole read mix
-tools/statsview.sh <events.ndjson> reconciles
+tools/statsview.sh <extension.log>            # event counts by kind
+tools/statsview.sh <extension.log> snapshots  # per-snapshot hash/reuse/latency
+tools/statsview.sh <extension.log> fetches    # ranged-vs-whole read mix
+tools/statsview.sh <extension.log> reconciles
+tools/statsview.sh <extension.log> polls
+tools/statsview.sh <extension.log> conflicts
 ```
 
 **Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large
-asset must fetch only aligned chunks, never the whole file:
+asset must fetch only aligned chunks, never the whole file (logging must be on):
 
 ```sh
-D=$(ls "$CONTAINER/domains/" | head -1)
 head -c 65536 ~/Library/CloudStorage/KopiaBrowser-<name>/media/bigasset.bin >/dev/null
-tools/statsview.sh "$CONTAINER/domains/$D/stats/events.ndjson" fetches
+tools/statsview.sh "$CONTAINER/logs/extension-stderr.log" fetches
 # expect several small ranged reads summing to ~64 KiB — NOT a 64 MiB read
 ```
 

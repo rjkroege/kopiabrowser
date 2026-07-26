@@ -9,6 +9,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 const (
@@ -192,7 +194,7 @@ func (s *Session) doSnapshot(trigger string) {
 
 	res, err := s.repo.CreateSnapshot(ctx, s.st, s.source, trigger, s.rec)
 	if err != nil {
-		s.rec.Event("snapshot", map[string]any{"trigger": trigger, "err": err.Error()})
+		s.rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
 		s.emit("snapshot.failed", map[string]any{"trigger": trigger, "error": err.Error()})
 
 		return
@@ -204,7 +206,7 @@ func (s *Session) doSnapshot(trigger string) {
 			"source":   res.Manifest.Source,
 			"note":     "an external snapshot advanced the source while local edits were pending; kept both (last-writer-wins)",
 		})
-		s.rec.Event("conflict", map[string]any{"manifest": res.Manifest.ID, "trigger": trigger})
+		s.rec.Record(stats.ConflictEvent{Manifest: res.Manifest.ID, Trigger: trigger})
 	}
 
 	// The push is done and the affected items are clean; re-report them so the

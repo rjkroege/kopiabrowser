@@ -37,6 +37,13 @@ final class DomainModel: ObservableObject {
             appLog.info("app Go stderr → \(logPath.path, privacy: .public)")
         }
 
+        // Optional logging (design §9.1): on by default in debug builds only.
+        #if DEBUG
+        KopiaFFI.setLoggingEnabled(true)
+        #else
+        KopiaFFI.setLoggingEnabled(false)
+        #endif
+
         // Receive Go→Swift events in the app process (the extension installs its
         // own separate callback). Used for connect.stage during P4 validation.
         KopiaFFI.eventHandler = { [weak self] json in
