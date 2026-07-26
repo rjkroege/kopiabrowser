@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"sort"
 	"strings"
@@ -125,23 +126,23 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 	}
 
 	if a.ConfigPath == "" || a.Password == "" {
-		logf("repo.validate: rejected — missing configPath and/or password (configPath=%q source=%q)", a.ConfigPath, a.Source)
+		log.Printf("[%s] repo.validate: rejected — missing configPath and/or password (configPath=%q source=%q)", tag, a.ConfigPath, a.Source)
 		return errResponse(CodeInvalidRequest, "repo.validate needs configPath and password")
 	}
 
 	// SECURITY: a.Password is intentionally absent from every log line here.
-	logf("repo.validate: opening config=%q source=%q", a.ConfigPath, a.Source)
+	log.Printf("[%s] repo.validate: opening config=%q source=%q", tag, a.ConfigPath, a.Source)
 	m.emit("connect.stage", map[string]any{"stage": "opening"})
 
 	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
 	if err != nil {
 		code := openErrorCode(err)
-		logf("repo.validate: open failed [%s]: %v", code, err)
+		log.Printf("[%s] repo.validate: open failed [%s]: %v", tag, code, err)
 		return errResponse(code, "opening repository: %v", err)
 	}
 	defer r.Close(ctx) //nolint:errcheck
 
-	logf("repo.validate: repository opened, credentials accepted")
+	log.Printf("[%s] repo.validate: repository opened, credentials accepted", tag)
 
 	// Listing the source's latest snapshot forces the index/manifest fetch —
 	// this is the actual cache-warming work (slow on Storj/S3) — and confirms
@@ -155,19 +156,19 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 			// connect still failed" cause: the snapshot source (user@host:path)
 			// differs from the machine that created the repo. Enumerate the
 			// sources that DO exist so the log names the right one to use.
-			logf("repo.validate: no snapshot for source %q: %v", a.Source, lerr)
+			log.Printf("[%s] repo.validate: no snapshot for source %q: %v", tag, a.Source, lerr)
 			if avail := m.availableSources(ctx, r); len(avail) > 0 {
-				logf("repo.validate: sources present in this repository: %s", strings.Join(avail, ", "))
+				log.Printf("[%s] repo.validate: sources present in this repository: %s", tag, strings.Join(avail, ", "))
 			} else {
-				logf("repo.validate: this repository contains no snapshots at all")
+				log.Printf("[%s] repo.validate: this repository contains no snapshots at all", tag)
 			}
 			return errResponse(CodeOpFailed, "no snapshot for source %q: %v", a.Source, lerr)
 		}
 
-		logf("repo.validate: source %q resolved to latest snapshot %s (%s)", a.Source, info.ID, info.StartTime.Format(time.RFC3339))
+		log.Printf("[%s] repo.validate: source %q resolved to latest snapshot %s (%s)", tag, a.Source, info.ID, info.StartTime.Format(time.RFC3339))
 	}
 
-	logf("repo.validate: ready")
+	log.Printf("[%s] repo.validate: ready", tag)
 	m.emit("connect.stage", map[string]any{"stage": "ready"})
 
 	return okResponse(map[string]any{"ok": true})
@@ -180,7 +181,7 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 func (m *Manager) availableSources(ctx context.Context, r *gokopiafp.Repo) []string {
 	infos, err := r.ListSnapshotManifests(ctx, "")
 	if err != nil {
-		logf("repo.validate: could not enumerate available sources: %v", err)
+		log.Printf("[%s] repo.validate: could not enumerate available sources: %v", tag, err)
 		return nil
 	}
 

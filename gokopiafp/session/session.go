@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -313,14 +314,12 @@ func okResponse(result any) []byte {
 	return data
 }
 
-// diag is the session op layer's diagnostic logger. Its lines land on fd 2,
-// which kfp_set_log_path redirects to the durable app-group log file (readable
-// via tools/diagnose.sh); before any redirect they go to the process stderr.
-// Tests point it at a buffer via diag.SetSink. SECURITY: never pass a
-// repository password or connection token to logf — see stats.Logger.
-var diag = stats.NewLogger("session", os.Stderr)
-
-func logf(format string, args ...any) { diag.Logf(format, args...) }
+// tag prefixes this package's diagnostic log lines ("[session] …"). The lines
+// go to the standard logger, which kfp_set_log_path redirects to the durable
+// app-group log file (readable via tools/diagnose.sh); before any redirect they
+// go to the process stderr. Tests capture them via log.SetOutput. SECURITY:
+// never pass a repository password or connection token to a log call.
+const tag = "session"
 
 // Call dispatches one kfp_call request and always returns a JSON response.
 func (m *Manager) Call(requestJSON []byte) []byte {
@@ -576,7 +575,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	// frozen content) if it was killed mid-upload; no snapshot is running at
 	// open, so any staging is stale — reclaim it.
 	if serr := gokopiafp.SweepStaging(st); serr != nil {
-		logf("repo.open: sweeping stale staging: %v", serr)
+		log.Printf("[%s] repo.open: sweeping stale staging: %v", tag, serr)
 	}
 
 	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache()}

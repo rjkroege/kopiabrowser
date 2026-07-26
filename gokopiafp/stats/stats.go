@@ -1,10 +1,9 @@
-// Package stats is the KopiaBrowser observability subsystem. It has two
-// facets: Recorder (design.md §9.1) appends structured events as JSON lines to
-// a size-rotated events.ndjson for offline analysis and folds them into the
-// in-memory aggregates behind the `stats.get` FFI op; Logger (logger.go) writes
-// freeform timestamped diagnostic lines to fd 2 / the durable app-group log.
-// They share a package but not a sink — see logger.go for why they stay
-// distinct.
+// Package stats is the KopiaBrowser observability subsystem: Recorder
+// (design.md §9.1) appends structured events as JSON lines to a size-rotated
+// events.ndjson for offline analysis and folds them into the in-memory
+// aggregates behind the `stats.get` FFI op. Freeform diagnostic logging is
+// separate — packages log timestamped lines through the standard library's
+// log package, which kfp_set_log_path points at the durable app-group log.
 package stats
 
 import (

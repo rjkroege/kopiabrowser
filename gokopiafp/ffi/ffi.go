@@ -39,15 +39,13 @@ static void kfp_invoke_event_cb(kfp_event_cb cb, const char* json) {
 import "C"
 
 import (
-	"fmt"
+	"log"
 	"os"
 	"runtime/debug"
 	"sync/atomic"
-	"syscall"
 	"unsafe"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
-	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 var (
@@ -57,43 +55,40 @@ var (
 	eventCB unsafe.Pointer
 )
 
-// diag logs to fd 2. Go's runtime writes panics and fatal tracebacks to fd 2;
-// a sandboxed appex discards fd 2, so kfp_set_log_path dup2's it onto a durable
-// file and points diag there too, keeping our lines beside the runtime's.
-var diag = stats.NewLogger("kfp", os.Stderr)
-
-func logf(format string, args ...any) { diag.Logf(format, args...) }
+// tag prefixes this package's diagnostic log lines ("[kfp] …").
+const tag = "kfp"
 
 //export kfp_set_log_path
 func kfp_set_log_path(path *C.char) { setLogPath(C.GoString(path)) }
 
 // setLogPath is the Go-typed body of kfp_set_log_path, split out so tests can
-// exercise the fd-2 redirect directly (import "C" is not allowed in _test.go,
-// so a *C.char entry point cannot be called from a test).
+// exercise it directly (import "C" is not allowed in _test.go, so a *C.char
+// entry point cannot be called from a test). It points the standard logger at
+// the durable app-group log file and, via debug.SetCrashOutput, sends the Go
+// runtime's fatal tracebacks (unrecovered/background-goroutine panics,
+// runtime.throw) there too — a sandboxed appex otherwise discards fd 2, losing
+// the only forensic record of such a crash.
 func setLogPath(p string) {
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[kfp] cannot open log %q: %v\n", p, err)
-		return
+		log.Fatalf("[kfp] failed to open log file: %v", err)
 	}
 
-	// Redirect fd 2 so the Go runtime's fatal tracebacks (nil map writes,
-	// unrecovered panics, runtime.throw) land in this durable file even when
-	// the process aborts immediately afterwards. Full tracebacks aid triage.
-	if err := syscall.Dup2(int(f.Fd()), int(os.Stderr.Fd())); err != nil {
-		fmt.Fprintf(os.Stderr, "[kfp] dup2 stderr failed: %v\n", err)
-	}
+	// Direct normal log output to the file.
+	log.SetOutput(file)
 
-	debug.SetTraceback("all")
-	diag.SetSink(f)
-	logf("log path set to %s (pid %d)", p, os.Getpid())
+	// Also direct unhandled runtime panic output to the same file.
+	// Available in Go 1.23+.
+	if err := debug.SetCrashOutput(file, debug.CrashOptions{}); err != nil {
+		log.Printf("failed to set crash output: %v", err)
+	}
 }
 
 //export kfp_call
 func kfp_call(requestJSON *C.char) (out *C.char) {
 	defer func() {
 		if r := recover(); r != nil {
-			logf("PANIC in kfp_call: %v\n%s", r, debug.Stack())
+			log.Printf("[%s] PANIC in kfp_call: %v\n%s", tag, r, debug.Stack())
 			out = C.CString(`{"error":{"code":"panic","message":"internal panic; see extension log"}}`)
 		}
 	}()
@@ -106,7 +101,7 @@ func kfp_call(requestJSON *C.char) (out *C.char) {
 func kfp_read(handle C.uint64_t, itemID *C.char, offset C.int64_t, buf *C.uint8_t, bufCap C.int64_t) (n C.int64_t) {
 	defer func() {
 		if r := recover(); r != nil {
-			logf("PANIC in kfp_read: %v\n%s", r, debug.Stack())
+			log.Printf("[%s] PANIC in kfp_read: %v\n%s", tag, r, debug.Stack())
 			n = C.int64_t(session.ReadErrInternal)
 		}
 	}()

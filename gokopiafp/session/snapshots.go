@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -589,7 +590,7 @@ func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error)
 	// added by another kopia client appear in the live view, not just under
 	// .snapshots/. Non-fatal: a rebase failure must not break the history feed.
 	if rerr := s.rebaseToLatest(ctx); rerr != nil {
-		logf("rebase to latest failed: %v", rerr)
+		log.Printf("[%s] rebase to latest failed: %v", tag, rerr)
 	}
 
 	currentIDs, err := s.currentManifestIDs(ctx)

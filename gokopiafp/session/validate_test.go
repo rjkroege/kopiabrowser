@@ -8,22 +8,23 @@ package session
 import (
 	"bytes"
 	"encoding/json"
+	"log"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// captureLog redirects the session logger to a buffer for the duration of fn
-// and returns everything it wrote. Serialized by the caller (the sink is
+// captureLog redirects the standard logger to a buffer for the duration of fn
+// and returns everything it wrote. Serialized by the caller (log's output is
 // process-global); these connection tests do not run in parallel.
 func captureLog(t *testing.T, fn func()) string {
 	t.Helper()
 
 	var buf bytes.Buffer
-	prev := diag.Sink()
-	diag.SetSink(&buf)
-	defer func() { diag.SetSink(prev) }()
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
 
 	fn()
 

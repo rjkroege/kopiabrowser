@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// This test justifies the syscall.Dup2 in kfp_set_log_path against the obvious
-// objection: "kfp_call and kfp_read already defer recover(), so why redirect
-// fd 2 at all?"
+// This test justifies setLogPath's debug.SetCrashOutput call against the obvious
+// objection: "kfp_call and kfp_read already defer recover(), so why redirect the
+// runtime's crash output at all?"
 //
 // The answer is that recover() is goroutine-scoped and only catches *ordinary*
 // panics. Two whole classes of failure walk straight past it:
@@ -24,30 +24,32 @@ import (
 //     memory, deadlock) — unrecoverable by construction.
 //
 // In every one of those cases the Go runtime prints a full traceback to fd 2 and
-// exits. In the sandboxed FileProvider appex fd 2 is discarded, so without the
-// dup2 that traceback — the only forensic record of the crash — vanishes.
+// exits. In the sandboxed FileProvider appex fd 2 is discarded, so without a
+// durable copy that traceback — the only forensic record of the crash — vanishes.
+// setLogPath calls debug.SetCrashOutput(logfile) so the runtime writes that
+// traceback to the durable app-group log as well.
 //
 // The test drives a child process that installs recover() exactly the way
 // kfp_call does, then panics on a background goroutine. It proves both halves:
 //
 //	(A) recover() does NOT save the process (it dies with the runtime's
 //	    unrecovered-panic exit code, not our recover branch's exit 7).
-//	(B) WITH kfp_set_log_path's dup2 the traceback lands in the durable file and
-//	    NOT on the fd the sandbox throws away; WITHOUT it the traceback exists
-//	    only on that discarded fd, and the durable file never gets it.
+//	(B) WITH setLogPath the traceback lands in the durable file; WITHOUT it the
+//	    durable file never receives it (the traceback exists only on the fd the
+//	    sandbox discards).
 
 const (
-	subprocMode    = "KFP_DUP2_TEST_MODE" // "dup2" | "nodup2"; unset = normal test run
-	subprocLogPath = "KFP_DUP2_TEST_LOG"
+	subprocMode    = "KFP_CRASH_TEST_MODE" // "redirect" | "noredirect"; unset = normal test run
+	subprocLogPath = "KFP_CRASH_TEST_LOG"
 
 	exitRecoverCaught = 7 // child's recover() branch — must never be reached
 )
 
 func TestMain(m *testing.M) {
 	switch os.Getenv(subprocMode) {
-	case "dup2":
+	case "redirect":
 		crashChild(true)
-	case "nodup2":
+	case "noredirect":
 		crashChild(false)
 	default:
 		os.Exit(m.Run())
@@ -63,7 +65,7 @@ func crashChild(redirect bool) {
 
 	if redirect {
 		// Real production code: the Go-typed body of kfp_set_log_path —
-		// debug.SetTraceback("all") + syscall.Dup2(fd2).
+		// log.SetOutput + debug.SetCrashOutput(logfile).
 		setLogPath(logPath)
 	}
 
@@ -71,9 +73,9 @@ func crashChild(redirect bool) {
 	func() {
 		defer func() {
 			if recover() != nil {
-				// If we ever land here, recover() caught the panic and the
-				// dup2 would be pointless. For a background-goroutine panic we
-				// never do — that is the whole point.
+				// If we ever land here, recover() caught the panic and the crash
+				// redirect would be pointless. For a background-goroutine panic
+				// we never do — that is the whole point.
 				os.Exit(exitRecoverCaught)
 			}
 		}()
@@ -88,20 +90,21 @@ func crashChild(redirect bool) {
 	os.Exit(0) // unreachable
 }
 
-func TestDup2CapturesFatalTracebackThatRecoverMisses(t *testing.T) {
-	// WITH the dup2: kfp_set_log_path redirects fd 2 into this file.
-	withFile := filepath.Join(t.TempDir(), "with-dup2.log")
-	withCode, withDiscardedFd := runCrashChild(t, "dup2", withFile)
+func TestCrashOutputCapturesFatalTracebackThatRecoverMisses(t *testing.T) {
+	// WITH the redirect: setLogPath sends the runtime's crash output to this file.
+	withFile := filepath.Join(t.TempDir(), "with-redirect.log")
+	withCode, _ := runCrashChild(t, "redirect", withFile)
 
-	// WITHOUT the dup2: nothing redirects fd 2, so runtime output stays on it.
-	withoutFile := filepath.Join(t.TempDir(), "without-dup2.log")
-	withoutCode, withoutDiscardedFd := runCrashChild(t, "nodup2", withoutFile)
+	// WITHOUT the redirect: nothing captures the crash output, so it stays only
+	// on the discarded fd.
+	withoutFile := filepath.Join(t.TempDir(), "without-redirect.log")
+	withoutCode, withoutDiscardedFd := runCrashChild(t, "noredirect", withoutFile)
 
 	const marker = "fatal boom"
 
 	// (A) recover() saved neither child. Both died at the runtime's hands, not
 	// via the recover branch (exit 7) and not cleanly (exit 0).
-	for name, code := range map[string]int{"with-dup2": withCode, "without-dup2": withoutCode} {
+	for name, code := range map[string]int{"with-redirect": withCode, "without-redirect": withoutCode} {
 		if code == exitRecoverCaught {
 			t.Fatalf("%s: recover() unexpectedly caught the goroutine panic", name)
 		}
@@ -110,25 +113,21 @@ func TestDup2CapturesFatalTracebackThatRecoverMisses(t *testing.T) {
 		}
 	}
 
-	// (B1) WITH dup2: the traceback is in the durable file, and NOT on the fd the
-	// sandbox discards. The redirect moved the runtime's output somewhere it
-	// survives.
+	// (B1) WITH the redirect: the traceback is in the durable file. The runtime's
+	// forensic record survives even though recover() never saw the panic.
 	withLog := readFile(t, withFile)
 	if !strings.Contains(withLog, marker) || !strings.Contains(withLog, "goroutine") {
-		t.Fatalf("with dup2: durable log is missing the runtime traceback:\n%s", withLog)
-	}
-	if strings.Contains(withDiscardedFd, marker) {
-		t.Fatalf("with dup2: traceback leaked to the discarded fd instead of the file:\n%s", withDiscardedFd)
+		t.Fatalf("with redirect: durable log is missing the runtime traceback:\n%s", withLog)
 	}
 
-	// (B2) WITHOUT dup2: the traceback exists ONLY on the fd the sandbox throws
-	// away. No durable file receives it — this is exactly the diagnostic that is
-	// lost in production without the dup2.
+	// (B2) WITHOUT the redirect: the traceback exists ONLY on the fd the sandbox
+	// throws away. No durable file receives it — this is exactly the diagnostic
+	// that is lost in production without setLogPath's SetCrashOutput.
 	if !strings.Contains(withoutDiscardedFd, marker) {
-		t.Fatalf("without dup2: expected the traceback on fd 2, got:\n%s", withoutDiscardedFd)
+		t.Fatalf("without redirect: expected the traceback on fd 2, got:\n%s", withoutDiscardedFd)
 	}
 	if data, err := os.ReadFile(withoutFile); err == nil && strings.Contains(string(data), marker) {
-		t.Fatalf("without dup2: durable file unexpectedly captured the traceback:\n%s", data)
+		t.Fatalf("without redirect: durable file unexpectedly captured the traceback:\n%s", data)
 	}
 }
 
