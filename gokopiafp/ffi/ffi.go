@@ -23,15 +23,13 @@
 //	  goroutine; the callee must be thread-safe). Events are JSON with a
 //	  "kind" field, e.g. {"kind":"snapshot.completed",…}.
 //
-// Two auxiliary controls sit outside that core ABI:
+// One auxiliary control sits outside that core ABI:
 //
 //	void    kfp_set_log_path(const char* path)
-//	  Point the durable log at an app-group file; also captures fatal Go
-//	  runtime tracebacks there.
-//
-//	void    kfp_set_logging_enabled(int enabled)
-//	  Turn durable logging (stats events + diagnostics) on/off at runtime.
-//	  Swift enables it in debug builds; release builds stay quiet unless asked.
+//	  Enable/disable durable logging. A non-empty path points the durable log
+//	  (stats events + diagnostics) at that app-group file and captures fatal Go
+//	  runtime tracebacks there; an empty path disables logging by routing the
+//	  standard logger to io.Discard.
 package main
 
 /*
@@ -49,6 +47,7 @@ static void kfp_invoke_event_cb(kfp_event_cb cb, const char* json) {
 import "C"
 
 import (
+	"io"
 	"log"
 	"os"
 	"runtime/debug"
@@ -56,7 +55,6 @@ import (
 	"unsafe"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
-	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 var (
@@ -74,12 +72,19 @@ func kfp_set_log_path(path *C.char) { setLogPath(C.GoString(path)) }
 
 // setLogPath is the Go-typed body of kfp_set_log_path, split out so tests can
 // exercise it directly (import "C" is not allowed in _test.go, so a *C.char
-// entry point cannot be called from a test). It points the standard logger at
-// the durable app-group log file and, via debug.SetCrashOutput, sends the Go
-// runtime's fatal tracebacks (unrecovered/background-goroutine panics,
-// runtime.throw) there too — a sandboxed appex otherwise discards fd 2, losing
-// the only forensic record of such a crash.
+// entry point cannot be called from a test). A non-empty path points the
+// standard logger at the durable app-group log file and, via
+// debug.SetCrashOutput, sends the Go runtime's fatal tracebacks
+// (unrecovered/background-goroutine panics, runtime.throw) there too — a
+// sandboxed appex otherwise discards fd 2, losing the only forensic record of
+// such a crash. An empty path disables logging by routing the standard logger
+// to io.Discard.
 func setLogPath(p string) {
+	if p == "" {
+		log.SetOutput(io.Discard)
+		return
+	}
+
 	file, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o666)
 	if err != nil {
 		// Logging is optional; a log we can't open must not take the extension
@@ -88,10 +93,8 @@ func setLogPath(p string) {
 		return
 	}
 
-	// Direct normal log output (stats events + freeform diagnostics) to the
-	// file, but through the logging gate so kfp_set_logging_enabled(0) silences
-	// it without reopening anything.
-	log.SetOutput(stats.GatedWriter{W: file})
+	// Direct normal log output (stats events + freeform diagnostics) to the file.
+	log.SetOutput(file)
 
 	// Also direct unhandled runtime panic output to the same file, unconditionally
 	// (a crash is always worth recording). Available in Go 1.23+.
@@ -99,9 +102,6 @@ func setLogPath(p string) {
 		log.Printf("failed to set crash output: %v", err)
 	}
 }
-
-//export kfp_set_logging_enabled
-func kfp_set_logging_enabled(enabled C.int) { stats.SetLoggingEnabled(enabled != 0) }
 
 //export kfp_call
 func kfp_call(requestJSON *C.char) (out *C.char) {

@@ -379,29 +379,25 @@ func TestSnapshotStatsLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Capture the durable log through the same GatedWriter the FFI installs.
+	// Route the durable log at a buffer, as the FFI does with a log path set.
 	var buf bytes.Buffer
 
 	oldOut, oldFlags := log.Writer(), log.Flags()
-	log.SetOutput(stats.GatedWriter{W: &buf})
+	log.SetOutput(&buf)
 	log.SetFlags(0)
-
-	stats.SetLoggingEnabled(true)
 
 	t.Cleanup(func() {
 		log.SetOutput(oldOut)
 		log.SetFlags(oldFlags)
-		stats.SetLoggingEnabled(false)
 	})
 
 	rec := stats.New()
-	rec.CaptureForTest()
 
 	if _, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "unit-test", rec); err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 
-	agg := statstest.Aggregates(rec.Captured())
+	agg := statstest.Aggregates(&buf)
 	if agg["snapshot"].Count != 1 {
 		t.Errorf("snapshot aggregate count = %d, want 1", agg["snapshot"].Count)
 	}
@@ -411,7 +407,7 @@ func TestSnapshotStatsLogged(t *testing.T) {
 	}
 
 	out := buf.String()
-	if !strings.Contains(out, "stats snapshot") || !strings.Contains(out, `"trigger": "unit-test"`) {
-		t.Errorf("log missing pretty-printed snapshot event: %q", out)
+	if !strings.Contains(out, "stats snapshot") || !strings.Contains(out, `"trigger":"unit-test"`) {
+		t.Errorf("log missing snapshot event line: %q", out)
 	}
 }

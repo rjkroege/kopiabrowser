@@ -22,11 +22,13 @@ package session
 // which reparent_test.go already covers at the op layer.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"sort"
 	"strings"
@@ -455,4 +457,24 @@ func splitPath(p string) []string {
 		}
 	}
 	return out
+}
+
+// captureStatsLog routes the standard logger (where the Recorder writes its
+// event lines) at a buffer for the duration of the test, so tests can fold the
+// events with stats/statstest.Aggregates. It mutates process-global state, so
+// callers must not run in parallel.
+func captureStatsLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	oldOut, oldFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+	})
+
+	return &buf
 }

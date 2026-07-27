@@ -27,9 +27,6 @@ func retargetSession(t *testing.T, m *Manager, handle uint64) *Session {
 	s.source = fmt.Sprintf("test@kopiabrowser:/p7/%s-%d", strings.ReplaceAll(t.Name(), "/", "_"), time.Now().UnixNano())
 	s.deb = newDebouncer(30*time.Millisecond, 500*time.Millisecond, s.doSnapshot)
 
-	// Retain the event stream so tests can assert on it via stats/statstest.
-	s.rec.CaptureForTest()
-
 	return s
 }
 

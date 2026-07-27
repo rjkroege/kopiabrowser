@@ -52,6 +52,8 @@ func TestIntraDomainReparentNeedsNoMaterialization(t *testing.T) {
 	// from firing on its own.
 	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
 
+	statsLog := captureStatsLog(t)
+
 	root := enumerate(t, m, handle, "root")
 
 	docsID := root["docs"].ID
@@ -85,7 +87,7 @@ func TestIntraDomainReparentNeedsNoMaterialization(t *testing.T) {
 	}
 
 	// No materialization: kfp_read (fetchContents) was never invoked ...
-	if agg := statstest.Aggregates(s.rec.Captured())["fetch"]; agg.Count != 0 {
+	if agg := statstest.Aggregates(statsLog)["fetch"]; agg.Count != 0 {
 		t.Errorf("fetch events = %d; an in-domain reparent must materialize nothing", agg.Count)
 	}
 	// ... and the snapshot opened/hashed no file content, reusing by reference.

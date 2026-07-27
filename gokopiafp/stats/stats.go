@@ -1,66 +1,30 @@
 // Package stats is the KopiaBrowser observability subsystem (design.md §9.1).
-// A Recorder writes each strongly-typed Event as pretty-printed JSON to the
+// A Recorder writes each strongly-typed Event as a single JSON line to the
 // standard library logger — the same destination as freeform diagnostics, which
 // the FFI's kfp_set_log_path points at the durable app-group log file.
 //
-// Logging is optional (SetLoggingEnabled, exposed to Swift as
-// kfp_set_logging_enabled). The default is compiled in: on for debug builds
-// (`-tags debug`), off otherwise, and overridable at process start with the
-// KOPIAFP_LOGGING environment variable.
+// Logging is optional, and controlled entirely by that log path: pointing
+// kfp_set_log_path at a file enables durable logging; passing "" disables it by
+// routing the standard logger to io.Discard. The stats package itself keeps no
+// enable/disable flag — Record always emits to the standard logger, and the log
+// destination decides whether anything is written.
 //
 // The per-kind aggregation that will back the app-UI `stats.get` op (design
 // §9.1) is not built yet and will be reworked when that UI lands, so it does
 // not live here: the production Recorder never aggregates and retains nothing.
-// Tests that need to inspect the event stream turn on capture (CaptureForTest)
-// and fold the events with the test-only package stats/statstest.
+// Tests that need to inspect the event stream fold the logged lines with the
+// test-only package stats/statstest.
 package stats
 
 import (
 	"encoding/json"
-	"io"
 	"log"
-	"os"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// loggingEnabled gates all standard-logger output (both events and freeform
-// diagnostics, via GatedWriter). Its default comes from the build-tag const
-// defaultLogging; init lets KOPIAFP_LOGGING override it, and Swift toggles it
-// at runtime through the FFI.
-var loggingEnabled atomic.Bool
-
-func init() {
-	if v, ok := os.LookupEnv("KOPIAFP_LOGGING"); ok {
-		loggingEnabled.Store(v == "1" || v == "true")
-		return
-	}
-
-	loggingEnabled.Store(defaultLogging)
-}
-
-// SetLoggingEnabled turns durable logging on or off at runtime.
-func SetLoggingEnabled(on bool) { loggingEnabled.Store(on) }
-
-// GatedWriter wraps an io.Writer so writes are silently dropped while logging
-// is disabled. The FFI points the standard logger at GatedWriter{durable log
-// file}, so the single loggingEnabled flag gates both event and freeform
-// output. Fatal runtime tracebacks (debug.SetCrashOutput) bypass this and write
-// to the file unconditionally — a crash is always worth recording.
-type GatedWriter struct{ W io.Writer }
-
-func (g GatedWriter) Write(p []byte) (int, error) {
-	if !loggingEnabled.Load() {
-		return len(p), nil
-	}
-
-	return g.W.Write(p)
-}
-
 // Event is a strongly-typed statistics event. The implementations are the
-// concrete Event structs in this package; Kind names the event for the log
-// header and for test-only aggregation (stats/statstest).
+// concrete Event structs in this package; Kind names the event, prefixing its
+// logged line so a reader can recover the concrete type (stats/statstest).
 type Event interface {
 	Kind() string
 }
@@ -150,14 +114,9 @@ func (ConflictEvent) Kind() string { return "conflict" }
 // --- recorder -----------------------------------------------------------------
 
 // Recorder writes events to the standard logger. A nil *Recorder is valid and
-// inert, so instrumentation call sites need no guards. In production it retains
-// nothing; tests may enable capture to inspect the event stream.
-type Recorder struct {
-	capture atomic.Bool
-
-	mu       sync.Mutex
-	captured []Event
-}
+// inert, so instrumentation call sites need no guards. It retains nothing; the
+// logged lines are the only record.
+type Recorder struct{}
 
 // New returns a ready Recorder. Events log through the standard library logger,
 // so there is no file to open and nothing to close.
@@ -165,55 +124,20 @@ func New() *Recorder {
 	return &Recorder{}
 }
 
-// Record writes e as pretty-printed JSON to the standard logger when logging is
-// enabled, and retains it when capture is on (tests only).
+// Record writes e as a single JSON line to the standard logger, prefixed by its
+// Kind so a reader can recover the concrete type (stats/statstest). Whether the
+// emitted line is durably recorded depends on the standard logger's
+// destination, which the FFI sets from the log path (a file to log, io.Discard
+// to stay quiet).
 func (r *Recorder) Record(e Event) {
 	if r == nil {
 		return
 	}
 
-	if r.capture.Load() {
-		r.mu.Lock()
-		r.captured = append(r.captured, e)
-		r.mu.Unlock()
-	}
-
-	if !loggingEnabled.Load() {
-		return
-	}
-
-	data, err := json.MarshalIndent(e, "", "  ")
+	data, err := json.Marshal(e)
 	if err != nil {
 		return // typed events are always marshalable; belt and suspenders
 	}
 
-	log.Printf("stats %s\n%s", e.Kind(), data)
-}
-
-// CaptureForTest makes the Recorder retain every subsequently recorded event
-// for inspection via Captured. It is off by default — the production Recorder
-// retains nothing — and is meant for tests, which fold the captured events with
-// the stats/statstest package.
-func (r *Recorder) CaptureForTest() {
-	if r == nil {
-		return
-	}
-
-	r.capture.Store(true)
-}
-
-// Captured returns a copy of the events recorded since CaptureForTest was
-// called (nil if capture was never enabled).
-func (r *Recorder) Captured() []Event {
-	if r == nil {
-		return nil
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	out := make([]Event, len(r.captured))
-	copy(out, r.captured)
-
-	return out
+	log.Printf("stats %s %s", e.Kind(), data)
 }

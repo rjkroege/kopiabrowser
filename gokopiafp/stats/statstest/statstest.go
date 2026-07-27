@@ -1,6 +1,6 @@
-// Package statstest is test-only support for folding a stats.Recorder's
-// captured events into per-kind aggregates. It is imported only from _test.go
-// files, so it is never linked into the shipped extension.
+// Package statstest is test-only support for folding a stats.Recorder's logged
+// events into per-kind aggregates. It is imported only from _test.go files, so
+// it is never linked into the shipped extension.
 //
 // The production Recorder only logs (design §9.1); the per-kind summary that
 // will back the app-UI `stats.get` op is unbuilt and will be reworked when that
@@ -8,21 +8,37 @@
 // counts and short-circuit sums exercise it.
 package statstest
 
-import "github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"strings"
 
-// Aggregate summarizes all captured events of one kind: how many occurred and
-// the running total of each numeric field.
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+)
+
+// Aggregate summarizes all logged events of one kind: how many occurred and the
+// running total of each numeric field.
 type Aggregate struct {
 	Count int64
 	Sums  map[string]float64
 }
 
-// Aggregates folds captured events (stats.Recorder.Captured) into per-kind
-// counts and numeric-field sums.
-func Aggregates(events []stats.Event) map[string]Aggregate {
+// Aggregates folds a captured stats log — the standard-logger output the
+// Recorder writes (one `stats <kind> <json>` line per event) — into per-kind
+// counts and numeric-field sums. Every line that decodes into an Event is
+// counted; anything else (freeform diagnostics) is ignored. The buffer is read
+// non-destructively, so it may be aggregated more than once.
+func Aggregates(buf *bytes.Buffer) map[string]Aggregate {
 	out := map[string]Aggregate{}
 
-	for _, e := range events {
+	sc := bufio.NewScanner(bytes.NewReader(buf.Bytes()))
+	for sc.Scan() {
+		e, ok := decode(sc.Text())
+		if !ok {
+			continue
+		}
+
 		a, ok := out[e.Kind()]
 		if !ok {
 			a = Aggregate{Sums: map[string]float64{}}
@@ -34,6 +50,65 @@ func Aggregates(events []stats.Event) map[string]Aggregate {
 	}
 
 	return out
+}
+
+// decode parses one logged line of the form `stats <kind> <json>` back into the
+// concrete Event its kind names. Lines without the marker, or whose payload does
+// not unmarshal, are reported as non-events.
+func decode(line string) (stats.Event, bool) {
+	i := strings.Index(line, "stats ")
+	if i < 0 {
+		return nil, false
+	}
+
+	kind, data, ok := strings.Cut(line[i+len("stats "):], " ")
+	if !ok {
+		return nil, false
+	}
+
+	raw := []byte(data)
+
+	// Decode into the concrete struct the kind names, returning it as a value
+	// (not a pointer) so it matches fold's type switch.
+	switch kind {
+	case "snapshot":
+		var e stats.SnapshotEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "store":
+		var e stats.StoreEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "reconcile":
+		var e stats.ReconcileEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "poll":
+		var e stats.PollEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "rebase":
+		var e stats.RebaseEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "fetch":
+		var e stats.FetchEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "conflict":
+		var e stats.ConflictEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	}
+
+	return nil, false
 }
 
 // fold adds e's numeric fields into sums. Kinds with no numeric fields

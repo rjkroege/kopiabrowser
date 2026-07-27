@@ -60,6 +60,8 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 	s := retargetSession(t, m, handle)
 	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot) // snapshot manually
 
+	statsLog := captureStatsLog(t)
+
 	// Create a local file and snapshot it into the throwaway source's history.
 	tmp := writeTemp(t, "put me back\n")
 	created := putResult(t, call(t, m, map[string]any{
@@ -82,7 +84,7 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		t.Fatal("historical file has no ObjectID version")
 	}
 
-	fetchBefore := statstest.Aggregates(s.rec.Captured())["fetch"].Count
+	fetchBefore := statstest.Aggregates(statsLog)["fetch"].Count
 
 	graft := putResult(t, call(t, m, map[string]any{
 		"op": "history.putback", "handle": handle,
@@ -103,7 +105,7 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 	if rec, _ := s.st.Get(graft.ID); rec.Dirty || rec.ContentFile != "" {
 		t.Errorf("grafted record materialized content: %+v", rec)
 	}
-	if got := statstest.Aggregates(s.rec.Captured())["fetch"].Count; got != fetchBefore {
+	if got := statstest.Aggregates(statsLog)["fetch"].Count; got != fetchBefore {
 		t.Errorf("fetch events = %d (was %d); put-back must materialize nothing", got, fetchBefore)
 	}
 
