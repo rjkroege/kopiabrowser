@@ -15,6 +15,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats/statstest"
 )
 
 // seedSnapshotDir creates content under root and snapshots the (throwaway)
@@ -80,7 +82,7 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		t.Fatal("historical file has no ObjectID version")
 	}
 
-	fetchBefore := s.rec.Aggregates()["fetch"].Count
+	fetchBefore := statstest.Aggregates(s.rec.Captured())["fetch"].Count
 
 	graft := putResult(t, call(t, m, map[string]any{
 		"op": "history.putback", "handle": handle,
@@ -101,7 +103,7 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 	if rec, _ := s.st.Get(graft.ID); rec.Dirty || rec.ContentFile != "" {
 		t.Errorf("grafted record materialized content: %+v", rec)
 	}
-	if got := s.rec.Aggregates()["fetch"].Count; got != fetchBefore {
+	if got := statstest.Aggregates(s.rec.Captured())["fetch"].Count; got != fetchBefore {
 		t.Errorf("fetch events = %d (was %d); put-back must materialize nothing", got, fetchBefore)
 	}
 

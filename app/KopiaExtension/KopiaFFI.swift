@@ -120,8 +120,7 @@ public enum KopiaFFI {
     }
 
     /// Turn durable Go-side logging (stats events + diagnostics) on or off. The
-    /// shipped extension defaults to off; debug builds enable it. Aggregates
-    /// served by `stats.get` are unaffected either way.
+    /// shipped extension defaults to off; debug builds enable it.
     public static func setLoggingEnabled(_ enabled: Bool) {
         kfp_set_logging_enabled(enabled ? 1 : 0)
     }

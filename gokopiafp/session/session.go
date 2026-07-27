@@ -375,7 +375,10 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 	case "history.putback":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBack(ctx, req.Args) })
 	case "stats.get":
-		return m.withSession(req.Handle, func(s *Session) []byte { return okResponse(map[string]any{"aggregates": s.rec.Aggregates()}) })
+		// Placeholder pending the app-UI stats dashboard (design §9.1): the
+		// per-kind aggregation is unbuilt and will be reworked when that UI
+		// lands, so the op currently reports no aggregates. The ABI stays put.
+		return m.withSession(req.Handle, func(s *Session) []byte { return okResponse(map[string]any{"aggregates": map[string]any{}}) })
 	case "request.cancel":
 		return m.opRequestCancel(req.Args)
 	case "repo.poll":

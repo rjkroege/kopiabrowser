@@ -1,10 +1,10 @@
 package stats
 
-// White-box tests for Recorder and the logging gate. Three concerns:
-// (1) events are collected correctly (per-kind Count/Last/Sums, nil-receiver
-// safety, concurrency); (2) each typed event's accumulate folds the right
-// numeric fields; (3) the logging gate controls durable output without
-// affecting aggregation, and emitted events are pretty-printed JSON.
+// White-box tests for Recorder and the logging gate. Two concerns:
+// (1) event capture (opt-in retention for tests, nil-receiver safety,
+// concurrency); (2) the logging gate controls durable output, and emitted
+// events are pretty-printed JSON. Per-kind aggregation is tested separately in
+// stats/statstest.
 //
 // These tests mutate process-global state (the loggingEnabled flag and the
 // standard logger's output), so none of them use t.Parallel.
@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // captureLog routes the standard logger through a GatedWriter at a buffer with
@@ -40,51 +39,57 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &buf
 }
 
-// --- collection correctness ---------------------------------------------------
+// --- capture ------------------------------------------------------------------
 
-// A recorder counts events per kind and stamps Last; distinct kinds do not
-// bleed into one another.
-func TestRecordCountsPerKind(t *testing.T) {
-	r := New()
-
-	before := time.Now().UTC()
-	r.Record(FetchEvent{Bytes: 10})
-	r.Record(FetchEvent{Bytes: 20})
-	r.Record(PollEvent{Count: 1})
-	after := time.Now().UTC()
-
-	agg := r.Aggregates()
-	if got := agg["fetch"].Count; got != 2 {
-		t.Errorf("fetch count = %d, want 2", got)
-	}
-	if got := agg["poll"].Count; got != 1 {
-		t.Errorf("poll count = %d, want 1", got)
-	}
-	if _, ok := agg["never"]; ok {
-		t.Errorf("unrecorded kind present in aggregates")
-	}
-
-	last := agg["fetch"].Last
-	if last.Before(before) || last.After(after) {
-		t.Errorf("fetch Last = %v, want within [%v, %v]", last, before, after)
-	}
-}
-
-// A nil *Recorder is documented as valid and inert: Record drops, Aggregates is
-// nil. Guards at call sites depend on this.
+// A nil *Recorder is documented as valid and inert: Record drops, Captured is
+// nil, CaptureForTest is a no-op. Guards at call sites depend on this.
 func TestNilRecorderIsInert(t *testing.T) {
 	var r *Recorder
 
+	r.CaptureForTest()             // must not panic
 	r.Record(FetchEvent{Bytes: 1}) // must not panic
-	if got := r.Aggregates(); got != nil {
-		t.Errorf("nil Aggregates = %v, want nil", got)
+	if got := r.Captured(); got != nil {
+		t.Errorf("nil Captured = %v, want nil", got)
 	}
 }
 
-// Record is mutex-guarded; under -race, concurrent writers must still produce an
-// exact total count and sum with no lost updates.
+// Capture is off by default: a Recorder retains nothing unless asked.
+func TestCaptureOffByDefault(t *testing.T) {
+	r := New()
+
+	r.Record(FetchEvent{Bytes: 1})
+
+	if got := r.Captured(); len(got) != 0 {
+		t.Errorf("default Captured = %v, want empty", got)
+	}
+}
+
+// With capture on, Record retains each event in order, preserving its concrete
+// type and fields.
+func TestCaptureRetainsEvents(t *testing.T) {
+	r := New()
+	r.CaptureForTest()
+
+	r.Record(SnapshotEvent{Trigger: "a", FilesHashed: 3})
+	r.Record(FetchEvent{Bytes: 20})
+
+	got := r.Captured()
+	if len(got) != 2 {
+		t.Fatalf("Captured len = %d, want 2", len(got))
+	}
+	if se, ok := got[0].(SnapshotEvent); !ok || se.FilesHashed != 3 {
+		t.Errorf("event 0 = %#v, want SnapshotEvent{FilesHashed:3}", got[0])
+	}
+	if fe, ok := got[1].(FetchEvent); !ok || fe.Bytes != 20 {
+		t.Errorf("event 1 = %#v, want FetchEvent{Bytes:20}", got[1])
+	}
+}
+
+// Record is safe under concurrent writers with capture on: every event is
+// retained exactly once.
 func TestRecordConcurrent(t *testing.T) {
 	r := New()
+	r.CaptureForTest()
 
 	const goroutines, per = 8, 100
 
@@ -100,70 +105,23 @@ func TestRecordConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 
-	agg := r.Aggregates()
-	if got, want := agg["store"].Count, int64(goroutines*per); got != want {
-		t.Errorf("count = %d, want %d", got, want)
-	}
-	if got, want := agg["store"].Sums["batch"], float64(goroutines*per); got != want {
-		t.Errorf("sum = %v, want %v", got, want)
+	if got, want := len(r.Captured()), goroutines*per; got != want {
+		t.Errorf("captured = %d, want %d", got, want)
 	}
 }
 
-// --- accumulate correctness ---------------------------------------------------
-
-// Each event's accumulate folds exactly its numeric fields into the per-kind
-// sums, additively across events.
-func TestAccumulateSnapshotSums(t *testing.T) {
+// Captured returns an independent copy: mutating it must not corrupt the
+// recorder's retained slice.
+func TestCapturedReturnsIndependentCopy(t *testing.T) {
 	r := New()
+	r.CaptureForTest()
+	r.Record(FetchEvent{Bytes: 1})
 
-	r.Record(SnapshotEvent{Trigger: "a", FilesHashed: 3, FilesReused: 10, DurationMs: 100})
-	r.Record(SnapshotEvent{Trigger: "b", FilesHashed: 4, FilesReused: 5, DurationMs: 50})
+	first := r.Captured()
+	first[0] = FetchEvent{Bytes: 999}
 
-	sums := r.Aggregates()["snapshot"].Sums
-	for k, want := range map[string]float64{
-		"files_hashed": 7,
-		"files_reused": 15,
-		"duration_ms":  150,
-		"clean_opens":  0,
-	} {
-		if sums[k] != want {
-			t.Errorf("sum[%q] = %v, want %v", k, sums[k], want)
-		}
-	}
-}
-
-// Events with no numeric fields still count but contribute no sums.
-func TestAccumulateNoNumericFields(t *testing.T) {
-	r := New()
-
-	r.Record(ReconcileEvent{Result: "orphan", Content: "x.1"})
-
-	a := r.Aggregates()["reconcile"]
-	if a.Count != 1 {
-		t.Errorf("reconcile count = %d, want 1", a.Count)
-	}
-	if len(a.Sums) != 0 {
-		t.Errorf("reconcile sums = %v, want empty", a.Sums)
-	}
-}
-
-// Aggregates returns a deep copy: mutating the result must not corrupt the
-// recorder's internal state, and repeated calls are independent.
-func TestAggregatesReturnsIndependentCopy(t *testing.T) {
-	r := New()
-
-	r.Record(StoreEvent{Op: "drain", Batch: 5})
-
-	first := r.Aggregates()
-	first["store"].Sums["batch"] = 999 // mutate the returned Sums map
-	first["injected"] = Aggregate{}    // mutate the returned top-level map
-
-	second := r.Aggregates()
-	if second["store"].Sums["batch"] != 5 {
-		t.Errorf("internal sum corrupted by caller mutation: %v", second["store"].Sums["batch"])
-	}
-	if _, ok := second["injected"]; ok {
-		t.Errorf("caller-injected key leaked into recorder state")
+	if second := r.Captured(); second[0].(FetchEvent).Bytes != 1 {
+		t.Errorf("internal slice corrupted by caller mutation: %v", second[0])
 	}
 }
 
@@ -185,7 +143,6 @@ func TestRecordLogsPrettyJSON(t *testing.T) {
 		t.Errorf("output is not pretty-printed JSON: %q", out)
 	}
 
-	// The JSON payload (everything after the header line) is valid.
 	payload := strings.TrimPrefix(out, "stats snapshot\n")
 	var m map[string]any
 	if err := json.Unmarshal([]byte(payload), &m); err != nil {
@@ -196,7 +153,7 @@ func TestRecordLogsPrettyJSON(t *testing.T) {
 	}
 }
 
-// With logging off, Record writes nothing to the logger but still aggregates.
+// With logging off, Record writes nothing to the logger but still captures.
 func TestRecordSilentWhenLoggingDisabled(t *testing.T) {
 	var buf bytes.Buffer
 
@@ -210,13 +167,14 @@ func TestRecordSilentWhenLoggingDisabled(t *testing.T) {
 	})
 
 	r := New()
+	r.CaptureForTest()
 	r.Record(SnapshotEvent{Trigger: "quiet", FilesHashed: 2})
 
 	if buf.Len() != 0 {
 		t.Errorf("logging disabled but wrote: %q", buf.String())
 	}
-	if got := r.Aggregates()["snapshot"].Count; got != 1 {
-		t.Errorf("aggregation gated by logging flag: count = %d, want 1", got)
+	if got := len(r.Captured()); got != 1 {
+		t.Errorf("capture gated by logging flag: captured = %d, want 1", got)
 	}
 }
 

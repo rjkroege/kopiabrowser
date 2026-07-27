@@ -19,6 +19,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats/statstest"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
@@ -394,12 +395,13 @@ func TestSnapshotStatsLogged(t *testing.T) {
 	})
 
 	rec := stats.New()
+	rec.CaptureForTest()
 
 	if _, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "unit-test", rec); err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
 
-	agg := rec.Aggregates()
+	agg := statstest.Aggregates(rec.Captured())
 	if agg["snapshot"].Count != 1 {
 		t.Errorf("snapshot aggregate count = %d, want 1", agg["snapshot"].Count)
 	}

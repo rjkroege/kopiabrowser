@@ -103,8 +103,7 @@ log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info --
   default only in debug builds** (`#if DEBUG`); release builds start silent.
   A Go build with `-tags debug` also defaults it on, and setting the
   `KOPIAFP_LOGGING=1` (or `=0`) environment variable overrides the default at
-  process start — handy for `go test` and CLI tooling. Turning logging off
-  never affects the aggregates served by the `stats.get` op.
+  process start — handy for `go test` and CLI tooling.
 
 ### System FileProvider machinery
 
@@ -255,15 +254,13 @@ go run ./cmd/kvdump -store … -meta
 
 Implementation `gokopiafp/stats/`. Each event is a strongly-typed Go struct
 (one type per kind: `SnapshotEvent`, `StoreEvent`, `ReconcileEvent`,
-`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`) that folds its
-numeric fields into per-kind in-memory aggregates served by the `stats.get`
-FFI op (app-UI summary, later stage).
+`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`).
 
 When logging is enabled (§2 — on by default in debug builds), each event is
-also written to the standard Go logger as a **pretty-printed JSON block**,
-preceded by a `stats <kind>` header line, into the shared extension log. There
-is **no separate `events.ndjson` and no size rotation** — the OS/logging layer
-owns the file's lifetime. A single event looks like:
+written to the standard Go logger as a **pretty-printed JSON block**, preceded
+by a `stats <kind>` header line, into the shared extension log. There is **no
+separate `events.ndjson` and no size rotation** — the OS/logging layer owns the
+file's lifetime. A single event looks like:
 
 ```
 2026/07/26 12:00:01 stats snapshot
@@ -289,6 +286,14 @@ Current kinds and fields:
 | `poll` | `count`, `added`, `removed`, `ms`, `time` — one per manifest poll |
 | `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
 | `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
+
+**Per-kind aggregation is not in production.** The `stats.get` FFI op is a
+placeholder that returns no aggregates: the app-UI summary it will feed (design
+§9.1) is unbuilt and will be reworked when that UI lands. Until then the folding
+logic lives in the test-only package `gokopiafp/stats/statstest` (imported only
+from `_test.go`, never linked into the shipped extension), where tests capture a
+recorder's events (`Recorder.CaptureForTest` / `Captured`) and assert on counts
+and short-circuit sums.
 
 `tools/statsview.sh` parses those JSON blocks out of the extension log
 (injecting `kind` and the log timestamp as `logtime`), so it now takes the

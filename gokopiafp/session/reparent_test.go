@@ -15,6 +15,8 @@ package session
 import (
 	"testing"
 	"time"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats/statstest"
 )
 
 // fileVersion walks name-path from startDir via the enumerate op (directory
@@ -83,7 +85,7 @@ func TestIntraDomainReparentNeedsNoMaterialization(t *testing.T) {
 	}
 
 	// No materialization: kfp_read (fetchContents) was never invoked ...
-	if agg := s.rec.Aggregates()["fetch"]; agg.Count != 0 {
+	if agg := statstest.Aggregates(s.rec.Captured())["fetch"]; agg.Count != 0 {
 		t.Errorf("fetch events = %d; an in-domain reparent must materialize nothing", agg.Count)
 	}
 	// ... and the snapshot opened/hashed no file content, reusing by reference.

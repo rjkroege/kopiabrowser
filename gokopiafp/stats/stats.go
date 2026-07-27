@@ -1,15 +1,18 @@
 // Package stats is the KopiaBrowser observability subsystem (design.md §9.1).
-// A Recorder folds strongly-typed Events into per-kind in-memory aggregates
-// (served by the `stats.get` FFI op) and, when logging is enabled, writes each
-// event as pretty-printed JSON to the standard library logger — the same
-// destination as freeform diagnostics, which the FFI's kfp_set_log_path points
-// at the durable app-group log file.
+// A Recorder writes each strongly-typed Event as pretty-printed JSON to the
+// standard library logger — the same destination as freeform diagnostics, which
+// the FFI's kfp_set_log_path points at the durable app-group log file.
 //
 // Logging is optional (SetLoggingEnabled, exposed to Swift as
 // kfp_set_logging_enabled). The default is compiled in: on for debug builds
 // (`-tags debug`), off otherwise, and overridable at process start with the
-// KOPIAFP_LOGGING environment variable. Aggregation is never gated — stats.get
-// reflects every recorded event regardless of the logging flag.
+// KOPIAFP_LOGGING environment variable.
+//
+// The per-kind aggregation that will back the app-UI `stats.get` op (design
+// §9.1) is not built yet and will be reworked when that UI lands, so it does
+// not live here: the production Recorder never aggregates and retains nothing.
+// Tests that need to inspect the event stream turn on capture (CaptureForTest)
+// and fold the events with the test-only package stats/statstest.
 package stats
 
 import (
@@ -37,8 +40,7 @@ func init() {
 	loggingEnabled.Store(defaultLogging)
 }
 
-// SetLoggingEnabled turns durable logging on or off at runtime. Aggregation is
-// unaffected — stats.get always reflects every recorded event.
+// SetLoggingEnabled turns durable logging on or off at runtime.
 func SetLoggingEnabled(on bool) { loggingEnabled.Store(on) }
 
 // GatedWriter wraps an io.Writer so writes are silently dropped while logging
@@ -57,22 +59,11 @@ func (g GatedWriter) Write(p []byte) (int, error) {
 }
 
 // Event is a strongly-typed statistics event. The implementations are the
-// concrete *Event structs in this package; unexported interface methods seal
-// the set so only stats knows how to fold an event. accumulate adds the event's
-// numeric fields to the running per-kind aggregate.
+// concrete Event structs in this package; Kind names the event for the log
+// header and for test-only aggregation (stats/statstest).
 type Event interface {
-	kind() string
-	accumulate(*Aggregate)
+	Kind() string
 }
-
-// Aggregate summarizes all events of one kind (backs `stats.get`).
-type Aggregate struct {
-	Count int64              `json:"count"`
-	Sums  map[string]float64 `json:"sums,omitempty"`
-	Last  time.Time          `json:"last"`
-}
-
-func (a *Aggregate) add(field string, v float64) { a.Sums[field] += v }
 
 // --- event types --------------------------------------------------------------
 
@@ -90,15 +81,7 @@ type SnapshotEvent struct {
 	Err         string `json:"err,omitempty"`
 }
 
-func (SnapshotEvent) kind() string { return "snapshot" }
-
-func (e SnapshotEvent) accumulate(a *Aggregate) {
-	a.add("duration_ms", float64(e.DurationMs))
-	a.add("files_reused", float64(e.FilesReused))
-	a.add("files_hashed", float64(e.FilesHashed))
-	a.add("clean_opens", float64(e.CleanOpens))
-	a.add("skipped", float64(e.Skipped))
-}
+func (SnapshotEvent) Kind() string { return "snapshot" }
 
 // StoreEvent records a bbolt drain batch (store.go).
 type StoreEvent struct {
@@ -107,9 +90,7 @@ type StoreEvent struct {
 	Err   string `json:"err,omitempty"`
 }
 
-func (StoreEvent) kind() string { return "store" }
-
-func (e StoreEvent) accumulate(a *Aggregate) { a.add("batch", float64(e.Batch)) }
+func (StoreEvent) Kind() string { return "store" }
 
 // ReconcileEvent records the outcome of the startup delta-content reconcile
 // pass for one file (store.go).
@@ -119,9 +100,7 @@ type ReconcileEvent struct {
 	Content string `json:"content,omitempty"`
 }
 
-func (ReconcileEvent) kind() string { return "reconcile" }
-
-func (ReconcileEvent) accumulate(*Aggregate) {}
+func (ReconcileEvent) Kind() string { return "reconcile" }
 
 // PollEvent records a manifest poll for external changes (snapshots.go).
 type PollEvent struct {
@@ -132,14 +111,7 @@ type PollEvent struct {
 	Time    time.Time `json:"time"`
 }
 
-func (PollEvent) kind() string { return "poll" }
-
-func (e PollEvent) accumulate(a *Aggregate) {
-	a.add("count", float64(e.Count))
-	a.add("added", float64(e.Added))
-	a.add("removed", float64(e.Removed))
-	a.add("ms", float64(e.Ms))
-}
+func (PollEvent) Kind() string { return "poll" }
 
 // RebaseEvent records a mutable-top fast-forward onto another client's snapshot
 // (snapshots.go, design Q3).
@@ -151,14 +123,7 @@ type RebaseEvent struct {
 	Conflicts int    `json:"conflicts"`
 }
 
-func (RebaseEvent) kind() string { return "rebase" }
-
-func (e RebaseEvent) accumulate(a *Aggregate) {
-	a.add("updated", float64(e.Updated))
-	a.add("added", float64(e.Added))
-	a.add("removed", float64(e.Removed))
-	a.add("conflicts", float64(e.Conflicts))
-}
+func (RebaseEvent) Kind() string { return "rebase" }
 
 // FetchEvent records one kfp_read content fetch (session.go). Err is the
 // negative read error code, or 0 on success.
@@ -171,12 +136,7 @@ type FetchEvent struct {
 	Ms     int64  `json:"ms"`
 }
 
-func (FetchEvent) kind() string { return "fetch" }
-
-func (e FetchEvent) accumulate(a *Aggregate) {
-	a.add("bytes", float64(e.Bytes))
-	a.add("ms", float64(e.Ms))
-}
+func (FetchEvent) Kind() string { return "fetch" }
 
 // ConflictEvent records an external snapshot that advanced the source while
 // local edits were pending (debounce.go, design Q8 last-writer-wins).
@@ -185,47 +145,38 @@ type ConflictEvent struct {
 	Trigger  string `json:"trigger"`
 }
 
-func (ConflictEvent) kind() string { return "conflict" }
-
-func (ConflictEvent) accumulate(*Aggregate) {}
+func (ConflictEvent) Kind() string { return "conflict" }
 
 // --- recorder -----------------------------------------------------------------
 
-// Recorder folds events into per-kind aggregates and logs them. A nil
-// *Recorder is valid and inert, so instrumentation call sites need no guards.
+// Recorder writes events to the standard logger. A nil *Recorder is valid and
+// inert, so instrumentation call sites need no guards. In production it retains
+// nothing; tests may enable capture to inspect the event stream.
 type Recorder struct {
-	mu  sync.Mutex
-	agg map[string]*Aggregate
+	capture atomic.Bool
+
+	mu       sync.Mutex
+	captured []Event
 }
 
 // New returns a ready Recorder. Events log through the standard library logger,
 // so there is no file to open and nothing to close.
 func New() *Recorder {
-	return &Recorder{agg: map[string]*Aggregate{}}
+	return &Recorder{}
 }
 
-// Record folds e into the aggregates and, when logging is enabled, writes it as
-// pretty-printed JSON to the standard logger.
+// Record writes e as pretty-printed JSON to the standard logger when logging is
+// enabled, and retains it when capture is on (tests only).
 func (r *Recorder) Record(e Event) {
 	if r == nil {
 		return
 	}
 
-	k := e.kind()
-
-	r.mu.Lock()
-
-	a := r.agg[k]
-	if a == nil {
-		a = &Aggregate{Sums: map[string]float64{}}
-		r.agg[k] = a
+	if r.capture.Load() {
+		r.mu.Lock()
+		r.captured = append(r.captured, e)
+		r.mu.Unlock()
 	}
-
-	a.Count++
-	a.Last = time.Now().UTC()
-	e.accumulate(a)
-
-	r.mu.Unlock()
 
 	if !loggingEnabled.Load() {
 		return
@@ -236,11 +187,24 @@ func (r *Recorder) Record(e Event) {
 		return // typed events are always marshalable; belt and suspenders
 	}
 
-	log.Printf("stats %s\n%s", k, data)
+	log.Printf("stats %s\n%s", e.Kind(), data)
 }
 
-// Aggregates returns a deep copy of the per-kind aggregates (backs `stats.get`).
-func (r *Recorder) Aggregates() map[string]Aggregate {
+// CaptureForTest makes the Recorder retain every subsequently recorded event
+// for inspection via Captured. It is off by default — the production Recorder
+// retains nothing — and is meant for tests, which fold the captured events with
+// the stats/statstest package.
+func (r *Recorder) CaptureForTest() {
+	if r == nil {
+		return
+	}
+
+	r.capture.Store(true)
+}
+
+// Captured returns a copy of the events recorded since CaptureForTest was
+// called (nil if capture was never enabled).
+func (r *Recorder) Captured() []Event {
 	if r == nil {
 		return nil
 	}
@@ -248,16 +212,8 @@ func (r *Recorder) Aggregates() map[string]Aggregate {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	out := make(map[string]Aggregate, len(r.agg))
-
-	for k, a := range r.agg {
-		sums := make(map[string]float64, len(a.Sums))
-		for sk, sv := range a.Sums {
-			sums[sk] = sv
-		}
-
-		out[k] = Aggregate{Count: a.Count, Sums: sums, Last: a.Last}
-	}
+	out := make([]Event, len(r.captured))
+	copy(out, r.captured)
 
 	return out
 }
