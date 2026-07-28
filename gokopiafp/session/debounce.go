@@ -4,10 +4,14 @@ package session
 // takes a single snapshot once the tree has been quiet for a short period,
 // with a hard cap so a steady trickle of edits still gets captured. The timer
 // lives here in Go (per the Q2 op table); Swift just performs mutations.
+//
+// All debounce state is owned by a single goroutine (run). Every external
+// interaction — a mutation, a close request, an in-flight snapshot finishing —
+// arrives as a message on a channel and is handled inside that goroutine's
+// select loop, so nothing needs a mutex.
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
@@ -19,43 +23,118 @@ const (
 )
 
 type debouncer struct {
-	mu         sync.Mutex
 	quiet      time.Duration
 	maxLatency time.Duration
+	fire       func(trigger string)
+
+	scheduleCh chan struct{}
+	closeCh    chan struct{}
+	fireDone   chan struct{}
+	done       chan struct{} // closed by run() right before it returns
+
+	// The fields below are touched only inside run() (and the helpers it
+	// calls, arm/startFire) — never from another goroutine — so they need no
+	// lock.
 	timer      *time.Timer
+	timerC     <-chan time.Time // nil while no timer is armed
 	firstDirty time.Time
 	running    bool
-	// pending records that a snapshot became due (a debounce timer fired, or a
-	// mutation scheduled) while one was already in flight. A snapshot upload can
-	// take minutes over a slow network; mutations made during that window must
-	// not be lost. It is coalesced into a single follow-up snapshot when the
-	// in-flight one finishes, no matter how many requests arrived meanwhile.
+	// pending records that a snapshot became due (a debounce timer fired)
+	// while one was already in flight. A snapshot upload can take minutes
+	// over a slow network; mutations made during that window must not be
+	// lost. It is coalesced into a single follow-up snapshot when the
+	// in-flight one finishes, no matter how many timers fired meanwhile.
 	pending bool
-	closed  bool
-	fire    func(trigger string)
-	wg      sync.WaitGroup
+	closing bool
 }
 
 func newDebouncer(quiet, maxLatency time.Duration, fire func(string)) *debouncer {
-	return &debouncer{quiet: quiet, maxLatency: maxLatency, fire: fire}
-}
-
-// schedule (re)arms the debounce after a mutation. The snapshot fires when the
-// tree has been quiet for `quiet`, but no later than `maxLatency` after the
-// first mutation of the burst.
-func (d *debouncer) schedule() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	if d.closed {
-		return
+	d := &debouncer{
+		quiet:      quiet,
+		maxLatency: maxLatency,
+		fire:       fire,
+		scheduleCh: make(chan struct{}),
+		closeCh:    make(chan struct{}),
+		fireDone:   make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 
-	d.armLocked()
+	go d.run()
+
+	return d
 }
 
-// armLocked (re)arms the quiet/cap timer. The caller holds d.mu.
-func (d *debouncer) armLocked() {
+// run is the debouncer: it owns every piece of debounce state and processes
+// schedule/close requests and timer/fire-completion events one at a time.
+func (d *debouncer) run() {
+	defer close(d.done)
+
+	for {
+		select {
+		case <-d.scheduleCh:
+			if d.closing {
+				continue
+			}
+
+			d.arm()
+
+		case <-d.timerC:
+			d.timerC = nil
+
+			if d.running {
+				d.pending = true
+				continue
+			}
+
+			d.startFire("debounce")
+
+		case <-d.fireDone:
+			d.running = false
+
+			if d.closing {
+				// A snapshot became due while this one ran, or a burst was
+				// scheduled but never fired: capture it before exiting.
+				if !d.firstDirty.IsZero() || d.pending {
+					d.fire("shutdown")
+				}
+
+				return
+			}
+
+			// A snapshot became due while this one ran: re-arm so the
+			// coalesced follow-up captures those mutations. doSnapshot no-ops
+			// when the store is already clean, so a spurious re-arm is
+			// harmless.
+			if d.pending {
+				d.pending = false
+				d.arm()
+			}
+
+		case <-d.closeCh:
+			d.closing = true
+
+			if d.timer != nil {
+				d.timer.Stop()
+				d.timerC = nil
+			}
+
+			if d.running {
+				continue // finish up once fireDone arrives
+			}
+
+			if !d.firstDirty.IsZero() || d.pending {
+				d.fire("shutdown")
+			}
+
+			return
+		}
+	}
+}
+
+// arm (re)arms the quiet/cap timer. The snapshot fires when the tree has been
+// quiet for `quiet`, but no later than `maxLatency` after the first mutation
+// of the burst. Called only from run().
+func (d *debouncer) arm() {
 	now := time.Now()
 	if d.firstDirty.IsZero() {
 		d.firstDirty = now
@@ -75,92 +154,45 @@ func (d *debouncer) armLocked() {
 		d.timer.Stop()
 	}
 
-	d.timer = time.AfterFunc(delay, func() { d.trigger("debounce") })
+	d.timer = time.NewTimer(delay)
+	d.timerC = d.timer.C
 }
 
-// trigger runs the snapshot asynchronously. If one is already running it does
-// not drop the request: it records that a follow-up is due (coalescing any
-// number of concurrent requests into one) and the completing goroutine re-arms
-// the debounce so the newly-dirty items are captured. Without this, mutations
-// made during a long in-flight upload would sit un-snapshotted — "not uploaded
-// yet" forever — until the next mutation or an extension restart.
-func (d *debouncer) trigger(trigger string) {
-	d.mu.Lock()
-
-	if d.closed {
-		d.mu.Unlock()
-		return
-	}
-
-	if d.running {
-		d.pending = true
-		d.mu.Unlock()
-
-		return
-	}
-
+// startFire runs the snapshot asynchronously so run() stays responsive to new
+// schedules (and the close request) while an upload that can take minutes is
+// in flight. Completion is reported back via fireDone, handled by run(). Called
+// only from run().
+func (d *debouncer) startFire(trigger string) {
 	d.running = true
 	d.pending = false
 	d.firstDirty = time.Time{}
 
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
-	}
-
-	d.mu.Unlock()
-
-	d.wg.Add(1)
-
 	go func() {
-		defer d.wg.Done()
-		defer func() {
-			d.mu.Lock()
-			d.running = false
-
-			// A snapshot became due while this one ran: re-arm so the coalesced
-			// follow-up captures those mutations. doSnapshot no-ops when the store
-			// is already clean, so a spurious re-arm is harmless.
-			if d.pending && !d.closed {
-				d.pending = false
-				d.armLocked()
-			}
-
-			d.mu.Unlock()
-		}()
-
 		d.fire(trigger)
+		d.fireDone <- struct{}{}
 	}()
+}
+
+// schedule (re)arms the debounce after a mutation. It never blocks: once
+// run() has exited, done is closed and the send is skipped as a no-op.
+func (d *debouncer) schedule() {
+	select {
+	case d.scheduleCh <- struct{}{}:
+	case <-d.done:
+	}
 }
 
 // flushAndClose stops the timer, waits for any in-flight snapshot, and takes a
 // final synchronous snapshot if mutations are still pending (design Q7
 // snapshot-on-shutdown). After this the debouncer ignores further schedules.
 func (d *debouncer) flushAndClose() {
-	d.mu.Lock()
-
-	if d.closed {
-		d.mu.Unlock()
-		return
+	select {
+	case d.closeCh <- struct{}{}:
+	case <-d.done:
+		return // already closed
 	}
 
-	d.closed = true
-
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
-	}
-
-	// Pending work is anything not yet captured: a scheduled-but-unfired burst
-	// (firstDirty set) or a snapshot that came due while one was in flight.
-	pending := !d.firstDirty.IsZero() || d.pending
-	d.mu.Unlock()
-
-	d.wg.Wait() // let any running snapshot finish (its re-arm is suppressed: closed)
-
-	if pending {
-		d.fire("shutdown")
-	}
+	<-d.done
 }
 
 // doSnapshot is the debouncer's fire callback: it snapshots the dirty tree,
