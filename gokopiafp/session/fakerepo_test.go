@@ -58,6 +58,11 @@ type fakeRepo struct {
 	snaps  []gokopiafp.ManifestInfo // append order == chronological
 	culled map[string]bool          // manifest IDs a simulated maintenance pass removed
 	seq    int                      // snapshot counter (also the deterministic clock)
+
+	// Error injection for op-layer error-branch tests (ops_test.go). Zero value
+	// (nil) never changes behavior for any existing test.
+	failList           error
+	failCreateSnapshot error
 }
 
 func newFakeRepo() *fakeRepo {
@@ -178,6 +183,10 @@ func (f *fakeRepo) ListSnapshotManifests(_ context.Context, source string) ([]go
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.failList != nil {
+		return nil, f.failList
+	}
+
 	var out []gokopiafp.ManifestInfo
 	for _, s := range f.snaps {
 		if f.culled[s.ID] {
@@ -220,6 +229,10 @@ func (f *fakeRepo) Close(context.Context) error   { return nil }
 func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, trigger string, _ *stats.Recorder) (gokopiafp.SnapshotResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	if f.failCreateSnapshot != nil {
+		return gokopiafp.SnapshotResult{}, f.failCreateSnapshot
+	}
 
 	var counters gokopiafp.OverlayCounters
 	updates := map[string]json.RawMessage{}

@@ -1,0 +1,496 @@
+package session
+
+// Error-branch and previously-untested-op coverage for ops.go. Each test
+// targets one specific gap identified via `go tool cover -func`: either a whole
+// op nobody called (opRepoConnect, snapshot.list, snapshot.latest) or a single
+// error branch inside an otherwise-covered op. Where the real P0 fixture repo
+// can't provoke a failure cheaply (a missing manifest, a corrupt base child, a
+// backend outage), these use fakeRepo directly — including the failList /
+// failCreateSnapshot injection points added to fakeRepo for this purpose.
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/blob/filesystem"
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
+)
+
+// ------------------------------------------------------------ repo.connect
+
+// initFSStorage creates a fresh, empty filesystem-backed kopia repository
+// (storage only — no config written) and returns its path and password, so
+// opRepoConnect's own config-writing/connect path can be exercised against it.
+func initFSStorage(t *testing.T) (storagePath, password string) {
+	t.Helper()
+
+	ctx := t.Context()
+	storagePath = filepath.Join(t.TempDir(), "repo")
+	password = "connect-test-pw"
+
+	st, err := filesystem.New(ctx, &filesystem.Options{Path: storagePath}, true)
+	if err != nil {
+		t.Fatalf("filesystem.New: %v", err)
+	}
+
+	if err := repo.Initialize(ctx, st, nil, password); err != nil {
+		t.Fatalf("repo.Initialize: %v", err)
+	}
+
+	return storagePath, password
+}
+
+func TestOpRepoConnect(t *testing.T) {
+	storagePath, password := initFSStorage(t)
+	m := NewManager()
+
+	t.Run("success", func(t *testing.T) {
+		cfg := filepath.Join(t.TempDir(), "config")
+
+		call(t, m, map[string]any{
+			"op": "repo.connect",
+			"args": map[string]any{
+				"configPath":  cfg,
+				"password":    password,
+				"storageType": "filesystem",
+				"storagePath": storagePath,
+			},
+		})
+
+		if _, err := os.Stat(cfg); err != nil {
+			t.Fatalf("repo.connect did not write a config: %v", err)
+		}
+
+		// The written config actually connects.
+		if _, err := gokopiafp.OpenRepository(t.Context(), cfg, password); err != nil {
+			t.Fatalf("opening repo via the written config: %v", err)
+		}
+	})
+
+	t.Run("unsupported storage type", func(t *testing.T) {
+		callExpectError(t, m, map[string]any{
+			"op":   "repo.connect",
+			"args": map[string]any{"storageType": "s3"},
+		}, CodeUnimplemented)
+	})
+
+	t.Run("malformed args", func(t *testing.T) {
+		callExpectError(t, m, map[string]any{
+			"op":   "repo.connect",
+			"args": "not-an-object",
+		}, CodeInvalidRequest)
+	})
+
+	t.Run("bad storage path", func(t *testing.T) {
+		callExpectError(t, m, map[string]any{
+			"op": "repo.connect",
+			"args": map[string]any{
+				"configPath":  filepath.Join(t.TempDir(), "config"),
+				"password":    password,
+				"storageType": "filesystem",
+				"storagePath": filepath.Join(t.TempDir(), "does-not-exist"),
+			},
+		}, CodeOpFailed)
+	})
+
+	t.Run("wrong password", func(t *testing.T) {
+		callExpectError(t, m, map[string]any{
+			"op": "repo.connect",
+			"args": map[string]any{
+				"configPath":  filepath.Join(t.TempDir(), "config"),
+				"password":    "definitely-not-it",
+				"storageType": "filesystem",
+				"storagePath": storagePath,
+			},
+		}, CodeOpFailed)
+	})
+}
+
+// ---------------------------------------------------------- snapshot.{list,latest}
+
+func TestOpSnapshotListAndLatest(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	res := call(t, m, map[string]any{"op": "snapshot.list", "handle": handle, "args": map[string]any{}})
+
+	var listed struct {
+		Manifests []manifestOut `json:"manifests"`
+	}
+
+	if err := json.Unmarshal(res, &listed); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(listed.Manifests) < 3 {
+		t.Fatalf("snapshot.list returned %d manifests, want >= 3 (mkrepo.sh takes 3)", len(listed.Manifests))
+	}
+
+	for _, mf := range listed.Manifests {
+		if mf.ID == "" || mf.Source != testSource || mf.StartTime.IsZero() {
+			t.Errorf("manifest entry looks wrong: %+v", mf)
+		}
+	}
+
+	latestRes := call(t, m, map[string]any{"op": "snapshot.latest", "handle": handle, "args": map[string]any{}})
+
+	var latest struct {
+		Manifest manifestOut `json:"manifest"`
+	}
+
+	if err := json.Unmarshal(latestRes, &latest); err != nil {
+		t.Fatal(err)
+	}
+
+	if latest.Manifest.ID == "" || latest.Manifest.Source != testSource {
+		t.Errorf("snapshot.latest result looks wrong: %+v", latest.Manifest)
+	}
+
+	// explicit source arg (sourceArg's non-fallback branch); an unknown source
+	// filters to an empty list rather than erroring.
+	emptyRes := call(t, m, map[string]any{
+		"op": "snapshot.list", "handle": handle,
+		"args": map[string]any{"source": "nobody@nowhere:/nothing"},
+	})
+
+	var empty struct {
+		Manifests []manifestOut `json:"manifests"`
+	}
+
+	if err := json.Unmarshal(emptyRes, &empty); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(empty.Manifests) != 0 {
+		t.Errorf("snapshot.list with unknown source returned %d manifests, want 0", len(empty.Manifests))
+	}
+}
+
+// TestOpSnapshotListLatestError drives the ListSnapshotManifests/LatestSnapshot
+// failure branches of snapshot.list and snapshot.latest via fakeRepo — a real
+// backend never fails these calls in the test fixture, so there is no way to
+// reach these branches without a fake.
+func TestOpSnapshotListLatestError(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+
+	fake.mu.Lock()
+	fake.failList = errors.New("simulated backend outage")
+	fake.mu.Unlock()
+
+	callExpectError(t, m, map[string]any{
+		"op": "snapshot.list", "handle": handle, "args": map[string]any{},
+	}, CodeOpFailed)
+
+	callExpectError(t, m, map[string]any{
+		"op": "snapshot.latest", "handle": handle, "args": map[string]any{},
+	}, CodeOpFailed)
+}
+
+// -------------------------------------------------------------- repo.validate
+
+func TestOpRepoValidateInvalidArgs(t *testing.T) {
+	m := NewManager()
+
+	callExpectError(t, m, map[string]any{
+		"op":   "repo.validate",
+		"args": map[string]any{"password": testPassword}, // missing configPath
+	}, CodeInvalidRequest)
+
+	callExpectError(t, m, map[string]any{
+		"op":   "repo.validate",
+		"args": "not-an-object",
+	}, CodeInvalidRequest)
+}
+
+// TestOpRepoValidateNoSnapshotsAtAll covers the "this repository contains no
+// snapshots at all" diagnostic branch: a freshly initialized, never-snapshotted
+// repository, validated against a source that (necessarily) has no snapshot.
+func TestOpRepoValidateNoSnapshotsAtAll(t *testing.T) {
+	storagePath, password := initFSStorage(t)
+	m := NewManager()
+
+	cfg := filepath.Join(t.TempDir(), "config")
+
+	call(t, m, map[string]any{
+		"op": "repo.connect",
+		"args": map[string]any{
+			"configPath":  cfg,
+			"password":    password,
+			"storageType": "filesystem",
+			"storagePath": storagePath,
+		},
+	})
+
+	callExpectError(t, m, map[string]any{
+		"op": "repo.validate",
+		"args": map[string]any{
+			"configPath": cfg,
+			"password":   password,
+			"source":     "nobody@nowhere:/nothing",
+		},
+	}, CodeOpFailed)
+}
+
+// ------------------------------------------------------------- item.get / dir.enumerate
+
+func TestOpItemGetErrors(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.get", "handle": handle,
+		"args": map[string]any{},
+	}, CodeInvalidRequest)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.get", "handle": handle,
+		"args": map[string]any{"itemID": "no-such-item"},
+	}, CodeNotFound)
+
+	// Well-formed historical ID, but the manifest it names does not exist.
+	callExpectError(t, m, map[string]any{
+		"op": "item.get", "handle": handle,
+		"args": map[string]any{"itemID": encodeHistID("no-such-manifest", "")},
+	}, CodeNotFound)
+}
+
+func TestOpDirEnumerateErrors(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	root := enumerate(t, m, handle, "root")
+
+	callExpectError(t, m, map[string]any{
+		"op": "dir.enumerate", "handle": handle,
+		"args": map[string]any{},
+	}, CodeInvalidRequest)
+
+	callExpectError(t, m, map[string]any{
+		"op": "dir.enumerate", "handle": handle,
+		"args": map[string]any{"itemID": "no-such-item"},
+	}, CodeNotFound)
+
+	callExpectError(t, m, map[string]any{
+		"op": "dir.enumerate", "handle": handle,
+		"args": map[string]any{"itemID": encodeHistID("no-such-manifest", "")},
+	}, CodeOpFailed)
+
+	// A file is not a directory.
+	callExpectError(t, m, map[string]any{
+		"op": "dir.enumerate", "handle": handle,
+		"args": map[string]any{"itemID": root["README.txt"].ID},
+	}, CodeInvalidRequest)
+
+	// A tombstoned item is gone as far as dir.enumerate is concerned.
+	call(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": root["empty.txt"].ID},
+	})
+
+	callExpectError(t, m, map[string]any{
+		"op": "dir.enumerate", "handle": handle,
+		"args": map[string]any{"itemID": root["empty.txt"].ID},
+	}, CodeNotFound)
+}
+
+// TestOpDirEnumerateBaseFaults drives the base-child fault-in error branches
+// (ReadDir failure, undecodable child JSON, a child DirEntry Register rejects)
+// against fakeRepo, which lets the test corrupt the underlying object store
+// directly instead of waiting for a real backend to fail.
+func TestOpDirEnumerateBaseFaults(t *testing.T) {
+	t.Run("base ReadDir fails", func(t *testing.T) {
+		m := NewManager()
+		handle, fake := newFakeSession(t, m)
+
+		rootOID := mintOID('d', nil)
+
+		fake.mu.Lock()
+		delete(fake.dirs, rootOID.String())
+		fake.mu.Unlock()
+
+		callExpectError(t, m, map[string]any{
+			"op": "dir.enumerate", "handle": handle,
+			"args": map[string]any{"itemID": "root"},
+		}, CodeOpFailed)
+	})
+
+	t.Run("undecodable child", func(t *testing.T) {
+		m := NewManager()
+		handle, fake := newFakeSession(t, m)
+
+		rootOID := mintOID('d', nil)
+
+		fake.mu.Lock()
+		fake.dirs[rootOID.String()] = [][]byte{[]byte("not valid json")}
+		fake.mu.Unlock()
+
+		callExpectError(t, m, map[string]any{
+			"op": "dir.enumerate", "handle": handle,
+			"args": map[string]any{"itemID": "root"},
+		}, CodeOpFailed)
+	})
+
+	t.Run("child Register rejects a nameless entry", func(t *testing.T) {
+		m := NewManager()
+		handle, fake := newFakeSession(t, m)
+
+		rootOID := mintOID('d', nil)
+
+		nameless, err := gokopiafp.EncodeDirEntry(&snapshot.DirEntry{
+			Name: "", Type: snapshot.EntryTypeFile, ObjectID: mintOID('f', []byte("nameless")),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fake.mu.Lock()
+		fake.dirs[rootOID.String()] = [][]byte{nameless}
+		fake.mu.Unlock()
+
+		callExpectError(t, m, map[string]any{
+			"op": "dir.enumerate", "handle": handle,
+			"args": map[string]any{"itemID": "root"},
+		}, CodeOpFailed)
+	})
+}
+
+// -------------------------------------------------------------------- repo.poll
+
+func TestOpRepoPollError(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+
+	fake.mu.Lock()
+	fake.failList = errors.New("simulated backend outage")
+	fake.mu.Unlock()
+
+	callExpectError(t, m, map[string]any{
+		"op": "repo.poll", "handle": handle,
+	}, CodeOpFailed)
+}
+
+// ---------------------------------------------------------------- snapshot.create
+
+func TestOpSnapshotCreateError(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+
+	fake.mu.Lock()
+	fake.failCreateSnapshot = errors.New("simulated upload failure")
+	fake.mu.Unlock()
+
+	callExpectError(t, m, map[string]any{
+		"op": "snapshot.create", "handle": handle,
+	}, CodeOpFailed)
+}
+
+// -------------------------------------------------------------------- item.create
+
+func TestOpItemCreateErrors(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root"}, // missing name
+	}, CodeInvalidRequest)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "bad-content.txt", "type": "f", "contentPath": "/no/such/path"},
+	}, CodeOpFailed)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "weird.thing", "type": "x"},
+	}, CodeInvalidRequest)
+}
+
+// -------------------------------------------------------------------- item.modify
+
+func TestOpItemModifyErrors(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	root := enumerate(t, m, handle, "root")
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{}, // missing itemID
+	}, CodeInvalidRequest)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": "no-such-item", "newName": "x"},
+	}, CodeNotFound)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": root["README.txt"].ID, "contentPath": "/no/such/path"},
+	}, CodeOpFailed)
+
+	// Renaming onto an existing sibling name collides.
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": root["README.txt"].ID, "newName": "empty.txt"},
+	}, CodeOpFailed)
+
+	// Content on a directory item: UpdateContent's "not a file" branch. Give it
+	// a real, openable file so the failure is UpdateContent's type check, not
+	// the earlier os.Open error already covered above.
+	tmp := filepath.Join(t.TempDir(), "content")
+	if err := os.WriteFile(tmp, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": root["docs"].ID, "contentPath": tmp},
+	}, CodeOpFailed)
+}
+
+// -------------------------------------------------------------------- item.delete
+
+func TestOpItemDeleteErrors(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{}, // missing itemID
+	}, CodeInvalidRequest)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": "no-such-item"},
+	}, CodeOpFailed)
+
+	// A directory with a local child can't be deleted out from under it.
+	res := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "nonempty-dir", "type": "d"},
+	})
+
+	var created struct {
+		Item Item `json:"item"`
+	}
+
+	if err := json.Unmarshal(res, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": created.Item.ID, "name": "child.txt", "type": "d"},
+	})
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": created.Item.ID},
+	}, CodeOpFailed)
+}
