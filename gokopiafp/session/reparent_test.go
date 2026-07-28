@@ -87,7 +87,7 @@ func TestIntraDomainReparentNeedsNoMaterialization(t *testing.T) {
 	}
 
 	// No materialization: kfp_read (fetchContents) was never invoked ...
-	if agg := statstest.Aggregates(statsLog)["fetch"]; agg.Count != 0 {
+	if agg := statstest.Aggregates(statsLog.Snapshot())["fetch"]; agg.Count != 0 {
 		t.Errorf("fetch events = %d; an in-domain reparent must materialize nothing", agg.Count)
 	}
 	// ... and the snapshot opened/hashed no file content, reusing by reference.

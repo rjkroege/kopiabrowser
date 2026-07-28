@@ -472,22 +472,48 @@ func splitPath(p string) []string {
 	return out
 }
 
+// statsBuf is a concurrency-safe sink for the standard logger's output. A
+// session's background goroutines (the store's drainLoop, debounced snapshot
+// pushes) keep calling log.Printf after the foreground call that started them
+// returns, so a captureStatsLog buffer can still be written to while a test
+// wants to read it; every access goes through mu so the two never race.
+type statsBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *statsBuf) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+// Snapshot returns a point-in-time copy of the captured log, safe to hand to
+// statstest.Aggregates (or read directly) without racing concurrent writers.
+func (b *statsBuf) Snapshot() *bytes.Buffer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return bytes.NewBuffer(append([]byte(nil), b.buf.Bytes()...))
+}
+
 // captureStatsLog routes the standard logger (where the Recorder writes its
 // event lines) at a buffer for the duration of the test, so tests can fold the
-// events with stats/statstest.Aggregates. It mutates process-global state, so
-// callers must not run in parallel.
-func captureStatsLog(t *testing.T) *bytes.Buffer {
+// events with stats/statstest.Aggregates (via statsLog.Snapshot()). It mutates
+// process-global state, so callers must not run in parallel.
+func captureStatsLog(t *testing.T) *statsBuf {
 	t.Helper()
 
-	var buf bytes.Buffer
+	buf := &statsBuf{}
 
 	oldOut, oldFlags := log.Writer(), log.Flags()
-	log.SetOutput(&buf)
+	log.SetOutput(buf)
 	log.SetFlags(0)
 	t.Cleanup(func() {
 		log.SetOutput(oldOut)
 		log.SetFlags(oldFlags)
 	})
 
-	return &buf
+	return buf
 }
