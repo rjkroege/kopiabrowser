@@ -30,8 +30,16 @@ func TestWorkingSetCarriesRebaseChanges(t *testing.T) {
 
 	root := enumerate(t, m, handle, "root")
 
+	// Root also carries the synthetic `.snapshots` entry (ops.go), which has no
+	// store record; picking it here would make markItemsChanged mark an ID
+	// snapshotsChanges can never resolve via s.st.Get, so it'd silently vanish
+	// from ch.Added and fail the assertion below through no fault of the code
+	// under test. Skip it and mark a real mutable-top item instead.
 	var changedID string
-	for _, it := range root {
+	for name, it := range root {
+		if name == SnapshotsName {
+			continue
+		}
 		changedID = it.ID
 		break
 	}
