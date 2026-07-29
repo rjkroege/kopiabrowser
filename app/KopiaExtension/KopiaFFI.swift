@@ -119,10 +119,14 @@ public enum KopiaFFI {
         path.withCString { kfp_set_log_path(UnsafeMutablePointer(mutating: $0)) }
     }
 
-    /// Turn durable Go-side logging (stats events + diagnostics) on or off. The
-    /// shipped extension defaults to off; debug builds enable it.
+    /// Turn durable Go-side logging (stats events + diagnostics) on or off. Go
+    /// folds enable/disable into `kfp_set_log_path` itself (an empty path routes
+    /// the standard logger to io.Discard); `setLogPath` above is what turns
+    /// logging on, so disabling just re-points the path at "".
     public static func setLoggingEnabled(_ enabled: Bool) {
-        kfp_set_logging_enabled(enabled ? 1 : 0)
+        if !enabled {
+            setLogPath("")
+        }
     }
 
     public static func installEventCallback() {
