@@ -326,6 +326,236 @@ func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
 	}
 }
 
+// TestOpenRejectsNonDirectoryPath verifies Open's error handling when the
+// target directory can't be created (MkdirAll fails because a path component
+// is a regular file, not a directory).
+func TestOpenRejectsNonDirectoryPath(t *testing.T) {
+	parent := t.TempDir()
+	blocker := filepath.Join(parent, "blocker")
+
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(filepath.Join(blocker, "store"), nil); err == nil {
+		t.Fatal("Open over a non-directory path succeeded; want error")
+	}
+}
+
+// TestOpenRejectsBboltPathConflict verifies Open's error handling when the
+// bbolt database path is itself unusable (a directory sitting where the
+// store.bbolt file needs to go).
+func TestOpenRejectsBboltPathConflict(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(dir, "store.bbolt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Open(dir, nil); err == nil {
+		t.Fatal("Open with a directory at the bbolt path succeeded; want error")
+	}
+}
+
+// TestChildrenOfMergesPendingAndPersisted verifies childrenOfLocked/ChildrenOf
+// merge bbolt-persisted children with the unflushed pending overlay, exclude
+// tombstones, and return results sorted by name — both while the overlay is
+// live and after a reopen forces the pure-bbolt path.
+func TestChildrenOfMergesPendingAndPersisted(t *testing.T) {
+	dir := t.TempDir()
+	s := hydrated(t, dir)
+
+	aID, err := s.Register(RootID, []byte(`{"name":"a.txt","type":"f","obj":"kaaaa"}`))
+	if err != nil {
+		t.Fatalf("Register a.txt: %v", err)
+	}
+
+	if _, err := s.Register(RootID, []byte(`{"name":"b.txt","type":"f","obj":"kbbbb"}`)); err != nil {
+		t.Fatalf("Register b.txt: %v", err)
+	}
+
+	// Flush so a.txt/b.txt live only in bbolt; c.txt stays in the pending
+	// overlay, exercising the merge of both sources.
+	s.Flush()
+
+	if _, err := s.CreateFile(RootID, "c.txt", strings.NewReader("c"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile c.txt: %v", err)
+	}
+
+	got := s.ChildrenOf(RootID)
+	if names := recordNames(got); !equalStrings(names, []string{"a.txt", "b.txt", "c.txt"}) {
+		t.Fatalf("ChildrenOf = %v, want [a.txt b.txt c.txt]", names)
+	}
+
+	// Deleting a.txt plants a pending tombstone; ChildrenOf must exclude it
+	// even though the persisted children index still has the old entry.
+	if err := s.Delete(aID); err != nil {
+		t.Fatalf("Delete a.txt: %v", err)
+	}
+
+	got = s.ChildrenOf(RootID)
+	if names := recordNames(got); !equalStrings(names, []string{"b.txt", "c.txt"}) {
+		t.Fatalf("ChildrenOf after delete = %v, want [b.txt c.txt]", names)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen: everything is now bbolt-persisted (no pending overlay), so this
+	// exercises childrenOfLocked with an empty overlay loop.
+	s2 := openStore(t, dir)
+	defer s2.Close() //nolint:errcheck
+
+	got = s2.ChildrenOf(RootID)
+	if names := recordNames(got); !equalStrings(names, []string{"b.txt", "c.txt"}) {
+		t.Fatalf("reloaded ChildrenOf = %v, want [b.txt c.txt]", names)
+	}
+}
+
+// TestDeleteRejectsItemWithChildren exercises the childrenOfLocked-backed
+// guard in Delete: a directory with a registered child can't be deleted.
+func TestDeleteRejectsItemWithChildren(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	dirID, err := s.CreateDir(RootID, "d", 0o755, time.Now())
+	if err != nil {
+		t.Fatalf("CreateDir: %v", err)
+	}
+
+	if _, err := s.CreateFile(dirID, "child.txt", strings.NewReader("x"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	if err := s.Delete(dirID); err == nil {
+		t.Fatal("Delete of a directory with children succeeded; want error")
+	}
+}
+
+func recordNames(recs []Record) []string {
+	out := make([]string, len(recs))
+	for i, r := range recs {
+		out[i] = r.Name
+	}
+
+	return out
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// TestAdvanceBase verifies AdvanceBase replaces a clean record's base DirEntry
+// in place (keeping it clean when placement still matches) and reports a
+// clear error for an unknown item.
+func TestAdvanceBase(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	id, err := s.Register(RootID, []byte(`{"name":"a.txt","type":"f","obj":"kold"}`))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	newBase := []byte(`{"name":"a.txt","type":"f","obj":"knew"}`)
+	if err := s.AdvanceBase(id, newBase); err != nil {
+		t.Fatalf("AdvanceBase: %v", err)
+	}
+
+	rec, ok := s.Get(id)
+	if !ok {
+		t.Fatal("record vanished after AdvanceBase")
+	}
+
+	if string(rec.Base) != string(newBase) {
+		t.Errorf("Base = %s, want %s", rec.Base, newBase)
+	}
+
+	if rec.BaseParentID != rec.ParentID {
+		t.Errorf("BaseParentID = %q, want %q (ParentID)", rec.BaseParentID, rec.ParentID)
+	}
+
+	if rec.Modified() {
+		t.Error("record with advanced base at the same placement reports Modified()")
+	}
+
+	if s.DirtyCount() != 0 {
+		t.Errorf("DirtyCount = %d, want 0", s.DirtyCount())
+	}
+
+	if err := s.AdvanceBase("no-such-item", newBase); err == nil {
+		t.Fatal("AdvanceBase on an unknown item succeeded; want error")
+	}
+}
+
+// TestForget verifies Forget removes the record and its child-index entry,
+// releases any delta content on disk, and is a silent no-op for an unknown
+// item (Rebase relies on this to forget a subtree bottom-up without special
+// casing already-gone entries).
+func TestForget(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	// Clean, base-backed record with no delta content.
+	cleanID, err := s.Register(RootID, []byte(`{"name":"a.txt","type":"f","obj":"kaaaa"}`))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := s.Forget(cleanID); err != nil {
+		t.Fatalf("Forget(clean): %v", err)
+	}
+
+	if _, ok := s.Get(cleanID); ok {
+		t.Error("record still present after Forget")
+	}
+
+	if _, ok := s.ChildID(RootID, "a.txt"); ok {
+		t.Error("child index entry still resolves after Forget")
+	}
+
+	// Dirty record with delta content: Forget must release the file too.
+	dirtyID, err := s.CreateFile(RootID, "b.txt", strings.NewReader("content"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	rec, _ := s.Get(dirtyID)
+	contentPath := s.ContentPath(&rec)
+
+	if _, err := os.Stat(contentPath); err != nil {
+		t.Fatalf("delta content missing before Forget: %v", err)
+	}
+
+	if err := s.Forget(dirtyID); err != nil {
+		t.Fatalf("Forget(dirty): %v", err)
+	}
+
+	if _, err := os.Stat(contentPath); !os.IsNotExist(err) {
+		t.Errorf("delta content not released by Forget: %v", err)
+	}
+
+	if _, ok := s.ChildID(RootID, "b.txt"); ok {
+		t.Error("child index entry still resolves after Forget")
+	}
+
+	// Unknown item: no error, no panic.
+	if err := s.Forget("no-such-item"); err != nil {
+		t.Errorf("Forget(unknown) = %v, want nil", err)
+	}
+}
+
 // TestReconcileKeepsNewestGeneration: two generations survive a crash; the
 // newer one wins and the older is cleaned up.
 func TestReconcileKeepsNewestGeneration(t *testing.T) {
