@@ -63,6 +63,13 @@ type fakeRepo struct {
 	// (nil) never changes behavior for any existing test.
 	failList           error
 	failCreateSnapshot error
+
+	// blockReadDir, when set, makes ReadDir close it (the "I'm blocked now"
+	// signal) and then wait on ctx.Done() instead of returning immediately.
+	// Used by request.cancel end-to-end tests to hold an op in flight long
+	// enough for a concurrent cancellation to reach it. Zero value (nil) never
+	// changes behavior for any existing test.
+	blockReadDir chan struct{}
 }
 
 func newFakeRepo() *fakeRepo {
@@ -118,7 +125,18 @@ func sortedNames(m map[string][]byte) []string {
 
 // --- repoBackend: reads served from the in-memory maps --------------------
 
-func (f *fakeRepo) ReadDir(_ context.Context, dirEntryJSON []byte) ([][]byte, error) {
+func (f *fakeRepo) ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error) {
+	f.mu.Lock()
+	block := f.blockReadDir
+	f.mu.Unlock()
+
+	if block != nil {
+		close(block)
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
 	de, err := gokopiafp.DecodeDirEntry(dirEntryJSON)
 	if err != nil {
 		return nil, err

@@ -322,6 +322,16 @@ func okResponse(result any) []byte {
 const tag = "session"
 
 // Call dispatches one kfp_call request and always returns a JSON response.
+//
+// Call is invoked concurrently: kfp_call (ffi.go) is a //export'd C symbol
+// calling into this same *Manager, and fileproviderd/Swift can call it from
+// several native threads at once — different domains running in parallel,
+// and, within one domain, a request.cancel racing the very op it targets
+// (design.md §3-Q2). There is no goroutine boundary in this package that
+// serializes calls, so Manager-level state Call touches must be safe for
+// that concurrent entry (m.mu guards sessions/requests/sink). Per-Session
+// state is not independently synchronized here; it relies on fileproviderd
+// serializing the calls it makes against any one domain/handle.
 func (m *Manager) Call(requestJSON []byte) []byte {
 	var req request
 	if err := json.Unmarshal(requestJSON, &req); err != nil {
