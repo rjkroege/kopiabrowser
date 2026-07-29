@@ -1,0 +1,331 @@
+package gokopiafp
+
+// Unit tests for rebase.go driven by an in-memory DirReader, so they run
+// without the fixture repository (tools/mkrepo.sh) and can construct precise
+// edge cases that are awkward to reproduce from real snapshot history —
+// notably the "a clean ancestor vanishes upstream while sheltering local
+// content" and "a path changes kind while dirty" scenarios, both of which
+// used to silently destroy local, never-uploaded edits (see forgetSubtree in
+// rebase.go). TestRebaseFastForwardsMutableTop (rebase_test.go) covers the
+// fixture-driven end-to-end path; these cover rebaseDir's reconciliation
+// rules in isolation.
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkg/errors"
+
+	"github.com/kopia/kopia/snapshot"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
+)
+
+// fakeDirReader is an in-memory DirReader keyed by directory ObjectID.
+// ReadDir on an object ID that was never registered via set is a test
+// failure, not a silent empty listing — that's how tests assert a directory
+// whose ObjectID didn't change was pruned rather than recursed into (design's
+// "O(changed subtree)" claim).
+type fakeDirReader struct {
+	children map[string][][]byte
+	reads    map[string]int
+}
+
+func newFakeDirReader() *fakeDirReader {
+	return &fakeDirReader{children: map[string][][]byte{}, reads: map[string]int{}}
+}
+
+func (f *fakeDirReader) set(objID string, children ...[]byte) {
+	f.children[objID] = children
+}
+
+func (f *fakeDirReader) ReadDir(_ context.Context, dirEntryJSON []byte) ([][]byte, error) {
+	de, err := DecodeDirEntry(dirEntryJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	id := de.ObjectID.String()
+	f.reads[id]++
+
+	children, ok := f.children[id]
+	if !ok {
+		return nil, errors.Errorf("fakeDirReader: unexpected ReadDir(%s) %q", id, de.Name)
+	}
+
+	return children, nil
+}
+
+// entryJSON builds placeholder-compatible DirEntry JSON for tests.
+func entryJSON(name string, typ snapshot.EntryType, objID string) []byte {
+	return []byte(fmt.Sprintf(`{"name":%q,"type":%q,"obj":%q}`, name, typ, objID))
+}
+
+func newFakeStore(t *testing.T, rootObjID string) *store.Store {
+	t.Helper()
+
+	st, err := store.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+
+	t.Cleanup(func() { st.Close() }) //nolint:errcheck
+
+	if err := st.Hydrate(entryJSON("", snapshot.EntryTypeDirectory, rootObjID), "manifest-1"); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+
+	return st
+}
+
+func TestRebaseNoOpWhenRootObjectIDUnchanged(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+	r := newFakeDirReader() // deliberately empty: any ReadDir call fails the test
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if len(res.Updated)+len(res.Added)+len(res.Removed)+len(res.Conflicts) != 0 {
+		t.Errorf("unchanged root produced a non-empty result: %+v", res)
+	}
+
+	if got := st.GetMeta("baseManifest"); got != "manifest-2" {
+		t.Errorf("baseManifest = %q; want manifest-2 even on a content no-op", got)
+	}
+}
+
+func TestRebaseSkipsUnchangedNestedDirectory(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	docsID, err := st.Register(store.RootID, entryJSON("docs", snapshot.EntryTypeDirectory, "3333333333"))
+	if err != nil {
+		t.Fatalf("Register docs: %v", err)
+	}
+
+	fileID, err := st.Register(store.RootID, entryJSON("a.txt", snapshot.EntryTypeFile, "4444444444"))
+	if err != nil {
+		t.Fatalf("Register a.txt: %v", err)
+	}
+
+	r := newFakeDirReader()
+	r.set("2222222222",
+		entryJSON("docs", snapshot.EntryTypeDirectory, "3333333333"),
+		entryJSON("a.txt", snapshot.EntryTypeFile, "5555555555"),
+	)
+	// "3333333333" is deliberately not configured: rebaseDir must not read it.
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if !contains(res.Updated, fileID) {
+		t.Errorf("changed file not reported as updated: %+v", res)
+	}
+
+	if contains(res.Updated, docsID) || contains(res.Added, docsID) {
+		t.Errorf("unchanged directory was reported as touched: %+v", res)
+	}
+
+	if n := r.reads["3333333333"]; n != 0 {
+		t.Errorf("unchanged directory was recursed into (%d ReadDir calls); an unchanged ObjectID must prune its subtree", n)
+	}
+
+	rec, _ := st.Get(fileID)
+
+	de, err := DecodeDirEntry(rec.Base)
+	if err != nil {
+		t.Fatalf("decode base: %v", err)
+	}
+
+	if de.ObjectID.String() != "5555555555" {
+		t.Errorf("a.txt base ObjectID = %q; want 5555555555", de.ObjectID.String())
+	}
+}
+
+func TestRebaseAddsNewExternalChildWithoutRecursing(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("newdir", snapshot.EntryTypeDirectory, "6666666666"))
+	// "6666666666" is deliberately not configured: a freshly-registered
+	// subtree must fault in lazily on first enumeration, not eagerly here.
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if len(res.Added) != 1 {
+		t.Fatalf("res.Added = %v; want exactly one new item", res.Added)
+	}
+
+	if _, ok := st.ChildID(store.RootID, "newdir"); !ok {
+		t.Error("newdir was not registered under root")
+	}
+
+	if n := r.reads["6666666666"]; n != 0 {
+		t.Errorf("newly-registered subtree was recursed into eagerly (%d ReadDir calls)", n)
+	}
+}
+
+func TestRebaseTombstoneNotResurrected(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.Delete(id); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if _, ok := st.ChildID(store.RootID, "a.txt"); ok {
+		t.Fatal("a.txt still resolves after local delete")
+	}
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if _, ok := st.ChildID(store.RootID, "a.txt"); ok {
+		t.Error("tombstoned a.txt was resurrected by rebase")
+	}
+
+	for _, added := range res.Added {
+		if added != id {
+			continue
+		}
+
+		t.Errorf("tombstoned path reported as newly added: %+v", res.Added)
+	}
+}
+
+// TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes reproduces a
+// data-loss bug: a directory can be Clean (its own DirEntry matches the base)
+// while sheltering locally-created dirty children, because CreateFile never
+// touches the parent's record. When that directory vanishes from the
+// upstream listing (renamed/removed by another kopia client), rebaseDir used
+// to call forgetSubtree unconditionally, which recurses through every
+// registered child regardless of dirty state and deletes their delta
+// content — permanently losing bytes that were never uploaded anywhere.
+func TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	docsID, err := st.Register(store.RootID, entryJSON("docs", snapshot.EntryTypeDirectory, "8888888888"))
+	if err != nil {
+		t.Fatalf("Register docs: %v", err)
+	}
+
+	notesID, err := st.CreateFile(docsID, "notes.txt", strings.NewReader("important local work"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	rec, _ := st.Get(notesID)
+	contentPath := st.ContentPath(&rec)
+
+	if docsRec, _ := st.Get(docsID); docsRec.Dirty {
+		t.Fatal("test setup invalid: docs must stay clean for this scenario")
+	}
+
+	// Upstream: docs is gone (renamed or deleted by another client); root now
+	// lists something unrelated.
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("other.txt", snapshot.EntryTypeFile, "9999999999"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if _, ok := st.Get(notesID); !ok {
+		t.Fatal("local file with unsynced content was destroyed by rebase")
+	}
+
+	if _, err := os.Stat(contentPath); err != nil {
+		t.Fatalf("delta content for local file was deleted by rebase: %v", err)
+	}
+
+	content, err := os.ReadFile(contentPath)
+	if err != nil || string(content) != "important local work" {
+		t.Errorf("local content corrupted: %q, %v", content, err)
+	}
+
+	if !contains(res.Conflicts, docsID) {
+		t.Errorf("vanished-but-dirty-inside directory not reported as a conflict: %+v", res)
+	}
+
+	if _, ok := st.Get(docsID); !ok {
+		t.Error("docs record itself was forgotten even though it shelters local content")
+	}
+}
+
+// TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind reproduces the same class
+// of bug for the file⇄dir "changed kind" branch: a dirty (locally-modified)
+// file must not be discarded just because another client replaced the same
+// path with a directory. The old code forgot the record (deleting its
+// unsynced content) and registered a brand-new item ID for the new
+// directory, which both loses data and breaks FileProvider's item-identifier
+// stability guarantee.
+func TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("thing", snapshot.EntryTypeFile, "aaaaaaaaaa"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.UpdateContent(id, strings.NewReader("local unsynced bytes"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	rec, _ := st.Get(id)
+	contentPath := st.ContentPath(&rec)
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("thing", snapshot.EntryTypeDirectory, "bbbbbbbbbb"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	got, ok := st.Get(id)
+	if !ok {
+		t.Fatal("dirty record was destroyed when its path changed kind upstream")
+	}
+
+	if !got.Dirty || got.Type != string(snapshot.EntryTypeFile) {
+		t.Errorf("record after rebase = %+v; want unchanged dirty file", got)
+	}
+
+	if _, err := os.ReadFile(contentPath); err != nil {
+		t.Errorf("local content deleted: %v", err)
+	}
+
+	if childID, ok := st.ChildID(store.RootID, "thing"); !ok || childID != id {
+		t.Errorf("thing resolves to %q (ok=%v); want stable original ID %q", childID, ok, id)
+	}
+
+	if !contains(res.Conflicts, id) {
+		t.Errorf("kind-change over a dirty record not reported as a conflict: %+v", res)
+	}
+}

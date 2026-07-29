@@ -99,9 +99,18 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		nc, present := newByName[rec.Name]
 		if !present {
 			// Vanished upstream. Keep local-only or locally-modified items (LWW);
-			// forget a clean base-backed subtree.
+			// forget a clean base-backed subtree — unless it shelters local content
+			// underneath (e.g. a file created inside an otherwise-unmodified
+			// directory that another client just deleted): forgetSubtree recurses
+			// unconditionally, so forgetting here would destroy that content with
+			// no copy left anywhere. Flag a conflict and keep the whole subtree
+			// instead.
 			if !rec.Dirty && rec.Base != nil {
-				forgetSubtree(st, rec.ID, res)
+				if subtreeHasDirtyContent(st, rec.ID) {
+					res.Conflicts = append(res.Conflicts, rec.ID)
+				} else {
+					forgetSubtree(st, rec.ID, res)
+				}
 			}
 
 			continue
@@ -112,8 +121,18 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 			return derr
 		}
 
-		// A path that changed kind (file⇄dir) is a remove + add.
+		// A path that changed kind (file⇄dir) is a remove + add — unless the old
+		// entry (or, for a directory, something registered under it) carries
+		// local content Kopia has never seen. Forgetting unconditionally here
+		// would discard that content outright, so treat it as a conflict and
+		// keep the local record instead (LWW).
 		if string(ncDE.Type) != rec.Type {
+			if subtreeHasDirtyContent(st, rec.ID) {
+				res.Conflicts = append(res.Conflicts, rec.ID)
+
+				continue
+			}
+
 			forgetSubtree(st, rec.ID, res)
 
 			id, rerr := st.Register(dirID, nc)
@@ -182,7 +201,28 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 	return nil
 }
 
+// subtreeHasDirtyContent reports whether id, or anything registered under it,
+// is a Created or Content-modified record — local bytes that exist only in
+// the delta area and have never reached the repository. forgetSubtree deletes
+// unconditionally (including delta content), so callers must check this first
+// wherever a forget is triggered by an upstream change rather than a local
+// delete/rename: forgetting such a subtree would lose the edit permanently.
+func subtreeHasDirtyContent(st *store.Store, id string) bool {
+	if rec, ok := st.Get(id); ok && rec.Dirty {
+		return true
+	}
+
+	for _, c := range st.ChildrenOf(id) {
+		if subtreeHasDirtyContent(st, c.ID) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // forgetSubtree removes a registered subtree bottom-up, recording every ID.
+// Precondition: !subtreeHasDirtyContent(st, id) — callers must check first.
 func forgetSubtree(st *store.Store, id string, res *RebaseResult) {
 	for _, c := range st.ChildrenOf(id) {
 		forgetSubtree(st, c.ID, res)
