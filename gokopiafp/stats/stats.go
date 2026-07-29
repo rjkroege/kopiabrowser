@@ -42,6 +42,7 @@ type SnapshotEvent struct {
 	FilesHashed int64  `json:"files_hashed"`
 	CleanOpens  int64  `json:"clean_opens"`
 	Skipped     int    `json:"skipped"`
+	Expired     int    `json:"expired"`
 	Err         string `json:"err,omitempty"`
 }
 

@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
+	"github.com/kopia/kopia/snapshot/policy"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats/statstest"
@@ -409,5 +411,93 @@ func TestSnapshotStatsLogged(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "stats snapshot") || !strings.Contains(out, `"trigger":"unit-test"`) {
 		t.Errorf("log missing snapshot event line: %q", out)
+	}
+}
+
+// setKeepLatest installs a retention policy on src that keeps only the n most
+// recent snapshots, the same way `kopia policy set --keep-latest=n` would.
+func setKeepLatest(t *testing.T, ctx context.Context, r *Repo, src string, n int) {
+	t.Helper()
+
+	si, err := snapshot.ParseSourceInfo(src, "", "")
+	if err != nil {
+		t.Fatalf("ParseSourceInfo: %v", err)
+	}
+
+	keep := policy.OptionalInt(n)
+	pol := &policy.Policy{RetentionPolicy: policy.RetentionPolicy{KeepLatest: &keep}}
+
+	err = repo.WriteSession(ctx, r.upload, repo.WriteSessionOptions{Purpose: "test set policy"},
+		func(ctx context.Context, w repo.RepositoryWriter) error {
+			return policy.SetPolicy(ctx, w, si, pol)
+		})
+	if err != nil {
+		t.Fatalf("SetPolicy: %v", err)
+	}
+}
+
+// TestCreateSnapshotAppliesRetentionPolicy proves CreateSnapshot thins old
+// manifests per the source's retention policy exactly like the kopia CLI's
+// `snapshot create` does (design.md's Q3 "kopia snapshot thinning" claim,
+// which previously never fired for KopiaBrowser-made snapshots because
+// nothing called policy.ApplyRetentionPolicy).
+func TestCreateSnapshotAppliesRetentionPolicy(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	src := uniqueSource(t)
+	setKeepLatest(t, ctx, r, src, 1)
+
+	st := newHydratedStore(t, latest)
+	id := registerPath(t, ctx, r, st, latest.RootEntry, "docs/notes/meeting-02.md")
+
+	var manifestIDs []string
+
+	for i := 0; i < 3; i++ {
+		if err := st.UpdateContent(id, strings.NewReader(fmt.Sprintf("retention test edit %d\n", i)), time.Now()); err != nil {
+			t.Fatalf("UpdateContent %d: %v", i, err)
+		}
+
+		res, err := r.CreateSnapshot(ctx, st, src, "test", nil)
+		if err != nil {
+			t.Fatalf("CreateSnapshot %d: %v", i, err)
+		}
+
+		manifestIDs = append(manifestIDs, res.Manifest.ID)
+
+		// The first snapshot is also the only (and thus latest) one: nothing to
+		// expire. Every snapshot after that pushes the prior one out of a
+		// keep-latest=1 policy.
+		wantExpired := 0
+		if i > 0 {
+			wantExpired = 1
+		}
+
+		if res.Expired != wantExpired {
+			t.Errorf("snapshot %d: Expired = %d, want %d", i, res.Expired, wantExpired)
+		}
+
+		infos, err := r.ListSnapshotManifests(ctx, src)
+		if err != nil {
+			t.Fatalf("ListSnapshotManifests %d: %v", i, err)
+		}
+
+		if len(infos) != 1 {
+			t.Errorf("snapshot %d: manifests for %q = %d, want 1", i, src, len(infos))
+		}
+
+		if len(infos) == 1 && infos[0].ID != res.Manifest.ID {
+			t.Errorf("snapshot %d: surviving manifest = %q, want the just-created %q", i, infos[0].ID, res.Manifest.ID)
+		}
+	}
+
+	// Sanity: the three snapshots really were distinct manifests, not the same
+	// one reused, so the thinning actually had something to delete.
+	if manifestIDs[0] == manifestIDs[1] || manifestIDs[1] == manifestIDs[2] {
+		t.Errorf("manifest IDs not distinct: %v", manifestIDs)
 	}
 }

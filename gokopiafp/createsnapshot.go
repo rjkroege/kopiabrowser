@@ -21,6 +21,7 @@ import (
 type SnapshotResult struct {
 	Manifest ManifestInfo
 	Counters OverlayCounters
+	Expired  int // manifests deleted by retention policy application
 }
 
 // afterOverlayHook, if non-nil, runs after the overlay is built (content frozen)
@@ -57,6 +58,8 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 
 	var man *snapshot.Manifest
 
+	var expired int
+
 	err = repo.WriteSession(ctx, r.upload, repo.WriteSessionOptions{Purpose: "kopiabrowser snapshot"},
 		func(ctx context.Context, w repo.RepositoryWriter) error {
 			policyTree, perr := policy.TreeForSource(ctx, w, si)
@@ -74,6 +77,17 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			if _, perr = snapshot.SaveSnapshot(ctx, w, man); perr != nil {
 				return errors.Wrap(perr, "saving snapshot manifest")
 			}
+
+			// Mirrors kopia's own `snapshot create` CLI command: apply the
+			// source's retention policy (keep-latest/hourly/daily/…) right after
+			// saving, so KopiaBrowser-made snapshots are thinned exactly like
+			// CLI-made ones instead of accumulating under .snapshots/ forever.
+			expiredIDs, perr := policy.ApplyRetentionPolicy(ctx, w, si, true)
+			if perr != nil {
+				return errors.Wrap(perr, "applying retention policy")
+			}
+
+			expired = len(expiredIDs)
 
 			return nil
 		})
@@ -104,6 +118,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		FilesHashed: ov.Counters.DirtyFileOpens,
 		CleanOpens:  ov.Counters.CleanFileOpens,
 		Skipped:     skipped,
+		Expired:     expired,
 	})
 
 	rootJSON, err := EncodeDirEntry(man.RootEntry)
@@ -119,6 +134,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			RootEntry: rootJSON,
 		},
 		Counters: *ov.Counters,
+		Expired:  expired,
 	}, nil
 }
 
