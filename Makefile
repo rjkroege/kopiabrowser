@@ -3,6 +3,9 @@
 #   make libkopiafp   — build build/libkopiafp.a + build/libkopiafp.h
 #   make smoke        — build + run the FFI smoke test against the P0 repo
 #   make test         — run the Go test suites
+#   make test-cover   — build the P0 fixture repo, then run the Go test suites
+#                       with coverage recorded to gokopiafp/count.out
+#   make cover        — test-cover, then open the coverage report in a browser
 #   make test-swift   — run the Swift (KopiaExtension) unit tests
 #   make clean
 
@@ -16,7 +19,7 @@ GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 KFPTAGS    ?=
 TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 
-.PHONY: libkopiafp smoke test test-swift app clean
+.PHONY: libkopiafp smoke test test-cover cover test-swift app clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -45,6 +48,17 @@ smoke: $(BUILD)/ffismoke
 test:
 	cd gokopiafp && GOMODCACHE=$(GOMODCACHE) go test ./...
 
+# The fixture-backed session tests skip themselves when the P0 test repo
+# (/tmp/kopiabrowser-testrepo) is missing, e.g. after a reboot clears /tmp —
+# rebuild it first so coverage reflects the full suite, not just the
+# fixture-free tests.
+test-cover: tools/mkrepo.sh
+	./tools/mkrepo.sh
+	cd gokopiafp && GOMODCACHE=$(GOMODCACHE) go test ./... -coverprofile=count.out
+
+cover: test-cover
+	cd gokopiafp && go tool cover -html=count.out
+
 # Swift-side unit tests (KopiaExtension logic — e.g. eviction-safety
 # invariants in Item). Needs the FFI archive since the framework links it.
 test-swift: $(BUILD)/libkopiafp.a
@@ -54,3 +68,5 @@ test-swift: $(BUILD)/libkopiafp.a
 
 clean:
 	rm -rf $(BUILD)
+	rm -f gokopiafp/count.out
+	./tools/rmrepo.sh

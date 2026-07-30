@@ -24,3 +24,6 @@ xcuserdata/
 # build artifacts (make libkopiafp / make smoke / make app)
 /build/
 /app/build/
+
+# coverage profile (make test-cover / make cover)
+count.out
