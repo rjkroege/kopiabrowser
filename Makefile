@@ -12,6 +12,9 @@
 #   make test-swift-html — test-swift-cover, then render + open an HTML
 #                       coverage report (needs fullcoverage, see
 #                       https://github.com/Shadester/fullcoverage)
+#   make test-swift-app  — run the KopiaBrowser (app-target) unit tests
+#                       (DomainModel token decode/import-gating logic),
+#                       hosted in the app per more-swift-tests.md §5
 #   make clean
 
 GOMODCACHE ?= /Users/rjkroege/.go-mod
@@ -24,7 +27,7 @@ GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 KFPTAGS    ?=
 TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 
-.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html app clean
+.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -90,6 +93,14 @@ test-swift-html: test-swift-cover
 	fullcoverage --output $(BUILD)/swift-coverage-html \
 		--title "KopiaBrowser Swift coverage" --open \
 		$(BUILD)/swift-tests.xcresult
+
+# App-target unit tests (DomainModel: token decode, import gating, the
+# switch-confirmation state machine — design more-swift-tests.md §5). Hosted
+# in KopiaBrowser.app (TEST_HOST/BUNDLE_LOADER), so this briefly launches it.
+test-swift-app: $(BUILD)/libkopiafp.a
+	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
+		-scheme KopiaBrowserTests -configuration Debug \
+		-destination 'platform=macOS,arch=arm64'
 
 clean:
 	rm -rf $(BUILD)

@@ -1,0 +1,306 @@
+// DomainSession.swift against the P0 fixture repo (design.md §9.3), via
+// TestDomainHarness. Read-path tests (open, item, enumerate, poll, snapshot
+// history, read) never mutate the repo. Write-path tests are split in two:
+//
+// - "safe" mutation tests always return the store's dirty count to zero
+//   before the test ends (create-then-delete of a local-only item, or a
+//   put-back of an unchanged historical file, which the Go side no-ops
+//   before ever marking anything dirty — see putback.go's identical-content
+//   short-circuit). Because DomainSession never closes these sessions (see
+//   TestDomainHarness.teardown), and doSnapshot() itself skips firing when
+//   DirtyCount()==0 (gokopiafp/session/debounce.go), these tests can never
+//   produce a real snapshot, no matter how long the eventual 30s/5min
+//   debounce timer takes to fire.
+// - testWritePathFullRoundTripCreatesRealSnapshot is the one test in this
+//   file that deliberately calls snapshotNow() to flush deterministically.
+//   It adds one manifest to the shared P0 fixture repo — re-run
+//   tools/mkrepo.sh afterward before running the Go suite (`make test-cover`),
+//   exactly like tools/testsnap.sh's accept/write-accept already require.
+
+import FileProvider
+import XCTest
+@testable import KopiaExtension
+
+final class DomainSessionTests: XCTestCase {
+    // MARK: open()
+
+    func testOpenSucceedsWithHandleAndBaseManifest() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        let session = try DomainSession.open(domain: domain)
+        XCTAssertGreaterThan(session.handle, 0)
+        XCTAssertFalse(session.baseManifest.isEmpty)
+        XCTAssertFalse(session.isReadOnly)
+    }
+
+    func testOpenReflectsReadOnlyFlag() throws {
+        let domain = try TestDomainHarness.makeDomain(readOnly: true)
+        defer { TestDomainHarness.teardown(domain) }
+
+        let session = try DomainSession.open(domain: domain)
+        XCTAssertTrue(session.isReadOnly)
+    }
+
+    func testOpenThrowsWithoutMatchingDomainConfig() {
+        // A domain whose config was never registered (or already torn down).
+        let ghost = NSFileProviderDomain(
+            identifier: NSFileProviderDomainIdentifier(rawValue: "swifttest-ghost-\(UUID().uuidString)"),
+            displayName: "Ghost")
+
+        XCTAssertThrowsError(try DomainSession.open(domain: ghost)) { error in
+            XCTAssertEqual((error as NSError).domain, NSFileProviderErrorDomain)
+        }
+    }
+
+    // MARK: storeID / fpID
+
+    func testStoreIDMapsRootContainerToRootString() {
+        XCTAssertEqual(DomainSession.storeID(.rootContainer), "root")
+    }
+
+    func testStoreIDPassesThroughOtherIdentifiers() {
+        XCTAssertEqual(DomainSession.storeID(NSFileProviderItemIdentifier("abc")), "abc")
+    }
+
+    func testFpIDMapsRootStringToRootContainer() {
+        XCTAssertEqual(DomainSession.fpID("root"), .rootContainer)
+    }
+
+    func testFpIDPassesThroughOtherIDs() {
+        XCTAssertEqual(DomainSession.fpID("abc"), NSFileProviderItemIdentifier("abc"))
+    }
+
+    // MARK: item / enumerate
+
+    func testItemForRootReturnsRootItem() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let root = try session.item(identifier: .rootContainer)
+        XCTAssertEqual(root.id, "root")
+        XCTAssertEqual(root.type, "d")
+    }
+
+    func testItemForUnknownIdentifierThrowsNotFound() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        XCTAssertThrowsError(try session.item(identifier: NSFileProviderItemIdentifier("no-such-item"))) { error in
+            guard let ffi = error as? KopiaFFI.FFIError else { return XCTFail("expected FFIError, got \(error)") }
+            XCTAssertEqual(ffi.code, "not-found")
+        }
+    }
+
+    func testEnumerateRootListsFixtureChildrenAndSnapshotsFolder() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let items = try session.enumerate(container: .rootContainer)
+        let names = Set(items.map(\.name))
+
+        // Fixture tree per tools/README.md, plus the virtual .snapshots folder
+        // opDirEnumerate always appends at the root (design Q3). A superset
+        // check (not equality) because testWritePathFullRoundTripCreatesRealSnapshot
+        // (this file) and tools/testsnap.sh both leave extra manifests/files in
+        // the shared fixture until the next tools/mkrepo.sh reset.
+        let expected: Set<String> = ["README.txt", "empty.txt", "link-to-readme", "media", "docs", "code", ".snapshots"]
+        XCTAssertTrue(expected.isSubset(of: names), "missing: \(expected.subtracting(names))")
+    }
+
+    // MARK: poll
+
+    func testPollAgainstUnchangedFixtureReportsNoChange() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        // poll() diffs against a "previous manifest set" meta key that starts
+        // empty for a freshly hydrated store, so the very FIRST poll always
+        // reports every current manifest as "added" (session.go's poll()) —
+        // that isn't a signal of external change, just the initial baseline
+        // being recorded. The second poll, with nothing having changed in
+        // between, is the one that must report no change.
+        _ = try session.poll()
+        let result = try session.poll()
+
+        XCTAssertFalse(result.changed)
+        XCTAssertTrue(result.added.isEmpty)
+        XCTAssertTrue(result.removed.isEmpty)
+    }
+
+    func testPollResultDecodesAbsentAddedAndRemovedAsEmpty() throws {
+        let json = #"{"count":0,"changed":false}"#.data(using: .utf8)!
+        let result = try KopiaFFI.decoder.decode(PollResult.self, from: json)
+        XCTAssertEqual(result.added, [])
+        XCTAssertEqual(result.removed, [])
+    }
+
+    // MARK: snapshot history
+
+    func testSnapshotAnchorBaselineAndChangesAgainstFixture() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        XCTAssertFalse(try session.snapshotAnchor().isEmpty)
+
+        let baseline = try session.snapshotBaseline()
+        XCTAssertGreaterThanOrEqual(baseline.count, 3, "the fixture carries at least 3 snapshots")
+
+        let changes = try session.snapshotChanges()
+        XCTAssertEqual(changes.prevCount, changes.liveCount, "no external change since baseline was recorded")
+    }
+
+    // MARK: put-back (safe: an unchanged historical file no-ops before dirtying anything)
+
+    func testPutBackOfUnchangedHistoricalFileIsANoOp() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        // README.txt is never edited across the fixture's snapshots (see
+        // tools/README.md's snapshot history table), so its ObjectID at any
+        // manifest is identical to the live tip: putback.go's identical-content
+        // branch returns the current record unchanged, never calling
+        // s.deb.schedule() — this can never dirty the store.
+        let historicalID = try TestDomainHarness.newestManifestHistoricalID(session, path: "README.txt")
+
+        let grafted = try session.putBack(historicalID)
+        XCTAssertEqual(grafted.name, "README.txt")
+
+        let live = try session.item(identifier: .rootContainer)
+        XCTAssertEqual(live.id, "root") // sanity: session is still usable afterward
+        XCTAssertEqual(grafted.dirty ?? false, false, "an identical put-back must not dirty the item")
+    }
+
+    // MARK: create / delete (safe: fully removes the local-only record, DirtyCount returns to 0)
+
+    func testCreateThenDeleteLeavesNoResidualDirtyState() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("hello".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let created = try session.createItem(.init(parentID: "root", name: "swifttest-\(UUID().uuidString).txt",
+                                                    type: "f", contentPath: scratch.path, modTime: Date()))
+        XCTAssertEqual(created.dirty, true, "a freshly created item is not yet uploaded")
+
+        try session.deleteItem(created.id)
+        XCTAssertThrowsError(try session.item(identifier: NSFileProviderItemIdentifier(created.id))) { error in
+            guard let ffi = error as? KopiaFFI.FFIError else { return XCTFail("expected FFIError, got \(error)") }
+            XCTAssertEqual(ffi.code, "not-found")
+        }
+    }
+
+    // MARK: the one deliberately repo-mutating test
+
+    /// Adds a real manifest to the shared P0 fixture repo — run
+    /// tools/mkrepo.sh afterward before running `make test-cover`. Kept to a
+    /// single test so the whole Swift suite's footprint on the fixture stays
+    /// exactly this one manifest.
+    func testWritePathFullRoundTripCreatesRealSnapshot() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let name = "swifttest-writepath-\(UUID().uuidString).txt"
+        let created = try session.createItem(.init(parentID: "root", name: name, type: "f",
+                                                    contentPath: scratch.path, modTime: Date()))
+        XCTAssertEqual(created.dirty, true)
+
+        try Data("v2".utf8).write(to: scratch)
+        let modified = try session.modifyItem(.init(itemID: created.id, contentPath: scratch.path, modTime: Date()))
+        XCTAssertEqual(modified.dirty, true)
+
+        let manifestID = try session.snapshotNow()
+        XCTAssertFalse(manifestID.isEmpty)
+
+        let afterSnapshot = try session.item(identifier: NSFileProviderItemIdentifier(created.id))
+        XCTAssertEqual(afterSnapshot.dirty ?? false, false, "the item must be clean once its snapshot commits")
+    }
+
+    // MARK: read()
+
+    func testReadFullFileByteComparesAgainstFixtureDisk() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let itemID = try TestDomainHarness.resolveItemID(session, path: "README.txt")
+        let expected = try Data(contentsOf: URL(fileURLWithPath: "/tmp/kopiabrowser-testrepo/source/README.txt"))
+
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        FileManager.default.createFile(atPath: dest.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let progress = Progress(totalUnitCount: Int64(expected.count))
+        let n = try session.read(itemID: itemID, offset: 0, length: Int64(expected.count), into: dest, progress: progress)
+
+        XCTAssertEqual(n, Int64(expected.count))
+        XCTAssertEqual(try Data(contentsOf: dest), expected)
+    }
+
+    func testReadEmptyFileReturnsZeroBytes() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let itemID = try TestDomainHarness.resolveItemID(session, path: "empty.txt")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        FileManager.default.createFile(atPath: dest.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let progress = Progress(totalUnitCount: 1)
+        let n = try session.read(itemID: itemID, offset: 0, length: 0, into: dest, progress: progress)
+        XCTAssertEqual(n, 0)
+    }
+
+    func testReadThrowsWhenAlreadyCancelled() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let itemID = try TestDomainHarness.resolveItemID(session, path: "media/bigasset.bin")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        FileManager.default.createFile(atPath: dest.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let progress = Progress(totalUnitCount: 1)
+        progress.cancel() // set before the first loop iteration: deterministic, no timing race
+
+        XCTAssertThrowsError(try session.read(itemID: itemID, offset: 0, length: 4 << 20, into: dest, progress: progress)) { error in
+            XCTAssertEqual((error as NSError).code, CocoaError.userCancelled.rawValue)
+        }
+    }
+
+    // MARK: makeScratchFile
+
+    func testMakeScratchFileFallsBackToTemporaryDirectoryForAnUnregisteredDomain() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        // The harness domain was never registered with NSFileProviderManager,
+        // so NSFileProviderManager(for:) returns nil here by construction —
+        // this exercises the FileManager.default.temporaryDirectory fallback
+        // specifically (see more-swift-tests.md P2: the manager-present half
+        // stays covered by tools/testsnap.sh, not XCTest).
+        let url = try session.makeScratchFile(domain: domain)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        XCTAssertEqual(url.deletingLastPathComponent().resolvingSymlinksInPath().path,
+                       FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+}

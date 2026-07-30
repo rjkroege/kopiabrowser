@@ -50,7 +50,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     /// Go→Swift events (design §3-Q2 callback): a completed debounced snapshot
     /// re-signals the enumerators so the newly-clean items pick up their kopia
     /// content versions; a conflict is surfaced for the UI (Q8).
-    private func handleGoEvent(_ json: String) {
+    ///
+    /// Internal (not private) so tests can drive it directly with synthetic
+    /// JSON instead of routing through the process-global KopiaFFI.eventHandler
+    /// closure (see more-swift-tests.md P4). Behavior-preserving.
+    func handleGoEvent(_ json: String) {
         extLog.info("go event: \(json, privacy: .public)")
 
         guard let data = json.data(using: .utf8),

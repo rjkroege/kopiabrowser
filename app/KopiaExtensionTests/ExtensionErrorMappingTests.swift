@@ -1,0 +1,58 @@
+// Extension.mapError is a pure static function translating KopiaFFI.FFIError
+// codes into NSFileProviderError (design.md §7/§8 error paths). No domain or
+// session needed — this is the same "pure Swift logic" tier as ItemMappingTests.
+
+import FileProvider
+import XCTest
+@testable import KopiaExtension
+
+final class ExtensionErrorMappingTests: XCTestCase {
+    private func code(_ error: Error) -> Int { (error as NSError).code }
+    private func domain(_ error: Error) -> String { (error as NSError).domain }
+
+    func testNotFoundMapsToNoSuchItem() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "not-found", message: "x"))
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.noSuchItem.rawValue)
+    }
+
+    func testBadHandleMapsToNotAuthenticated() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "bad-handle", message: "x"))
+        XCTAssertEqual(code(mapped), NSFileProviderError.notAuthenticated.rawValue)
+    }
+
+    func testBadPasswordMapsToNotAuthenticated() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "bad-password", message: "x"))
+        XCTAssertEqual(code(mapped), NSFileProviderError.notAuthenticated.rawValue)
+    }
+
+    func testRepoNotFoundMapsToNotAuthenticated() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "repo-not-found", message: "x"))
+        XCTAssertEqual(code(mapped), NSFileProviderError.notAuthenticated.rawValue)
+    }
+
+    func testReadOnlyMapsToNoSuchItem() {
+        // A mutation rejected on a read-only item/domain (design Q8).
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "read-only", message: "x"))
+        XCTAssertEqual(code(mapped), NSFileProviderError.noSuchItem.rawValue)
+    }
+
+    func testRepoUnreachableMapsToServerUnreachable() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "repo-unreachable", message: "x"))
+        XCTAssertEqual(code(mapped), NSFileProviderError.serverUnreachable.rawValue)
+    }
+
+    func testUnknownCodeFallsBackToServerUnreachableAndPreservesMessage() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "op-failed", message: "something broke"))
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.serverUnreachable.rawValue)
+        XCTAssertEqual((mapped as NSError).localizedDescription, "op-failed: something broke")
+    }
+
+    func testNonFFIErrorPassesThroughUnchanged() {
+        struct OtherError: Error, Equatable {}
+        let original = OtherError()
+        let mapped = Extension.mapError(original)
+        XCTAssertEqual(mapped as? OtherError, original)
+    }
+}

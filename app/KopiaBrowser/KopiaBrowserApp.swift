@@ -7,9 +7,20 @@ struct KopiaBrowserApp: App {
     @StateObject private var model = DomainModel()
 
     init() {
+        Self.applyScriptingHooks(CommandLine.arguments)
+    }
+
+    /// Dispatches the CLI scripting hooks used by acceptance checks and
+    /// tools/e2e.sh (--reset-domains, --poll-now, --import-descriptor,
+    /// --add-test-domain). Extracted from init() (behavior-preserving) so
+    /// tests can drive it with a synthetic argument array — CommandLine.arguments
+    /// is fixed per-process and can't be varied between test cases otherwise
+    /// (see more-swift-tests.md Q1). Each matching hook constructs its own
+    /// throwaway DomainModel, exactly as the inline version did.
+    static func applyScriptingHooks(_ args: [String]) {
         // Scripting hook: remove every registered domain and forget its
         // config — used by acceptance/e2e to start from a clean slate.
-        if CommandLine.arguments.contains("--reset-domains") {
+        if args.contains("--reset-domains") {
             NSFileProviderManager.getDomainsWithCompletionHandler { domains, _ in
                 for domain in domains {
                     NSFileProviderManager.remove(domain) { _ in }
@@ -20,7 +31,7 @@ struct KopiaBrowserApp: App {
 
         // Scripting hook: trigger the "Refresh" path (working-set signal →
         // extension polls) for every domain, without clicking the UI.
-        if CommandLine.arguments.contains("--poll-now") {
+        if args.contains("--poll-now") {
             let model = DomainModel()
             Task { @MainActor in
                 for config in DomainConfig.loadAll() {
@@ -33,9 +44,8 @@ struct KopiaBrowserApp: App {
         // descriptor {configPath, source, password, name, readOnly}, so a
         // repo built via the CLI (any backend) can be wired non-interactively.
         //   open KopiaBrowser.app --args --import-descriptor /path/to/desc.json
-        if let i = CommandLine.arguments.firstIndex(of: "--import-descriptor"),
-           i + 1 < CommandLine.arguments.count {
-            let descPath = CommandLine.arguments[i + 1]
+        if let i = args.firstIndex(of: "--import-descriptor"), i + 1 < args.count {
+            let descPath = args[i + 1]
             let model = DomainModel()
 
             Task { @MainActor in
@@ -57,7 +67,7 @@ struct KopiaBrowserApp: App {
         // Scripting hook (used by acceptance checks and tools/e2e.sh):
         // launch with --add-test-domain to connect the P0 test repository
         // and register a domain for it without UI interaction.
-        if CommandLine.arguments.contains("--add-test-domain") {
+        if args.contains("--add-test-domain") {
             let model = DomainModel()
 
             Task { @MainActor in

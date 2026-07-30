@@ -1,0 +1,431 @@
+// Extension.swift (design.md §3, §6, §7) against the P0 fixture, via
+// TestDomainHarness. An Extension is constructed exactly like the system
+// would (`Extension(domain:)`) and its NSFileProviderReplicatedExtension
+// methods are called directly with hand-rolled completion handlers captured
+// via XCTestExpectation — nothing here requires the extension to actually be
+// hosted by fileproviderd (baseVersion/requestedVersion parameters are unused
+// by every method under test, so a placeholder NSFileProviderItemVersion
+// always suffices; NSFileProviderRequest has no meaningful state needed here
+// either, so a bare NSFileProviderRequest() stands in for it).
+//
+// Write-path tests always return the store to a clean (DirtyCount == 0)
+// state via delete, EXCEPT testSnapshotNowFullRoundTripViaPerformAction,
+// which is this file's one deliberately repo-mutating test (see
+// DomainSessionTests.swift's header comment for why: session close / the
+// debounce timer both flush pending dirty state into a real snapshot, so
+// only a test that explicitly wants that is allowed to leave anything dirty).
+// Adds one manifest to the shared P0 fixture — re-run tools/mkrepo.sh
+// afterward before running `make test-cover`.
+
+import FileProvider
+import XCTest
+@testable import KopiaExtension
+
+final class ExtensionTests: XCTestCase {
+    private let dummyVersion = NSFileProviderItemVersion(contentVersion: Data(), metadataVersion: Data())
+
+    private func template(name: String, type: String = "f", parent: String = "root") -> Item {
+        Item(FFIItem(id: "template", parent: parent, name: name, type: type, size: 0,
+                     modTime: Date(), dirty: nil, uploading: nil, version: ""))
+    }
+
+    // MARK: init / session / invalidate
+
+    func testInitCreatesTheLogDirectory() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        _ = Extension(domain: domain)
+
+        let logDir = try XCTUnwrap(Shared.logDir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: logDir.path))
+    }
+
+    func testSessionCachesAcrossCalls() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let first = try ext.session()
+        let second = try ext.session()
+        XCTAssertEqual(first.handle, second.handle)
+    }
+
+    func testInvalidateClosesAndClearsTheCachedSession() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let first = try ext.session()
+        ext.invalidate() // safe here: this domain was never mutated, so close()'s flush is a no-op
+        let second = try ext.session()
+        XCTAssertNotEqual(first.handle, second.handle)
+    }
+
+    // MARK: item(for:)
+
+    func testItemForTrashContainerReturnsNoSuchItemWithoutTouchingFFI() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let exp = expectation(description: "item")
+        _ = ext.item(for: .trashContainer, request: NSFileProviderRequest()) { item, error in
+            XCTAssertNil(item)
+            XCTAssertEqual((error as NSError?)?.code, NSFileProviderError.noSuchItem.rawValue)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+    }
+
+    func testItemForRootReturnsTheMappedRootItem() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let exp = expectation(description: "item")
+        _ = ext.item(for: .rootContainer, request: NSFileProviderRequest()) { item, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(item?.itemIdentifier, .rootContainer)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+    }
+
+    func testItemForBogusIdentifierMapsToNoSuchItem() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let exp = expectation(description: "item")
+        _ = ext.item(for: NSFileProviderItemIdentifier("no-such-item"), request: NSFileProviderRequest()) { item, error in
+            XCTAssertNil(item)
+            XCTAssertEqual((error as NSError?)?.code, NSFileProviderError.noSuchItem.rawValue)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+    }
+
+    // MARK: fetchContents
+
+    func testFetchContentsByteComparesReadmeAgainstFixtureDisk() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let itemID = try TestDomainHarness.resolveItemID(try ext.session(), path: "README.txt")
+
+        let exp = expectation(description: "fetchContents")
+        var resultURL: URL?
+        _ = ext.fetchContents(for: NSFileProviderItemIdentifier(itemID), version: nil,
+                              request: NSFileProviderRequest()) { url, item, error in
+            XCTAssertNil(error)
+            resultURL = url
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+
+        let expected = try Data(contentsOf: URL(fileURLWithPath: "/tmp/kopiabrowser-testrepo/source/README.txt"))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(resultURL)), expected)
+    }
+
+    func testFetchContentsEmptyFileCompletesWithZeroBytes() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let itemID = try TestDomainHarness.resolveItemID(try ext.session(), path: "empty.txt")
+
+        let exp = expectation(description: "fetchContents")
+        var resultURL: URL?
+        _ = ext.fetchContents(for: NSFileProviderItemIdentifier(itemID), version: nil,
+                              request: NSFileProviderRequest()) { url, item, error in
+            XCTAssertNil(error)
+            resultURL = url
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(resultURL)).count, 0)
+    }
+
+    // MARK: fetchPartialContents (alignment math)
+
+    func testFetchPartialContentsAlignmentMath() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+        let itemID = try TestDomainHarness.resolveItemID(session, path: "media/bigasset.bin")
+        let size = try session.item(identifier: NSFileProviderItemIdentifier(itemID)).size
+
+        func fetch(_ range: NSRange, alignment: Int) throws -> NSRange {
+            let exp = expectation(description: "fetchPartialContents")
+            var got = NSRange(location: -1, length: -1)
+            _ = ext.fetchPartialContents(for: NSFileProviderItemIdentifier(itemID), version: dummyVersion,
+                                         request: NSFileProviderRequest(), minimalRange: range,
+                                         aligningTo: alignment, options: []) { _, _, actual, _, error in
+                XCTAssertNil(error)
+                got = actual
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+            return got
+        }
+
+        // already aligned: no rounding needed
+        XCTAssertEqual(try fetch(NSRange(location: 0, length: 4096), alignment: 4096),
+                       NSRange(location: 0, length: 4096))
+
+        // rounds outward on both ends
+        XCTAssertEqual(try fetch(NSRange(location: 100, length: 200), alignment: 4096),
+                       NSRange(location: 0, length: 4096))
+
+        // rounding the end up would exceed EOF: clamp to the file size exactly
+        let nearEnd = try fetch(NSRange(location: Int(size) - 100, length: 200), alignment: 65536)
+        XCTAssertEqual(nearEnd.location + nearEnd.length, Int(size))
+
+        // alignment of 1 is a no-op: the exact requested range comes back
+        XCTAssertEqual(try fetch(NSRange(location: 12345, length: 678), alignment: 1),
+                       NSRange(location: 12345, length: 678))
+    }
+
+    // MARK: makeItem
+
+    func testMakeItemReflectsDomainReadOnlyFlag() throws {
+        let rw = try TestDomainHarness.makeDomain(readOnly: false)
+        defer { TestDomainHarness.teardown(rw) }
+        let extRW = Extension(domain: rw)
+        let rootRW = try extRW.session().item(identifier: .rootContainer)
+        XCTAssertFalse(extRW.makeItem(rootRW).readOnlyDomain)
+
+        let ro = try TestDomainHarness.makeDomain(readOnly: true)
+        defer { TestDomainHarness.teardown(ro) }
+        let extRO = Extension(domain: ro)
+        let rootRO = try extRO.session().item(identifier: .rootContainer)
+        XCTAssertTrue(extRO.makeItem(rootRO).readOnlyDomain)
+    }
+
+    // MARK: createItem / modifyItem / deleteItem (safe: always ends clean via delete)
+
+    func testCreateModifyRenameReparentDeleteRoundTrip() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        // create
+        let createExp = expectation(description: "createItem")
+        var created: NSFileProviderItem?
+        _ = ext.createItem(basedOn: template(name: "swifttest-ext-\(UUID().uuidString).txt"),
+                           fields: [], contents: scratch, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            created = item
+            createExp.fulfill()
+        }
+        wait(for: [createExp], timeout: 5)
+        let createdItem = try XCTUnwrap(created as? Item)
+        XCTAssertFalse(createdItem.isUploaded, "a freshly created item is not yet uploaded")
+
+        // create a destination directory to reparent into
+        let mkdirExp = expectation(description: "createDir")
+        var createdDir: NSFileProviderItem?
+        _ = ext.createItem(basedOn: template(name: "swifttest-ext-dir-\(UUID().uuidString)", type: "d"),
+                           fields: [], contents: nil, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            createdDir = item
+            mkdirExp.fulfill()
+        }
+        wait(for: [mkdirExp], timeout: 5)
+        let dirItem = try XCTUnwrap(createdDir as? Item)
+
+        // modify: rename only (changedFields does not include .contents). Must
+        // carry createdItem's own id — Extension.modifyItem resolves the
+        // target store row via item.itemIdentifier, not by name.
+        let newName = "renamed-\(UUID().uuidString).txt"
+        let renameTemplate = Item(FFIItem(id: createdItem.ffi.id, parent: "root", name: newName, type: "f", size: 0,
+                                          modTime: Date(), dirty: nil, uploading: nil, version: ""))
+        let renameExp = expectation(description: "rename")
+        _ = ext.modifyItem(renameTemplate, baseVersion: dummyVersion,
+                           changedFields: [.filename], contents: nil, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(item?.filename, newName)
+            renameExp.fulfill()
+        }
+        wait(for: [renameExp], timeout: 5)
+
+        // modify: reparent only, addressed via the ITEM's own identifier so
+        // Extension.modifyItem resolves the right store row (createdItem.itemIdentifier).
+        let reparentTemplate = Item(FFIItem(id: createdItem.ffi.id, parent: dirItem.ffi.id, name: newName,
+                                            type: "f", size: 0, modTime: Date(), dirty: nil, uploading: nil, version: ""))
+        let reparentExp = expectation(description: "reparent")
+        _ = ext.modifyItem(reparentTemplate, baseVersion: dummyVersion, changedFields: [.parentItemIdentifier],
+                           contents: nil, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(item?.parentItemIdentifier, dirItem.itemIdentifier)
+            reparentExp.fulfill()
+        }
+        wait(for: [reparentExp], timeout: 5)
+
+        // cleanup: delete file then directory — both local-only, so DirtyCount returns to 0
+        let deleteExp = expectation(description: "delete")
+        _ = ext.deleteItem(identifier: createdItem.itemIdentifier, baseVersion: dummyVersion,
+                           request: NSFileProviderRequest()) { error in
+            XCTAssertNil(error)
+            deleteExp.fulfill()
+        }
+        wait(for: [deleteExp], timeout: 5)
+
+        let deleteDirExp = expectation(description: "deleteDir")
+        _ = ext.deleteItem(identifier: dirItem.itemIdentifier, baseVersion: dummyVersion,
+                           request: NSFileProviderRequest()) { error in
+            XCTAssertNil(error)
+            deleteDirExp.fulfill()
+        }
+        wait(for: [deleteDirExp], timeout: 5)
+    }
+
+    // MARK: performAction
+
+    func testPerformActionFetchNow() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let exp = expectation(description: "performAction")
+        _ = ext.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.FetchNow"),
+                              onItemsWithIdentifiers: []) { error in
+            XCTAssertNil(error)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+    }
+
+    func testPerformActionPutBackOfUnchangedHistoricalFile() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session() // same cached session performAction will reuse below
+
+        // README.txt is unchanged across the fixture's snapshots (see
+        // DomainSessionTests' putback test), so this can never dirty the store.
+        // Uses the NEWEST manifest (never thinned by retention), not a
+        // hard-coded oldest one — see TestDomainHarness.newestManifestHistoricalID.
+        let historicalID = NSFileProviderItemIdentifier(
+            try TestDomainHarness.newestManifestHistoricalID(session, path: "README.txt"))
+
+        let exp = expectation(description: "performAction")
+        _ = ext.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.PutBack"),
+                              onItemsWithIdentifiers: [historicalID]) { error in
+            XCTAssertNil(error)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+    }
+
+    func testPerformActionUnknownIdentifierIsUnsupported() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let exp = expectation(description: "performAction")
+        _ = ext.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.Bogus"),
+                              onItemsWithIdentifiers: []) { error in
+            let nsError = error as NSError?
+            XCTAssertEqual(nsError?.domain, NSCocoaErrorDomain)
+            XCTAssertEqual(nsError?.code, NSFeatureUnsupportedError)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+    }
+
+    /// Adds one real manifest to the shared P0 fixture — run tools/mkrepo.sh
+    /// afterward before `make test-cover`. See this file's header comment.
+    func testSnapshotNowFullRoundTripViaPerformAction() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let createExp = expectation(description: "createItem")
+        var created: NSFileProviderItem?
+        _ = ext.createItem(basedOn: template(name: "swifttest-ext-snapshot-\(UUID().uuidString).txt"),
+                           fields: [], contents: scratch, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            created = item
+            createExp.fulfill()
+        }
+        wait(for: [createExp], timeout: 5)
+        let createdItem = try XCTUnwrap(created as? Item)
+
+        let snapExp = expectation(description: "performAction SnapshotNow")
+        _ = ext.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.SnapshotNow"),
+                              onItemsWithIdentifiers: []) { error in
+            XCTAssertNil(error)
+            snapExp.fulfill()
+        }
+        wait(for: [snapExp], timeout: 15)
+
+        let itemExp = expectation(description: "item after snapshot")
+        _ = ext.item(for: createdItem.itemIdentifier, request: NSFileProviderRequest()) { item, error in
+            XCTAssertNil(error)
+            XCTAssertTrue((item as? Item)?.isUploaded ?? false, "the item must be clean once its snapshot commits")
+            itemExp.fulfill()
+        }
+        wait(for: [itemExp], timeout: 5)
+    }
+
+    // MARK: enumerator(for:) dispatch
+
+    func testEnumeratorDispatchForWorkingSetTrashAndDirectory() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        XCTAssertTrue(try ext.enumerator(for: .workingSet, request: NSFileProviderRequest()) is WorkingSetEnumerator)
+        XCTAssertTrue(try ext.enumerator(for: .trashContainer, request: NSFileProviderRequest()) is EmptyEnumerator)
+        XCTAssertTrue(try ext.enumerator(for: .rootContainer, request: NSFileProviderRequest()) is DirectoryEnumerator)
+    }
+
+    // MARK: handleGoEvent
+
+    func testHandleGoEventSnapshotCompletedSignalsWithoutThrowing() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        // The harness domain was never registered with NSFileProviderManager,
+        // so signalEnumerator silently no-ops — this exercises the dispatch
+        // and error-handling code, not Finder's actual signal delivery (that
+        // stays tools/testsnap.sh's job).
+        ext.handleGoEvent(#"{"kind":"snapshot.started"}"#)
+        ext.handleGoEvent(#"{"kind":"snapshot.completed"}"#)
+    }
+
+    func testHandleGoEventConflictDetectedDoesNotThrow() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        ext.handleGoEvent(#"{"kind":"conflict.detected","note":"external snapshot advanced the source"}"#)
+    }
+
+    func testHandleGoEventUnknownKindIsIgnored() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        ext.handleGoEvent(#"{"kind":"something.else"}"#)
+    }
+
+    func testHandleGoEventMalformedJSONIsIgnored() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        ext.handleGoEvent("not json")
+    }
+}

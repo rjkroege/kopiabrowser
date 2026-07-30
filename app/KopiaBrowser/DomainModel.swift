@@ -211,6 +211,29 @@ final class DomainModel: ObservableObject {
         return (storage, password)
     }
 
+    /// A cache directory with a zero/absent size makes kopia build a content
+    /// cache whose persistent backing is nil, then crash (SIGSEGV) on the
+    /// first blob fetch (internal/cache: NewStorageOrNil returns nil when
+    /// maxBytes<=0, but NewContentCache still wraps it). The config-file
+    /// import inherits sizes from the user's config; the token import has
+    /// only cacheDirectory, so default the sizes here. 5 GB matches kopia's
+    /// own defaults. Pure function (extracted for testability, see
+    /// more-swift-tests.md Q2): only touches the two size keys, never
+    /// cacheDirectory itself.
+    static func withDefaultedCacheSizes(_ caching: [String: Any]) -> [String: Any] {
+        var caching = caching
+        let defaultCacheBytes = 5_242_880_000
+
+        if (caching["maxCacheSize"] as? Int ?? 0) <= 0 {
+            caching["maxCacheSize"] = defaultCacheBytes
+        }
+        if (caching["maxMetadataCacheSize"] as? Int ?? 0) <= 0 {
+            caching["maxMetadataCacheSize"] = defaultCacheBytes
+        }
+
+        return caching
+    }
+
     /// Shared tail for both config-file and token imports: rewrite the cache
     /// directory into the writable container, persist the config and password,
     /// and add the domain. Never logs the password.
@@ -232,21 +255,7 @@ final class DomainModel: ObservableObject {
 
             var caching = cfg["caching"] as? [String: Any] ?? [:]
             caching["cacheDirectory"] = cacheDir.path
-            // A cache directory with a zero/absent size makes kopia build a
-            // content cache whose persistent backing is nil, then crash
-            // (SIGSEGV) on the first blob fetch (internal/cache: NewStorageOrNil
-            // returns nil when maxBytes<=0, but NewContentCache still wraps it).
-            // The config-file import inherits sizes from the user's config; the
-            // token import has only cacheDirectory, so default the sizes here.
-            // 5 GB matches kopia's own defaults.
-            let defaultCacheBytes = 5_242_880_000
-            if (caching["maxCacheSize"] as? Int ?? 0) <= 0 {
-                caching["maxCacheSize"] = defaultCacheBytes
-            }
-            if (caching["maxMetadataCacheSize"] as? Int ?? 0) <= 0 {
-                caching["maxMetadataCacheSize"] = defaultCacheBytes
-            }
-            cfg["caching"] = caching
+            cfg["caching"] = Self.withDefaultedCacheSizes(caching)
 
             try FileManager.default.createDirectory(
                 at: containerConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
