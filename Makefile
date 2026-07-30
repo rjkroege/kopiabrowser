@@ -7,6 +7,8 @@
 #                       with coverage recorded to gokopiafp/count.out
 #   make cover        — test-cover, then open the coverage report in a browser
 #   make test-swift   — run the Swift (KopiaExtension) unit tests
+#   make test-swift-cover — test-swift with coverage; prints an xccov report
+#                       and leaves build/swift-tests.xcresult for inspection
 #   make clean
 
 GOMODCACHE ?= /Users/rjkroege/.go-mod
@@ -19,7 +21,7 @@ GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 KFPTAGS    ?=
 TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 
-.PHONY: libkopiafp smoke test test-cover cover test-swift app clean
+.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover app clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -65,6 +67,19 @@ test-swift: $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
 		-scheme KopiaExtensionTests -configuration Debug \
 		-destination 'platform=macOS,arch=arm64'
+
+# Same run, instrumented for coverage. xcodebuild refuses to write into an
+# existing result bundle, so clear last run's first. The bundle is left in
+# place afterward (open it, or run `xcrun xccov view --report --files-for-target
+# KopiaExtension ...`) for line-by-line inspection beyond the summary below.
+test-swift-cover: $(BUILD)/libkopiafp.a
+	rm -rf $(BUILD)/swift-tests.xcresult
+	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
+		-scheme KopiaExtensionTests -configuration Debug \
+		-destination 'platform=macOS,arch=arm64' \
+		-enableCodeCoverage YES \
+		-resultBundlePath ../$(BUILD)/swift-tests.xcresult
+	xcrun xccov view --report $(BUILD)/swift-tests.xcresult
 
 clean:
 	rm -rf $(BUILD)
