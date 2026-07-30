@@ -9,6 +9,9 @@
 #   make test-swift   — run the Swift (KopiaExtension) unit tests
 #   make test-swift-cover — test-swift with coverage; prints an xccov report
 #                       and leaves build/swift-tests.xcresult for inspection
+#   make test-swift-html — test-swift-cover, then render + open an HTML
+#                       coverage report (needs fullcoverage, see
+#                       https://github.com/Shadester/fullcoverage)
 #   make clean
 
 GOMODCACHE ?= /Users/rjkroege/.go-mod
@@ -21,7 +24,7 @@ GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 KFPTAGS    ?=
 TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 
-.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover app clean
+.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html app clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -80,6 +83,13 @@ test-swift-cover: $(BUILD)/libkopiafp.a
 		-enableCodeCoverage YES \
 		-resultBundlePath ../$(BUILD)/swift-tests.xcresult
 	xcrun xccov view --report $(BUILD)/swift-tests.xcresult
+
+# xccov has no HTML output of its own (unlike `go tool cover -html`); render
+# one with fullcoverage (https://github.com/Shadester/fullcoverage) and open it.
+test-swift-html: test-swift-cover
+	fullcoverage --output $(BUILD)/swift-coverage-html \
+		--title "KopiaBrowser Swift coverage" --open \
+		$(BUILD)/swift-tests.xcresult
 
 clean:
 	rm -rf $(BUILD)
