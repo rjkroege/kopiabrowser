@@ -277,6 +277,187 @@ func TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes(t *testing.T) {
 	}
 }
 
+// TestRebaseForgetsCleanSubtreeWhenAncestorVanishes is the counterpart to
+// TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes: when
+// subtreeHasDirtyContent is false — no local, never-uploaded bytes anywhere
+// under the vanished directory — rebaseDir must still take the ordinary
+// forgetSubtree path (design's "vanished clean records are forgotten"), not
+// over-conservatively flag a conflict. Nests a clean child under the clean
+// directory so the recursive (non-self) leg of subtreeHasDirtyContent is
+// exercised too, not just the single-record base case.
+func TestRebaseForgetsCleanSubtreeWhenAncestorVanishes(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	docsID, err := st.Register(store.RootID, entryJSON("docs", snapshot.EntryTypeDirectory, "8888888888"))
+	if err != nil {
+		t.Fatalf("Register docs: %v", err)
+	}
+
+	noteID, err := st.Register(docsID, entryJSON("note.txt", snapshot.EntryTypeFile, "8888888801"))
+	if err != nil {
+		t.Fatalf("Register note.txt: %v", err)
+	}
+
+	// Upstream: docs is gone; root now lists something unrelated.
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("other.txt", snapshot.EntryTypeFile, "9999999999"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if !contains(res.Removed, docsID) || !contains(res.Removed, noteID) {
+		t.Errorf("clean vanished subtree not forgotten: res=%+v", res)
+	}
+
+	if contains(res.Conflicts, docsID) {
+		t.Errorf("clean vanished subtree incorrectly flagged as a conflict: %+v", res)
+	}
+
+	if _, ok := st.Get(docsID); ok {
+		t.Error("docs record still present after being forgotten")
+	}
+
+	if _, ok := st.Get(noteID); ok {
+		t.Error("nested clean child still present after ancestor was forgotten")
+	}
+}
+
+// TestRebaseForgetsCleanRecordWhenUpstreamChangesKind is the counterpart to
+// TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind: when the record at a
+// path that changed kind carries no local content (subtreeHasDirtyContent
+// false), rebaseDir must forget the old record and register a fresh item for
+// the new kind, rather than conservatively preserving the stale one.
+func TestRebaseForgetsCleanRecordWhenUpstreamChangesKind(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("thing", snapshot.EntryTypeFile, "aaaaaaaaaa"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("thing", snapshot.EntryTypeDirectory, "bbbbbbbbbb"))
+	// "bbbbbbbbbb" deliberately not configured: the freshly-registered
+	// replacement must fault in lazily, not be recursed into eagerly here.
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if !contains(res.Removed, id) {
+		t.Errorf("clean record at kind-changed path not forgotten: %+v", res)
+	}
+
+	if contains(res.Conflicts, id) {
+		t.Errorf("clean record at kind-changed path incorrectly flagged as a conflict: %+v", res)
+	}
+
+	if _, ok := st.Get(id); ok {
+		t.Error("old file record still present after its path became a directory upstream")
+	}
+
+	newID, ok := st.ChildID(store.RootID, "thing")
+	if !ok {
+		t.Fatal("thing does not resolve after kind change")
+	}
+
+	if newID == id {
+		t.Error("thing kept the old item ID; kind-change must register a fresh one")
+	}
+
+	newRec, ok := st.Get(newID)
+	if !ok || newRec.Type != string(snapshot.EntryTypeDirectory) {
+		t.Errorf("new record = %+v (ok=%v); want a directory", newRec, ok)
+	}
+
+	if !contains(res.Added, newID) {
+		t.Errorf("new directory not reported as added: %+v", res)
+	}
+}
+
+// TestRebaseKeepsDirtyFileNoConflictWhenUpstreamUnchanged exercises the
+// rec.Dirty branch of rebaseDir's "present in both listings, same kind" leg:
+// a locally dirty file whose path still resolves upstream to the same
+// ObjectID we based our edit on must stay dirty with no conflict — nothing
+// changed upstream, so LWW has nothing to arbitrate.
+func TestRebaseKeepsDirtyFileNoConflictWhenUpstreamUnchanged(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("thing.txt", snapshot.EntryTypeFile, "aaaaaaaaaa"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.UpdateContent(id, strings.NewReader("local unsynced bytes"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("thing.txt", snapshot.EntryTypeFile, "aaaaaaaaaa"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if contains(res.Conflicts, id) {
+		t.Errorf("dirty file unchanged upstream incorrectly flagged as a conflict: %+v", res)
+	}
+
+	got, ok := st.Get(id)
+	if !ok || !got.Dirty {
+		t.Errorf("record after rebase = %+v (ok=%v); want unchanged dirty file", got, ok)
+	}
+}
+
+// TestRebaseFlagsConflictWhenDirtyFileAlsoChangedUpstream is the sibling
+// case: the same path was edited both locally (dirty, uploaded nowhere yet)
+// and upstream (a different ObjectID than our base) — LWW keeps the local
+// edit but must surface the collision as a conflict.
+func TestRebaseFlagsConflictWhenDirtyFileAlsoChangedUpstream(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("thing.txt", snapshot.EntryTypeFile, "aaaaaaaaaa"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.UpdateContent(id, strings.NewReader("local unsynced bytes"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	rec, _ := st.Get(id)
+	contentPath := st.ContentPath(&rec)
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("thing.txt", snapshot.EntryTypeFile, "cccccccccc"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if !contains(res.Conflicts, id) {
+		t.Errorf("dirty file also changed upstream not reported as a conflict: %+v", res)
+	}
+
+	got, ok := st.Get(id)
+	if !ok || !got.Dirty {
+		t.Errorf("record after rebase = %+v (ok=%v); want the dirty local record kept (LWW)", got, ok)
+	}
+
+	if content, err := os.ReadFile(contentPath); err != nil || string(content) != "local unsynced bytes" {
+		t.Errorf("local content lost or overwritten: %q, %v", content, err)
+	}
+}
+
 // TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind reproduces the same class
 // of bug for the file⇄dir "changed kind" branch: a dirty (locally-modified)
 // file must not be discarded just because another client replaced the same
