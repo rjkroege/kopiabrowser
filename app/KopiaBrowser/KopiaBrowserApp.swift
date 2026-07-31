@@ -29,6 +29,32 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        // Scripting hook: remove exactly one domain by its raw identifier,
+        // without touching any others — for cleaning up broken/orphaned
+        // registrations (e.g. the KopiaBrowser-Ghost fallout, open-work.md
+        // issue 3) without --reset-domains' blanket wipe. Targets the
+        // identifier directly rather than going through
+        // getDomainsWithCompletionHandler: a domain fileproviderd
+        // speculatively registered from a bare NSFileProviderManager(for:)
+        // call (never through .add()) does not necessarily show up in that
+        // list, but NSFileProviderManager.remove still accepts a
+        // client-constructed NSFileProviderDomain value for it, the same way
+        // the speculative registration was created in the first place.
+        //   open KopiaBrowser.app --args --remove-domain-id <identifier>
+        if let i = args.firstIndex(of: "--remove-domain-id"), i + 1 < args.count {
+            let identifier = args[i + 1]
+            let domain = NSFileProviderDomain(
+                identifier: NSFileProviderDomainIdentifier(rawValue: identifier),
+                displayName: identifier)
+            NSFileProviderManager.remove(domain) { error in
+                if let error {
+                    appLog.error("remove-domain-id \(identifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                } else {
+                    appLog.info("remove-domain-id \(identifier, privacy: .public) succeeded")
+                }
+            }
+        }
+
         // Scripting hook: trigger the "Refresh" path (working-set signal →
         // extension polls) for every domain, without clicking the UI.
         if args.contains("--poll-now") {

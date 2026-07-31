@@ -324,7 +324,7 @@ first time it is read; evict via Finder or re-add the domain to re-observe.)
 
 ```sh
 # 1. remove the domain in the app UI (or:)
-fileproviderctl domain remove <domain-id>
+open app/build/Debug/KopiaBrowser.app --args --remove-domain-id <domain-id>
 
 # 2. wipe extension state for that domain
 rm -rf "$CONTAINER/domains/<domain-id>"
@@ -337,6 +337,21 @@ rm -rf "$CONTAINER/domains/<domain-id>"
   `kvdump -meta` / `delta/` for dirty items **before** wiping.
 - If Finder shows a ghost domain: `killall Finder` after domain removal;
   stubborn cases: `fileproviderctl dump` to confirm the domain is really gone.
+- **`fileproviderctl domain remove <domain-id>` does not exist** on macOS 26
+  (`fileproviderctl help` lists no `domain` subcommand) — use the app's own
+  `--remove-domain-id` scripting hook (`KopiaBrowserApp.applyScriptingHooks`)
+  instead. It constructs the domain client-side and calls
+  `NSFileProviderManager.remove` directly by identifier, rather than going
+  through `getDomainsWithCompletionHandler` (which does not reliably list a
+  domain fileproviderd registered speculatively rather than via `.add()` —
+  see open-work.md issue 3 and the `KopiaBrowser-Ghost` incident it
+  describes). Find `<domain-id>` for a broken/orphaned domain via
+  `fileproviderctl dump | grep -A2 "^domain:"` under the
+  `org.liqui.kopiabrowser.provider` section — identifiers there are
+  obfuscated (`X{N}Y` = first/last char shown, `N` hidden chars between), so
+  cross-reference against `log show --predicate 'subsystem ==
+  "org.liqui.kopiabrowser"'` for the real identifier in a nearby "no
+  DomainConfig for domain …" or "extension init for domain …" line.
 
 ## 7. Building the FFI archive & smoke test
 

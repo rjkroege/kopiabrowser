@@ -77,23 +77,53 @@ the `--reset-domains` scripting hook in `KopiaBrowserApp.swift`), and none
 of them were obviously exercised by this session's test runs, so the
 mechanism is still genuinely unknown.
 
-### 3. New, not cleaned up — a stray `KopiaBrowser-Ghost` domain
+### 3. RESOLVED — a stray `KopiaBrowser-Ghost` domain
 
-A `KopiaBrowser-Ghost` entry exists in `~/Library/CloudStorage`, inaccessible
-(`ls` fails with `fts_read: Operation not permitted`). Looks like fallout
+A `KopiaBrowser-Ghost` entry existed in `~/Library/CloudStorage`,
+inaccessible (`ls` failed with `fts_read: Operation not permitted`). Fallout
 from the "ghost domain" unit tests
 (`testRefreshOnNeverRegisteredDomainEventuallySetsStatusMessage` and the
-`reloadExtension` equivalent added this session) — both tests' safety
-rationale (see the header comment in `DomainModelTests.swift`) assumes
-calling `NSFileProviderManager` methods against a never-`.add()`-ed domain
-ID is inert. Empirically it isn't: unified-log evidence showed real
+`reloadExtension` equivalent added the same session) — both tests' original
+safety rationale (see the header comment in `DomainModelTests.swift`) assumed
+calling `NSFileProviderManager` methods against a never-`.add()`-ed domain ID
+is inert. Empirically it isn't: unified-log evidence showed real
 `Extension.init()` calls with fresh PIDs firing for the ghost domain ID
-during test runs, i.e. `fileproviderd` appears willing to speculatively spin
-up a real (if permanently broken, since no `DomainConfig` backs it) domain
-registration for an ID that merely looks like it belongs to this provider.
-That safety assumption needs re-examining, and the stray `KopiaBrowser-Ghost`
-registration should be removed (`NSFileProviderManager.remove`) — neither
-done yet.
+during test runs, i.e. `fileproviderd` speculatively spun up a real (if
+permanently broken, since no `DomainConfig` backs it) domain registration for
+an ID that merely looked like it belonged to this provider.
+
+**Root cause confirmed (2026-07-31):** `fileproviderctl dump` showed the
+domain persisted at the system level (`org.liqui.kopiabrowser.provider`
+section, identifier `swifttest-reload-B4ED2064-13EA-4BC0-89BB-A5EFD5A03778`,
+displayName `Ghost`, `Creation reason: domainCreation`, permanently erroring
+`FP -1000 "You need to authenticate before accessing this item."`), created
+by `testReloadExtensionOnNeverRegisteredDomainEventuallySetsStatusMessage`'s
+call to `manager.disconnect(reason:options:)`/`.reconnect()` — a heavier
+`NSFileProviderManager` call than plain `.signalEnumerator` (used by the
+`refresh` test, which did not leave a persistent registration behind).
+
+**Fix:**
+- `DomainModelTests.swift`'s two ghost tests now use a unique `displayName`
+  per run (not the literal `"Ghost"`) and clean up in a `defer` via
+  `NSFileProviderManager.remove` — verified over two full `make
+  test-swift-app` runs with the fix in place: no new stray
+  `~/Library/CloudStorage` entry either time.
+- Removed the existing stray registration via a new scripting hook,
+  `--remove-domain-id <identifier>` (`KopiaBrowserApp.swift`), which
+  constructs the domain client-side and calls `NSFileProviderManager.remove`
+  directly by identifier — necessary because `getDomainsWithCompletionHandler`
+  did not list this domain (it was never added through the normal path), so
+  the blanket `--reset-domains` hook's list-then-remove approach couldn't
+  reach it either. Verified: `~/Library/CloudStorage/KopiaBrowser-Ghost` is
+  gone and `fileproviderctl dump` no longer lists the domain, while
+  `KopiaBrowser-verify` (the real domain) was untouched throughout.
+- `runbook.md` §6 documented the removal via `fileproviderctl domain remove
+  <domain-id>` — that subcommand does not exist on this machine's macOS 26
+  (`fileproviderctl help` lists no `domain` subcommand), which is plausibly
+  *why* this stray registration was never cleaned up in the first place.
+  §6 now points at `--remove-domain-id` instead, with a note on finding the
+  real (unobfuscated) identifier via `log show` when `fileproviderctl dump`
+  only gives an obfuscated one.
 
 ### 4. Still queued — kopia-repository-backed indexing
 

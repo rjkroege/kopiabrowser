@@ -10,15 +10,28 @@
 //   and returns before ever reaching KopiaFFI — this exercises the
 //   PendingSwitch state machine's branching without touching the real
 //   attached repository.
-// - addDomain/removeDomain/refresh (Q3) are intentionally NOT covered here:
-//   they call real NSFileProviderManager APIs that only do something
-//   observable against a domain actually registered with fileproviderd, and
-//   registering one from an automated test would leave a real, persistent
+// - addDomain/removeDomain are intentionally NOT covered here: they call
+//   NSFileProviderManager.add/.remove, which would leave a real, persistent
 //   FileProvider domain on the machine running these tests. Left to
 //   tools/e2e.sh, per the proposal's Q3 flagged-for-sign-off note.
+// - refresh and reloadExtension (graceful-restart-path.md) ARE covered, run
+//   against a "ghost" DomainConfig (an id never registered via
+//   NSFileProviderManager.add). NOTE: an earlier version of this file assumed
+//   that was inert because these methods never call .add/.remove themselves —
+//   false in practice: fileproviderd was observed (open-work.md issue 3)
+//   speculatively creating a real, permanently-broken domain registration
+//   (a stray `KopiaBrowser-Ghost` in ~/Library/CloudStorage) just from being
+//   asked about a plausible-looking, never-added domain identifier via
+//   NSFileProviderManager(for:)/.signalEnumerator/.disconnect. Both tests
+//   below now use a unique displayName per run and NSFileProviderManager.remove
+//   in a defer to clean up whatever fileproviderd may have speculatively
+//   registered. The assertion itself is unchanged: eventually report
+//   *something* (success, failure, or no-manager) rather than silently
+//   hanging.
 // - ContentView.swift is not covered (declarative SwiftUI layout, no unit
 //   testing infra in this project — proposal Q1).
 
+import FileProvider
 import KopiaExtension
 import XCTest
 @testable import KopiaBrowser
@@ -235,14 +248,26 @@ final class DomainModelTests: XCTestCase {
                        "a failed validate must never add a domain")
     }
 
-    // MARK: refresh (safe: only signals — never registers or removes a domain,
-    // unlike addDomain/removeDomain, which stay excluded per Q3)
+    /// Cleans up whatever fileproviderd may have speculatively registered for
+    /// `config` (open-work.md issue 3) — mirrors DomainModel's own domain
+    /// construction so it targets the exact same identifier.
+    private func removeIfRegistered(_ config: DomainConfig) {
+        let domain = NSFileProviderDomain(
+            identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
+            displayName: config.displayName)
+        NSFileProviderManager.remove(domain) { _ in }
+    }
+
+    // MARK: refresh (never registers or removes a domain itself, but see the
+    // header comment — fileproviderd can still speculatively create one)
 
     @MainActor
     func testRefreshOnNeverRegisteredDomainEventuallySetsStatusMessage() async throws {
         let model = DomainModel()
-        let config = DomainConfig(id: "swifttest-refresh-\(UUID().uuidString)", displayName: "Ghost",
+        let config = DomainConfig(id: "swifttest-refresh-\(UUID().uuidString)",
+                                  displayName: "swifttest-refresh-ghost-\(UUID().uuidString)",
                                   source: "test@x:/y", readOnly: false)
+        defer { removeIfRegistered(config) }
 
         model.refresh(config)
 
@@ -252,5 +277,26 @@ final class DomainModelTests: XCTestCase {
 
         XCTAssertFalse(model.statusMessage.isEmpty,
                        "refresh must report something — success, failure, or no-manager — never silently do nothing")
+    }
+
+    // MARK: reloadExtension (graceful-restart-path.md; never registers or
+    // removes a domain itself, but see the header comment)
+
+    @MainActor
+    func testReloadExtensionOnNeverRegisteredDomainEventuallySetsStatusMessage() async throws {
+        let model = DomainModel()
+        let config = DomainConfig(id: "swifttest-reload-\(UUID().uuidString)",
+                                  displayName: "swifttest-reload-ghost-\(UUID().uuidString)",
+                                  source: "test@x:/y", readOnly: false)
+        defer { removeIfRegistered(config) }
+
+        model.reloadExtension(config)
+
+        for _ in 0..<50 where model.statusMessage.isEmpty {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        XCTAssertFalse(model.statusMessage.isEmpty,
+                       "reloadExtension must report something — success, failure, or no-manager — never silently do nothing")
     }
 }
