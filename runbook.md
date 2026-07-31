@@ -37,6 +37,35 @@ Targets: macOS 26+, arm64 only, dev-signed (team L3UL39T9CD, automatic
 signing). Bundle IDs: `org.liqui.kopiabrowser` (app), `.provider` (appex),
 `.extension` (framework).
 
+**Picking up a code change in the running extension: do not `kill` the
+`Provider` process.** `fileproviderd` treats an unannounced process death as
+a failure and schedules a `stream reset`, which forces a full reconciliation
+of the entire domain — every item gets re-enumerated through the extension
+into the kopia repo. Observed cost on a domain with ~100k items: **~11 hours**
+before it settled, during which the mount looked disconnected even though
+the extension was alive the whole time (see `fileproviderctl dump`,
+`+ reconciliation (N entries)` / `+ stream reset:`). Full incident and root
+cause: `graceful-restart-path.md`.
+
+Instead, after rebuilding (`make app` / `make test-swift`):
+
+```sh
+# with the app already running: click "Reload Extension" next to a domain
+
+# or, non-interactively (only takes effect on a fresh process launch —
+# if KopiaBrowser.app is already running this may just reactivate the
+# existing instance without re-running the hook; prefer the button above
+# when the app is already open):
+open app/build/Debug/KopiaBrowser.app --args --reload-domains
+```
+
+This calls `NSFileProviderManager.disconnect(reason:options:.temporary)` then
+`.reconnect()` (`DomainModel.reloadExtension(_:)`) — tells `fileproviderd`
+the extension is going away on purpose instead of letting it infer a crash.
+**Not yet empirically confirmed to avoid the stream-reset fallback** — verify
+with `fileproviderctl dump` before relying on it; see
+`graceful-restart-path.md`'s "Open questions."
+
 ## 1. App Group container layout **[store/stats layout wired in P5]**
 
 ```

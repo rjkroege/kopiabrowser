@@ -481,4 +481,33 @@ final class DomainModel: ObservableObject {
             }
         }
     }
+
+    /// Picks up a rebuilt `Provider.appex` without paying for the full
+    /// fileproviderd reconciliation a bare `kill` of the extension process
+    /// triggers (graceful-restart-path.md): `.temporary` tells the system
+    /// this domain is going away on purpose, rather than looking like an
+    /// unannounced crash, before we reconnect it.
+    func reloadExtension(_ config: DomainConfig) {
+        let domain = NSFileProviderDomain(
+            identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
+            displayName: config.displayName)
+
+        guard let manager = NSFileProviderManager(for: domain) else {
+            appLog.error("reloadExtension: no manager for \(config.id, privacy: .public)")
+            statusMessage = "reload failed: no manager for \(config.displayName)"
+            return
+        }
+
+        Task { @MainActor in
+            do {
+                appLog.info("reloadExtension: disconnecting \(config.displayName, privacy: .public)")
+                try await manager.disconnect(reason: "dev reload", options: .temporary)
+                try await manager.reconnect()
+                self.statusMessage = "reloaded \(config.displayName)"
+            } catch {
+                appLog.error("reloadExtension: \(error.localizedDescription, privacy: .public)")
+                self.statusMessage = "reload failed: \(error.localizedDescription)"
+            }
+        }
+    }
 }

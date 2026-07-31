@@ -246,6 +246,9 @@ struct ContentView: View {
             Button("Refresh") { model.refresh(config) }
                 .help("Fetch now — full repo.poll lands in P6")
 
+            Button("Reload Extension") { model.reloadExtension(config) }
+                .help("After rebuilding Provider.appex: disconnect/reconnect to pick up the new binary without triggering a full fileproviderd reconciliation (graceful-restart-path.md)")
+
             Button("Snapshot now") {}
                 .disabled(true)
                 .help("Snapshots are automatic (debounced). Force one from Finder: right-click the domain → Snapshot Now.")

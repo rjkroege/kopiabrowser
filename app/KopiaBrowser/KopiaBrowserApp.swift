@@ -90,6 +90,23 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        // Scripting hook: disconnect/reconnect every domain (graceful-restart-path.md)
+        // to pick up a rebuilt Provider.appex without triggering fileproviderd's
+        // full-reconciliation fallback. NOTE: this only takes effect on a fresh
+        // process launch — applyScriptingHooks runs once per process, in init(),
+        // so if KopiaBrowser.app is already running, `open ... --args` may just
+        // reactivate the existing instance without re-running this. Prefer the
+        // "Reload Extension" button in the running app when it's already open.
+        if args.contains("--reload-domains") {
+            let model = DomainModel()
+
+            Task { @MainActor in
+                for config in DomainConfig.loadAll() {
+                    model.reloadExtension(config)
+                }
+            }
+        }
+
         // Scripting hook (used by acceptance checks and tools/e2e.sh):
         // launch with --add-test-domain to connect the P0 test repository
         // and register a domain for it without UI interaction.
