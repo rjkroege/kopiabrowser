@@ -1,10 +1,10 @@
 // SharedConstants.swift (design.md §4, §8): DomainConfig Codable round-trip
 // and the Shared.* path helpers. Pure Foundation/UserDefaults logic, no FFI.
-// Shared.defaults resolves to the real App Group container even in this
-// unsandboxed test process (the same container ConnectionTests.swift already
-// reads/writes), so loadAll/saveAll/find are exercised against the real
-// UserDefaults suite using a throwaway id that can't collide with a real
-// domain.
+// Shared.defaults/kopiaConfigPath/stateDir/logDir all redirect to an isolated
+// scratch container while running under XCTest (Shared.isRunningTests) —
+// never the real App Group container a developer's app uses (open-work.md
+// issue 1) — so loadAll/saveAll/find are exercised against that dedicated
+// test suite using a throwaway id that can't collide with a real domain.
 
 import XCTest
 @testable import KopiaExtension
@@ -66,14 +66,25 @@ final class SharedConstantsTests: XCTestCase {
                      Shared.kopiaConfigPath?.path ?? "nil")
     }
 
-    func testDefaultsResolvesToTheAppGroupSuite() {
+    func testDefaultsResolvesToADedicatedSuiteNotStandard() {
         // Round-trip an arbitrary key through Shared.defaults to prove it
         // isn't silently falling back to .standard (which would make every
-        // domain-config test a false positive against a shared suite the
-        // extension never reads).
+        // domain-config test a false positive against a suite the extension
+        // never reads).
         let key = "sharedconstants-probe-\(UUID().uuidString)"
         Shared.defaults.set("probe", forKey: key)
         defer { Shared.defaults.removeObject(forKey: key) }
         XCTAssertEqual(Shared.defaults.string(forKey: key), "probe")
+        XCTAssertFalse(Shared.defaults === UserDefaults.standard)
+    }
+
+    func testKopiaConfigPathIsIsolatedFromTheRealAppGroupContainer() {
+        // Regression guard for open-work.md issue 1: under XCTest,
+        // Shared.kopiaConfigPath must never resolve inside the real App Group
+        // container a developer's app uses.
+        let realContainer = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: Shared.appGroupID)
+        guard let real = realContainer, let test = Shared.kopiaConfigPath else { return }
+        XCTAssertFalse(test.path.hasPrefix(real.path), test.path)
     }
 }

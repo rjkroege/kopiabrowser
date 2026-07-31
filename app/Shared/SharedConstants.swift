@@ -11,9 +11,37 @@ public enum Shared {
     /// with just the Apple Development certificate.
     public static let appGroupID = "L3UL39T9CD.org.liqui.kopiabrowser"
 
+    /// True when this process is an XCTest run (unit tests link XCTest.framework
+    /// into the app/extension host; the shipped app never does). Used to
+    /// redirect the App Group container to an isolated scratch location so
+    /// tests never read/write a developer's real attached repository or
+    /// domain list (open-work.md issue 1 — "one repository at a time",
+    /// runbook.md §1, is a deliberate *product* constraint, not something
+    /// test runs should be subject to).
+    static let isRunningTests = NSClassFromString("XCTestCase") != nil
+
+    /// Scratch container substituted for the real App Group container while
+    /// running tests. Fixed (not per-run-unique), mirroring the fixed
+    /// `/tmp/kopiabrowser-testrepo` fixture path: this project's Swift tests
+    /// are only ever meant to run against that fixture (TestDomainHarness.swift),
+    /// so there's nothing to isolate between runs — only from production.
+    private static let testContainerRoot: URL = {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kopiabrowser-test-container", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static var containerRoot: URL? {
+        isRunningTests
+            ? testContainerRoot
+            : FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+    }
+
     /// UserDefaults suite holding the domain configurations.
     public static var defaults: UserDefaults {
-        UserDefaults(suiteName: appGroupID) ?? .standard
+        let suiteName = isRunningTests ? "kopiabrowser-tests" : appGroupID
+        return UserDefaults(suiteName: suiteName) ?? .standard
     }
 
     static let domainsKey = "domains"
@@ -21,8 +49,7 @@ public enum Shared {
     /// Root of per-domain state inside the group container:
     /// <container>/domains/<domain-id>/{store/,stats/}.
     public static func stateDir(for domainID: String) -> URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+        containerRoot?
             .appendingPathComponent("domains", isDirectory: true)
             .appendingPathComponent(domainID, isDirectory: true)
     }
@@ -31,9 +58,7 @@ public enum Shared {
     /// Holds the Go archive's redirected stderr (panics/tracebacks) so a
     /// crashing extension still leaves evidence. Read via tools/diagnose.sh.
     public static var logDir: URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
-            .appendingPathComponent("logs", isDirectory: true)
+        containerRoot?.appendingPathComponent("logs", isDirectory: true)
     }
 
     /// File the Go archive's stderr is redirected to (see KopiaFFI.setLogPath).
@@ -51,8 +76,7 @@ public enum Shared {
 
     /// Kopia config file location inside the group container.
     public static var kopiaConfigPath: URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+        containerRoot?
             .appendingPathComponent("kopia", isDirectory: true)
             .appendingPathComponent("config")
     }

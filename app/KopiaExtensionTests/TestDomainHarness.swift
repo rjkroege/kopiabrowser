@@ -13,10 +13,11 @@
 // tools/e2e.sh run). repo.connect only (re)writes the client config file — it
 // never touches repository content — so it is safe/idempotent to call
 // repeatedly and this harness does so unconditionally, same as
-// `--add-test-domain` already does. Running this test suite therefore
-// switches whatever repository is currently attached in the App Group
-// container to the P0 fixture; this project's Swift tests are only ever
-// meant to run against that fixture, never a developer's real attached repo.
+// `--add-test-domain` already does. Shared.kopiaConfigPath (and Shared.defaults)
+// transparently redirect to an isolated scratch container while running under
+// XCTest (see Shared.isRunningTests, SharedConstants.swift) — so this switches
+// only that scratch container's repository, never a developer's real attached
+// one (open-work.md issue 1).
 
 import FileProvider
 import XCTest
