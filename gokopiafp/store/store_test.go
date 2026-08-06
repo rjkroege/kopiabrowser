@@ -92,6 +92,51 @@ func TestPersistenceRoundTrip(t *testing.T) {
 	}
 }
 
+// TestMarkEnumeratedRoundTripsThroughReopen is the persistence half of
+// kopia-repo-backed-index.md: EnumeratedObjectID must survive a Close/Open
+// cycle like every other Record field, since it's what lets a reopened
+// domain skip a repo ReadDir on the very first post-restart dir.enumerate of
+// an already-fully-listed directory.
+func TestMarkEnumeratedRoundTripsThroughReopen(t *testing.T) {
+	dir := t.TempDir()
+	s := hydrated(t, dir)
+
+	dirID, err := s.Register(RootID, []byte(`{"name":"docs","type":"d","obj":"kdocs001"}`))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if got, _ := s.Get(dirID); got.EnumeratedObjectID != "" {
+		t.Fatalf("fresh record EnumeratedObjectID = %q, want empty", got.EnumeratedObjectID)
+	}
+
+	if err := s.MarkEnumerated(dirID, "kdocs001"); err != nil {
+		t.Fatalf("MarkEnumerated: %v", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s2 := openStore(t, dir)
+	defer s2.Close() //nolint:errcheck
+
+	rec, ok := s2.Get(dirID)
+	if !ok || rec.EnumeratedObjectID != "kdocs001" {
+		t.Errorf("reloaded EnumeratedObjectID = %q, ok=%v; want %q", rec.EnumeratedObjectID, ok, "kdocs001")
+	}
+
+	if rec.Modified() {
+		t.Errorf("MarkEnumerated made a clean record Modified(): %+v", rec)
+	}
+
+	// MarkEnumerated on an unknown/forgotten itemID is a no-op, not an error —
+	// a concurrent Forget racing an in-flight dir.enumerate/Rebase is possible.
+	if err := s2.MarkEnumerated("no-such-id", "kwhatever"); err != nil {
+		t.Errorf("MarkEnumerated on unknown itemID = %v, want nil (no-op)", err)
+	}
+}
+
 func TestRenameMasksBaseLocation(t *testing.T) {
 	s := hydrated(t, t.TempDir())
 	defer s.Close() //nolint:errcheck

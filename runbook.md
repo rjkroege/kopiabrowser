@@ -47,6 +47,13 @@ the extension was alive the whole time (see `fileproviderctl dump`,
 `+ reconciliation (N entries)` / `+ stream reset:`). Full incident and root
 cause: `graceful-restart-path.md`.
 
+If a storm happens again, `tools/statsview.sh <extension.log> opcalls` is the
+diagnostic for whether `dir.enumerate`'s repo-read cache
+(`kopia-repo-backed-index.md`) is doing its job: expect `dir.enumerate`/`cache`
+to dominate over `dir.enumerate`/`repo` once the storm re-walks directories it
+already fully listed before. If `item.get` calls dominate instead, the cache
+doesn't touch the bottleneck — see that doc's Step 0.
+
 Instead, after rebuilding (`make app` / `make test-swift`):
 
 ```sh
@@ -352,7 +359,15 @@ go run ./cmd/kvdump -store … -meta
 
 - Record fields of note: `dirty` (content modified, in `delta/`),
   `tombstone` (masks a deleted/renamed-away base entry), `base` (the kopia
-  DirEntry JSON, placeholder-compatible), `gen` (content generation).
+  DirEntry JSON, placeholder-compatible), `gen` (content generation),
+  `enumeratedAt` (directories only — the Base ObjectID this directory's
+  children were last fully registered at; `kopia-repo-backed-index.md`).
+  When `enumeratedAt` equals the ObjectID inside `base`, `dir.enumerate`
+  serves that directory entirely from `children`/`items` and skips a live
+  repo `ReadDir` — the mechanism that keeps a reconciliation replay of an
+  already-known tree from re-paying one round trip per directory. Empty
+  means "never fully listed"; safe default, just costs one real `ReadDir` on
+  the next enumeration.
 - Crash recovery: content in `delta/` newer than the KV state is re-marked
   dirty by the reconcile pass on open (`design.md` §5.1); a `reconcile` event
   appears in the stats log when this happens. `delta/` files whose itemID the
@@ -365,7 +380,8 @@ go run ./cmd/kvdump -store … -meta
 
 Implementation `gokopiafp/stats/`. Each event is a strongly-typed Go struct
 (one type per kind: `SnapshotEvent`, `StoreEvent`, `ReconcileEvent`,
-`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`, `PrefetchEvent`).
+`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`, `PrefetchEvent`,
+`OpEvent`).
 
 When logging is enabled (§2 — on by default in debug builds), each event is
 written to the standard Go logger as a **pretty-printed JSON block**, preceded
@@ -398,6 +414,7 @@ Current kinds and fields:
 | `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
 | `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
 | `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `fetchPartialContents.md`) |
+| `op` | `op:"item.get"\|"dir.enumerate"`, `source:"cache"\|"repo"` (`dir.enumerate` only) — one per dispatched call; `kopia-repo-backed-index.md` Step 0/4. Count `dir.enumerate`/`repo` vs `dir.enumerate`/`cache` lines during a reconciliation replay to confirm the index is actually being hit; compare total `item.get` vs `dir.enumerate` volume to see which op dominates a given storm (Step 0's decision gate) |
 
 **Per-kind aggregation is not in production.** The `stats.get` FFI op is a
 placeholder that returns no aggregates: the app-UI summary it will feed (design
@@ -419,6 +436,7 @@ tools/statsview.sh <extension.log> reconciles
 tools/statsview.sh <extension.log> polls
 tools/statsview.sh <extension.log> conflicts
 tools/statsview.sh <extension.log> prefetch     # content.ensure hit/new/extend/evict mix
+tools/statsview.sh <extension.log> opcalls      # item.get vs dir.enumerate, repo-vs-cache split
 ```
 
 **Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large

@@ -458,6 +458,48 @@ func TestRebaseFlagsConflictWhenDirtyFileAlsoChangedUpstream(t *testing.T) {
 	}
 }
 
+// TestRebaseMarksChangedDirectoriesEnumerated is the rebase half of
+// kopia-repo-backed-index.md Step 3: a directory rebaseDir just fully
+// reconciled (root, or a changed subdirectory it recursed into) must come out
+// of Rebase already marked enumerated at its new ObjectID, so a
+// reconciliation storm landing right after a poll-triggered rebase doesn't
+// re-pay a repo ReadDir for content the rebase just walked.
+func TestRebaseMarksChangedDirectoriesEnumerated(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	docsID, err := st.Register(store.RootID, entryJSON("docs", snapshot.EntryTypeDirectory, "3333333333"))
+	if err != nil {
+		t.Fatalf("Register docs: %v", err)
+	}
+
+	r := newFakeDirReader()
+	r.set("2222222222", entryJSON("docs", snapshot.EntryTypeDirectory, "4444444444"))
+	r.set("4444444444", entryJSON("note.txt", snapshot.EntryTypeFile, "5555555555"))
+
+	if _, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2"); err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	rootRec, ok := st.Get(store.RootID)
+	if !ok || rootRec.EnumeratedObjectID != "2222222222" {
+		t.Errorf("root EnumeratedObjectID = %q, ok=%v; want 2222222222", rootRec.EnumeratedObjectID, ok)
+	}
+
+	docsRec, ok := st.Get(docsID)
+	if !ok || docsRec.EnumeratedObjectID != "4444444444" {
+		t.Errorf("docs EnumeratedObjectID = %q, ok=%v; want 4444444444", docsRec.EnumeratedObjectID, ok)
+	}
+
+	// The rebase's own listing is the only ReadDir docs should ever need at
+	// this ObjectID — a later dir.enumerate call is expected to skip it
+	// entirely (verified at the op layer by
+	// TestDirEnumerateSkipsRepoReadOnUnchangedBase in gokopiafp/session).
+	if n := r.reads["4444444444"]; n != 1 {
+		t.Errorf("ReadDir(4444444444) called %d times, want 1", n)
+	}
+}
+
 // TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind reproduces the same class
 // of bug for the file⇄dir "changed kind" branch: a dirty (locally-modified)
 // file must not be discarded just because another client replaced the same

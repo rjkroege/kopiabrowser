@@ -140,6 +140,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                      request: NSFileProviderRequest,
                      completionHandler: @escaping (NSFileProviderItem?, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
+        extLog.info("item(for: \(identifier.rawValue, privacy: .public))")
 
         queue.async {
             if identifier == .trashContainer {

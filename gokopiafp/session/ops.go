@@ -15,6 +15,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
@@ -312,6 +313,8 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
 	}
 
+	s.rec.Record(stats.OpEvent{Op: "item.get"})
+
 	return okResponse(map[string]any{"item": s.markUploading(itemFromRecord(rec))})
 }
 
@@ -404,29 +407,53 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	}
 
 	if rec.Base != nil {
-		children, err := s.repo.ReadDir(ctx, rec.Base)
-		if err != nil {
-			return errResponse(CodeOpFailed, "reading base directory: %v", err)
+		baseDE, derr := gokopiafp.DecodeDirEntry(rec.Base)
+		if derr != nil {
+			return errResponse(CodeOpFailed, "decoding base directory: %v", derr)
 		}
 
-		tombstoned := s.st.TombstonesUnder(a.ItemID)
+		objID := baseDE.ObjectID.String()
 
-		for _, childJSON := range children {
-			de, derr := gokopiafp.DecodeDirEntry(childJSON)
-			if derr != nil {
-				return errResponse(CodeOpFailed, "decoding base child: %v", derr)
+		// kopia-repo-backed-index.md: if this directory's base children were
+		// already fully registered the last time it was listed at this exact
+		// ObjectID, s.st.ChildrenOf above already has everything a fresh
+		// ReadDir would return — kopia is content-addressed, so an unchanged
+		// ObjectID guarantees an unchanged child list. Skipping the repo round
+		// trip is what makes a reconciliation replay of an already-known tree
+		// cheap instead of re-paying one live kopia read per directory.
+		if objID != "" && rec.EnumeratedObjectID == objID {
+			s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: "cache"})
+		} else {
+			s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: "repo"})
+
+			children, err := s.repo.ReadDir(ctx, rec.Base)
+			if err != nil {
+				return errResponse(CodeOpFailed, "reading base directory: %v", err)
 			}
 
-			if _, seen := byName[de.Name]; seen || tombstoned[de.Name] {
-				continue
+			tombstoned := s.st.TombstonesUnder(a.ItemID)
+
+			for _, childJSON := range children {
+				de, derr := gokopiafp.DecodeDirEntry(childJSON)
+				if derr != nil {
+					return errResponse(CodeOpFailed, "decoding base child: %v", derr)
+				}
+
+				if _, seen := byName[de.Name]; seen || tombstoned[de.Name] {
+					continue
+				}
+
+				id, rerr := s.st.Register(a.ItemID, childJSON)
+				if rerr != nil {
+					return errResponse(CodeOpFailed, "registering %q: %v", de.Name, rerr)
+				}
+
+				byName[de.Name] = itemFromDirEntry(id, a.ItemID, de)
 			}
 
-			id, rerr := s.st.Register(a.ItemID, childJSON)
-			if rerr != nil {
-				return errResponse(CodeOpFailed, "registering %q: %v", de.Name, rerr)
+			if err := s.st.MarkEnumerated(a.ItemID, objID); err != nil {
+				return errResponse(CodeOpFailed, "marking %q enumerated: %v", a.ItemID, err)
 			}
-
-			byName[de.Name] = itemFromDirEntry(id, a.ItemID, de)
 		}
 	}
 

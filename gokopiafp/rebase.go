@@ -65,6 +65,15 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 		if err := st.AdvanceBase(store.RootID, newRootJSON); err != nil {
 			return res, err
 		}
+
+		// rebaseDir just did the equivalent of a full ReadDir + registration
+		// pass for the root, so it's immediately skip-eligible on the next
+		// dir.enumerate too (kopia-repo-backed-index.md) — a reconciliation
+		// storm landing right after a poll-triggered rebase doesn't re-pay for
+		// content the rebase just walked.
+		if err := st.MarkEnumerated(store.RootID, newRootDE.ObjectID.String()); err != nil {
+			return res, err
+		}
 	}
 
 	st.SetMeta("baseManifest", newManifestID)
@@ -175,6 +184,13 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 
 		if ncDE.Type == snapshot.EntryTypeDirectory {
 			if err := rebaseDir(ctx, r, st, rec.ID, nc, res); err != nil {
+				return err
+			}
+
+			// See the root-level comment in Rebase: this directory was just
+			// fully reconciled against ncDE's ObjectID, so it's immediately
+			// skip-eligible for the next dir.enumerate too.
+			if err := st.MarkEnumerated(rec.ID, ncDE.ObjectID.String()); err != nil {
 				return err
 			}
 		}

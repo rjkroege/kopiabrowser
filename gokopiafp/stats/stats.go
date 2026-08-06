@@ -131,6 +131,18 @@ type PrefetchEvent struct {
 
 func (PrefetchEvent) Kind() string { return "prefetch" }
 
+// OpEvent records one dispatched item.get/dir.enumerate call
+// (kopia-repo-backed-index.md Step 0/4). Op distinguishes call volume between
+// the two ops during a reconciliation replay; Source (dir.enumerate only) is
+// "cache" when the directory's already-registered store state answered the
+// call with no repo round trip, or "repo" when a fresh ReadDir was needed.
+type OpEvent struct {
+	Op     string `json:"op"`
+	Source string `json:"source,omitempty"`
+}
+
+func (OpEvent) Kind() string { return "op" }
+
 // --- recorder -----------------------------------------------------------------
 
 // Recorder writes events to the standard logger. A nil *Recorder is valid and

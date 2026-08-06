@@ -122,6 +122,28 @@ Mitigations.
    *any* `make test-swift`/`test-swift-app` run on a machine with a live
    production domain carries the same risk as a manual `kill`, silently.
 
+   **Partial confirmation (2026-08-06), incidental to unrelated work
+   (`kopia-repo-backed-index.md`'s live verification):** a plain
+   `xcodebuild -scheme KopiaBrowser build` targeting the same DerivedData
+   path `KopiaBrowser-verify`'s registered `Provider.appex` runs from **did**
+   cause `fileproviderd` to relaunch `Provider` on its own initiative
+   (`extension init for domain BEF7A451-...` appeared ~14s after the build's
+   `RegisterWithLaunchServices` step, with no preceding `reloadExtension`
+   log line — i.e., not our own disconnect/reconnect call). This confirms
+   the hypothesis's first half: yes, an ordinary rebuild alone (not even a
+   test run) can trigger this, silently, with no explicit restart action
+   taken. The second half — *characterizing gracefulness* — got a
+   reassuring but single data point: `fileproviderctl dump` showed
+   `+ stream reset: no` and the reconciliation count unchanged (1067 entries
+   before and after) across that relaunch, i.e. this one instance behaved
+   gracefully, not like the `kill`-triggered incidents. **Not enough to
+   downgrade this from "risk candidate" to "confirmed safe"** — one clean
+   instance on an already-idle domain doesn't rule out worse behavior under
+   different timing or load; the diagnostic step below (deliberately
+   reproducing this on an otherwise-healthy domain, multiple times, watching
+   for the same clean pattern) is still the right way to actually close this
+   out.
+
 ## Suggested diagnostic steps, cheapest first
 
 1. ~~Check Go-side stats log for `dir.enumerate`/`item.get` errors in the

@@ -70,13 +70,19 @@ type fakeRepo struct {
 	// enough for a concurrent cancellation to reach it. Zero value (nil) never
 	// changes behavior for any existing test.
 	blockReadDir chan struct{}
+
+	// readDirCalls counts ReadDir invocations per directory ObjectID, so tests
+	// can assert a repo round trip was (or wasn't) skipped — the regression
+	// guard for kopia-repo-backed-index.md's dir.enumerate cache.
+	readDirCalls map[string]int
 }
 
 func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
-		files:  map[string][]byte{},
-		dirs:   map[string][][]byte{},
-		culled: map[string]bool{},
+		files:        map[string][]byte{},
+		dirs:         map[string][][]byte{},
+		culled:       map[string]bool{},
+		readDirCalls: map[string]int{},
 	}
 }
 
@@ -147,6 +153,8 @@ func (f *fakeRepo) ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, 
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.readDirCalls[de.ObjectID.String()]++
 
 	children, ok := f.dirs[de.ObjectID.String()]
 	if !ok {
@@ -233,6 +241,14 @@ func (f *fakeRepo) LatestSnapshot(ctx context.Context, source string) (gokopiafp
 		return gokopiafp.ManifestInfo{}, errors.Errorf("no snapshots for %q", source)
 	}
 	return infos[len(infos)-1], nil
+}
+
+// readDirCallCount returns how many times ReadDir was called for objID.
+func (f *fakeRepo) readDirCallCount(objID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.readDirCalls[objID]
 }
 
 func (f *fakeRepo) Refresh(context.Context) error { return nil } // no cached manifest set

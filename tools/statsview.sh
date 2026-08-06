@@ -8,12 +8,12 @@
 # no longer a separate size-rotated events.ndjson; logging is optional and off
 # by default in release builds — see runbook §5.)
 #
-# Usage: statsview.sh <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|kinds]
+# Usage: statsview.sh <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|opcalls|kinds]
 
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ ! -f "$1" ]; then
-    echo "usage: $0 <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|kinds]" >&2
+    echo "usage: $0 <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|opcalls|kinds]" >&2
     exit 2
 fi
 
@@ -69,6 +69,15 @@ prefetch)
     extract | jq -r 'select(.kind=="prefetch")
         | [.logtime, .op, .item // "", "region:[\(.region_start // 0),\(.region_end // 0))",
            "fetched:\(.fetched_bytes // 0)", "ms:\(.ms // "-")", .err // ""] | @tsv'
+    ;;
+opcalls)
+    # item.get vs dir.enumerate call volume, and (for dir.enumerate)
+    # repo-vs-cache split — kopia-repo-backed-index.md Step 0/4. During a
+    # reconciliation replay, "repo" hits should be rare and "cache" should
+    # dominate; if item.get outnumbers dir.enumerate, that op is driving the
+    # storm instead (Step 0's decision gate — the cache here doesn't help it).
+    extract | jq -r 'select(.kind=="op") | [.op, .source // "-"] | @tsv' \
+        | sort | uniq -c | sort -rn
     ;;
 kinds)
     extract | jq -r '.kind' | sort | uniq -c | sort -rn
