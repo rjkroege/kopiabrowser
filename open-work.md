@@ -136,6 +136,36 @@ of 100k+ items. The observed cost (~11 hours over ~100k items,
 106,252 → 66,818 settled entries) is now a concrete number to design
 against rather than a hypothesis. Not started.
 
+**Second incident, second data point (2026-08-05).** Another ungraceful
+Provider kill (cause still unidentified) triggered another full
+reconciliation on `KopiaBrowser-verify` — this time **1,790,468+ entries**
+(grew to 1,797,510 mid-storm, non-monotonic, unlike the first incident),
+running **16+ hours** without settling before being resolved by removing
+and re-adding the domain (no unsnapshotted edits lost — confirmed via the
+delta directory being empty and unchanged since before the incident
+started). Full incident writeup, timeline, and open questions (including
+why the original kill happened — still unresolved): `fileproviderd-runs-forever.md`
+(repo root). Two new concrete facts for whoever builds this:
+
+- **Confirmed mechanism, not just theory:** `fileproviderctl dump`'s queue
+  entries show `⧗throttling` markers — `fileproviderd` deliberately paces
+  its own request rate to the extension. Measured rate during a later
+  domain re-add's initial burst: **~7 items/sec** (458 items in 65s). This
+  is the same external-gate shape already found and fixed for content reads
+  in `fetchPartialContents.md` — the constraint is round-trip *count*, not
+  our per-call latency, which is exactly what a local index would fix
+  (fewer round trips, not faster ones).
+- **Cost projection at that rate:** a repeat of this incident's scale
+  (~1.79M entries) would take **~71 hours (~3 days)** if it doesn't speed up
+  once past the cold-start burst — worse than the original ~11-hour/106K-entry
+  incident, consistent with the ~17x larger entry count. This is the second
+  incident now; this item should probably move up in priority.
+- Diagnostic tooling note: `fileproviderctl dump org.liqui.kopiabrowser.provider`
+  (scoped to just our provider) is dramatically cheaper than a bare `dump`
+  (0.14s / 185KB vs 3+ min / ~1.2GB) when the domain's tracked state is
+  small — use the scoped form first, only fall back to the full dump if you
+  need cross-provider context.
+
 ### 5. RESOLVED — `make test-swift`/`test-swift-app` hangs indefinitely on this machine
 
 Found 2026-08-01 while running the full Swift test suite to validate the
