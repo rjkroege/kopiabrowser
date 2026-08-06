@@ -125,16 +125,16 @@ call to `manager.disconnect(reason:options:)`/`.reconnect()` — a heavier
   real (unobfuscated) identifier via `log show` when `fileproviderctl dump`
   only gives an obfuscated one.
 
-### 4. Still queued — kopia-repository-backed indexing
+### 4. IMPLEMENTED (2026-08-06) — kopia-repository-backed indexing; live storm verification still pending
 
-The original motivating idea, still pending: when a full reconciliation
-*does* happen — not just from a bad restart (now avoided by the graceful
-path), but plausibly also from the periodic external-change poll (design.md
-Q4) or any other future stream-continuity break — it shouldn't have to
-re-drive a live `enumerator(for:)` call through the kopia repo for every one
-of 100k+ items. The observed cost (~11 hours over ~100k items,
-106,252 → 66,818 settled entries) is now a concrete number to design
-against rather than a hypothesis. Not started.
+The original motivating idea: when a full reconciliation *does* happen —
+not just from a bad restart (now avoided by the graceful path), but
+plausibly also from the periodic external-change poll (design.md Q4) or any
+other future stream-continuity break — it shouldn't have to re-drive a live
+`enumerator(for:)` call through the kopia repo for every one of 100k+ items.
+The observed cost (~11 hours over ~100k items, 106,252 → 66,818 settled
+entries) is now a concrete number to design against rather than a
+hypothesis.
 
 **Second incident, second data point (2026-08-05).** Another ungraceful
 Provider kill (cause still unidentified) triggered another full
@@ -165,6 +165,55 @@ why the original kill happened — still unresolved): `fileproviderd-runs-foreve
   (0.14s / 185KB vs 3+ min / ~1.2GB) when the domain's tracked state is
   small — use the scoped form first, only fall back to the full dump if you
   need cross-provider context.
+
+**Fix (2026-08-06):** `opDirEnumerate` (`gokopiafp/session/ops.go`) no
+longer redrives a live kopia `ReadDir` for a directory it has already fully
+listed. Reusing the same content-addressing guarantee `Rebase` already
+depends on ("unchanged ObjectID prunes the subtree"), a new
+`store.Record.EnumeratedObjectID` field records the Base ObjectID a
+directory's children were last fully registered at; a later `dir.enumerate`
+whose Base ObjectID still matches skips the repo round trip entirely and
+serves straight from the store. `Rebase` marks directories it just
+reconciled the same way, so a storm landing right after a poll-triggered
+rebase doesn't re-pay for content the rebase already walked. New
+`stats.OpEvent` (`item.get` vs `dir.enumerate` call volume, and
+`dir.enumerate`'s cache-vs-repo split) plus a `tools/statsview.sh opcalls`
+query make the effect observable in the stats log instead of assumed. Full
+design, implementation steps, and file list: `kopia-repo-backed-index.md`
+(repo root). `go test ./...` green, including a 2000-directory replay scale
+test that asserts a full second walk of an unchanged tree costs zero
+additional repo round trips.
+
+**Live-verified safe, but not yet live-verified against a real storm.**
+Rebuilt and gracefully reloaded the running extension against the live
+`KopiaBrowser-verify` domain twice (once via `fileproviderd`'s own
+initiative — see the bonus finding below — once via our own
+`disconnect`/`reconnect`); neither triggered a stream reset or a
+reconciliation jump (1067 → 1352 entries over ~3.5 hours, ordinary growth,
+not a storm). Confirmed the new code is genuinely running and its stats
+logging works end-to-end against the live extension. But **no storm
+occurred during that window**, so the fix's actual storm-mitigation benefit
+remains confirmed in unit/scale tests only, not live — next time a real
+reconciliation storm happens (on this domain or another), check
+`tools/statsview.sh <extension-stderr.log> opcalls` for a `dir.enumerate`
+`cache`-vs-`repo` split before assuming the fix is or isn't working.
+
+**Bonus finding, partially resolves `fileproviderd-runs-forever.md` open
+question 4** ("does a rebuild alone silently relaunch a live production
+`Provider.appex`, outside the graceful restart path?"): confirmed yes — a
+plain `xcodebuild build` (no test run) caused `fileproviderd` to relaunch
+`Provider` on its own initiative, unprompted, shortly after the build's
+`RegisterWithLaunchServices` step. This one instance was graceful (no
+stream reset), but it's a single data point on an otherwise-idle domain, not
+a general clearance — see that doc for the full caveat and the still-open
+diagnostic step (deliberately reproducing this on a healthy domain multiple
+times).
+
+**Also noticed along the way, unrelated and not fixed:** a persistent
+`.snapshots` item on `KopiaBrowser-verify` stuck retrying `update-item` with
+`FP -1005 "The file doesn't exist"`, throttled ~every 30 min and `count:16`
+and climbing, present before any of this session's rebuilds/reloads. Worth
+its own investigation sometime.
 
 ### 5. RESOLVED — `make test-swift`/`test-swift-app` hangs indefinitely on this machine
 
