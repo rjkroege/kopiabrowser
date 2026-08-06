@@ -169,6 +169,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         let progress = Progress(totalUnitCount: 1)
 
         queue.async {
+            // Brackets the whole round trip a caller (Finder, tar, ...) actually
+            // waits on: item.get + scratch file + the full read loop, not just
+            // the Go-side repo read. Compare against the `fetch` stats event's
+            // inner Ms (design.md §9.1 / runbook §5) to localize where per-request
+            // time goes — see runbook §2 "diagnosing per-request overhead".
+            let reqStart = Date()
+            extLog.info("fetchContents start item=\(itemIdentifier.rawValue, privacy: .public)")
+
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
@@ -182,12 +190,44 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // once (total 1/1 rather than 0/0).
                 progress.totalUnitCount = max(ffi.size, 1)
 
-                let url = try session.makeScratchFile(domain: self.domain)
-                _ = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
+                let url: URL
+                let bytesReported: Int64
+
+                if ffi.size == 0 {
+                    // An empty file has nothing to materialize — content.ensure
+                    // would reject [0,1) against a 0-byte file (there's no such
+                    // range to cover), so skip it entirely rather than padding
+                    // the request length the way totalUnitCount above does.
+                    url = try session.makeScratchFile(domain: self.domain)
+                    bytesReported = 0
+                } else if ffi.dirty == true {
+                    // Dirty content can change under us via a concurrent local
+                    // edit; it is never routed through the prefetch cache
+                    // (fetchPartialContents.md scope) — read the delta area
+                    // directly, as before.
+                    url = try session.makeScratchFile(domain: self.domain)
+                    bytesReported = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
+                } else {
+                    // content.ensure(0, size) forces full materialization of a
+                    // clean item — the fetchContents contract — but now through
+                    // the shared sparse cache: a concurrent fetchPartialContents
+                    // on the same item reuses the same growth, and a clone
+                    // (not a fresh read) is what's handed to the completion
+                    // handler (fetchPartialContents.md).
+                    let region = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size)
+                    url = try session.cloneForCompletionHandler(cachePath: region.cachePath, domain: self.domain)
+                    bytesReported = region.regionEnd - region.regionStart
+                }
 
                 progress.completedUnitCount = progress.totalUnitCount
+
+                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+                extLog.info("fetchContents done item=\(itemIdentifier.rawValue, privacy: .public) bytes=\(bytesReported) elapsed_ms=\(elapsedMs)")
+
                 completionHandler(url, self.makeItem(ffi), nil)
             } catch {
+                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+                extLog.error("fetchContents failed item=\(itemIdentifier.rawValue, privacy: .public) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, nil, Self.mapError(error))
             }
         }
@@ -205,6 +245,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         let progress = Progress(totalUnitCount: 1)
 
         queue.async {
+            // Same round-trip bracket as fetchContents (see its comment). This is
+            // the path a lazily-materialized sequential reader (e.g. `tar xzf`)
+            // actually drives, one aligned block at a time — logging start/end
+            // here is what shows whether it's the per-request overhead or the
+            // repo read itself that dominates small-block throughput.
+            let reqStart = Date()
+            extLog.info("fetchPartialContents start item=\(itemIdentifier.rawValue, privacy: .public) requested=[\(requestedRange.location), \(requestedRange.location + requestedRange.length)) align=\(alignment)")
+
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
@@ -219,23 +267,47 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 progress.totalUnitCount = max(length, 1)
 
-                // the fetched range must sit at its true offset; the file
-                // must be at least `end` bytes (sparse elsewhere is fine)
-                let url = try session.makeScratchFile(domain: self.domain)
-                let fh = try FileHandle(forWritingTo: url)
-                try fh.truncate(atOffset: UInt64(end))
-                try fh.close()
+                let url: URL
+                let reportedStart: Int64
+                let reportedLength: Int64
 
-                _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
+                if ffi.dirty == true {
+                    // Dirty content: unchanged direct read from the delta area
+                    // (fetchPartialContents.md scope — never cached).
+                    url = try session.makeScratchFile(domain: self.domain)
+                    let fh = try FileHandle(forWritingTo: url)
+                    try fh.truncate(atOffset: UInt64(end))
+                    try fh.close()
+
+                    _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
+                    reportedStart = start
+                    reportedLength = length
+                } else {
+                    // Materialize (or reuse an already-materialized) region
+                    // covering [start,end) and hand back a clone of it. The
+                    // completion handler reports the *whole* covering region,
+                    // not just [start,end) — deliberately larger when more is
+                    // already resident, per fetchPartialContents.md: this is
+                    // what collapses a sequential reader's request count
+                    // instead of just answering each one a bit faster.
+                    let region = try session.ensureMaterialized(itemID: storeID, offset: start, length: length)
+                    url = try session.cloneForCompletionHandler(cachePath: region.cachePath, domain: self.domain)
+                    reportedStart = region.regionStart
+                    reportedLength = region.regionEnd - region.regionStart
+                }
 
                 // guarantee the indicator completes for this range (P1)
                 progress.completedUnitCount = progress.totalUnitCount
-                extLog.debug("partial fetch \(ffi.name, privacy: .public) [\(start), \(end))")
+
+                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+                extLog.info("fetchPartialContents done item=\(ffi.name, privacy: .public) aligned=[\(start), \(end)) region=[\(reportedStart), \(reportedStart + reportedLength)) elapsed_ms=\(elapsedMs)")
 
                 completionHandler(url, self.makeItem(ffi),
-                                  NSRange(location: Int(start), length: Int(length)),
+                                  NSRange(location: Int(reportedStart), length: Int(reportedLength)),
                                   [], nil)
             } catch {
+                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
+                extLog.error("fetchPartialContents failed item=\(itemIdentifier.rawValue, privacy: .public) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, nil, NSRange(location: 0, length: 0), [], Self.mapError(error))
             }
         }

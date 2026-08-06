@@ -185,6 +185,28 @@ public struct RepoValidateArgs: Encodable {
     }
 }
 
+/// content.ensure (fetchPartialContents.md): materialize [offset,offset+length)
+/// of a clean item's content into the prefetch cache's sparse file, growing
+/// it if needed, and return the whole covering region — which can be, and
+/// usually is, larger than what was asked for.
+public struct ContentEnsureArgs: Encodable {
+    public var itemID: String
+    public var offset: Int64
+    public var length: Int64
+
+    public init(itemID: String, offset: Int64, length: Int64) {
+        self.itemID = itemID
+        self.offset = offset
+        self.length = length
+    }
+}
+
+public struct ContentEnsureResult: Decodable {
+    public let cachePath: String
+    public let regionStart: Int64
+    public let regionEnd: Int64
+}
+
 public struct RepoConnectArgs: Encodable {
     public var configPath: String
     public var password: String

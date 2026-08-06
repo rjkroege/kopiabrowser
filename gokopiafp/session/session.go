@@ -25,6 +25,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/prefetch"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
@@ -80,6 +81,11 @@ type Session struct {
 	hist     *histCache
 	deb      *debouncer
 	emit     func(kind string, fields map[string]any)
+
+	// prefetch is the fetchPartialContents.md sparse-region read cache
+	// (content.ensure). It is entirely separate from st: a read-cache bug
+	// here can never affect the metadata/delta store's correctness.
+	prefetch *prefetch.Cache
 
 	// uploading is true while a snapshot push is in flight. Dirty items report
 	// it as `uploading` so Finder can spin them (P2); it flips false again when
@@ -374,6 +380,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotCreate(ctx, m, req.Args) })
 	case "item.get":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemGet(ctx, req.Args) })
+	case "content.ensure":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opContentEnsure(ctx, req.Args) })
 	case "dir.enumerate":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDirEnumerate(ctx, req.Args) })
 	case "item.create":
@@ -585,7 +593,19 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		log.Printf("[%s] repo.open: sweeping stale staging: %v", tag, serr)
 	}
 
-	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache()}
+	// Own bbolt db (not a store.bbolt bucket) under the same store dir, so
+	// its lifecycle is isolated from the store's overlay/drain machinery but
+	// still lives under the per-domain directory domain removal already
+	// wipes (fetchPartialContents.md).
+	pf, err := prefetch.Open(filepath.Join(a.StateDir, storeSubdir, "prefetch"),
+		prefetch.DefaultWindow, prefetch.DefaultMaxFiles, prefetch.DefaultMaxConcurrentGrowth, rec)
+	if err != nil {
+		st.Close()   //nolint:errcheck
+		r.Close(ctx) //nolint:errcheck
+		return errResponse(CodeOpFailed, "opening prefetch cache: %v", err)
+	}
+
+	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache(), prefetch: pf}
 	s.emit = m.emit
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(defaultQuietPeriod, defaultMaxLatency, s.doSnapshot)
@@ -689,6 +709,10 @@ func (s *Session) close(ctx context.Context) {
 
 	if s.snapCancel != nil {
 		s.snapCancel()
+	}
+
+	if s.prefetch != nil {
+		s.prefetch.Close() //nolint:errcheck
 	}
 
 	s.st.Close()      //nolint:errcheck

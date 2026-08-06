@@ -79,7 +79,22 @@ $CONTAINER/
     store/staging/<ns>/     # per-snapshot hard links pinning frozen dirty content
                             # during an upload; swept at open (SweepStaging) — a
                             # leftover means a run was killed mid-upload
+    store/prefetch/prefetch.bbolt  # region bookkeeping for the read cache below
+    store/prefetch/<itemID>        # sparse cache file per resident item, one
+                                    # per clean file content.ensure has touched
+                                    # (fetchPartialContents.md); LRU-capped at
+                                    # 64 resident files by default
 ```
+
+`store/prefetch/` is a **separate** bbolt database from `store.bbolt`, not a
+bucket in it — deliberately isolated from the metadata/delta store's
+overlay-drain machinery (§4) so a bug in the read-cache can't affect
+upload/dirty bookkeeping. It's a pure accelerator: holds bytes pulled from the
+kopia repo ahead of being asked, distinct from and in addition to whatever
+FileProvider's own materialized copy under `~/Library/CloudStorage/…` holds
+(fetchPartialContents.md explains the relationship). Survives a graceful
+extension reload like everything else under `domains/<id>/`; wiped, with no
+extra code, by the existing domain-removal cleanup (§6).
 
 There is no longer a per-domain `stats/` directory: statistics events are
 written to the shared extension log (see §2/§5), not a separate rotated file.
@@ -133,6 +148,73 @@ log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info --
   A Go build with `-tags debug` also defaults it on, and setting the
   `KOPIAFP_LOGGING=1` (or `=0`) environment variable overrides the default at
   process start — handy for `go test` and CLI tooling.
+
+### Diagnosing per-request overhead (e.g. slow `tar xzf` on unmaterialized files)
+
+`fetchContents`/`fetchPartialContents` (`Extension.swift`) each log a
+`start` line when the queued closure begins and a `done`/`failed` line when
+it completes, with `elapsed_ms` covering the **whole** round trip — item.get,
+scratch-file setup, and the read loop — not just the repo read:
+
+```
+fetchPartialContents start item=<id> requested=[<loc>, <loc+len>) align=<n>
+fetchPartialContents done item=<name> aligned=[<start>, <end>) bytes=<n> elapsed_ms=<ms>
+```
+
+A caller that reads through a lazily-materialized file sequentially in small
+blocks (`tar xzf` is the motivating case) drives `fetchPartialContents`
+repeatedly, one aligned block per call. These lines are logged at `.info`,
+**not** `.debug`, deliberately: unified logging does not persist `.debug`
+messages to the on-disk store, so they're only visible if `log stream` is
+already attached at the moment they fire — useless for "what happened during
+that `tar` run I already finished." `.info` (like `enumerator(for:)` in
+`Enumerator.swift`) *is* persisted, so a post-hoc `log show` finds it:
+
+```sh
+log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser" AND category == "extension"' --info \
+  | grep fetchPartialContents
+
+# or live, while the access is happening:
+log stream --level info --predicate 'subsystem == "org.liqui.kopiabrowser" AND category == "extension"' \
+  | grep fetchPartialContents
+```
+
+Cross-reference against the Go-side `fetch` stats event (§5,
+`tools/statsview.sh <extension.log> fetches`), which times only the inner
+`Session.readContent` call (delta-file read or `Repo.ReadFile`) in `Ms`. For
+the same block: `elapsed_ms` (Swift, outer) minus that event's `Ms` (Go,
+inner) is time spent outside the repo read — item.get's `kfp_call` round
+trip, scratch-file creation/truncation, or GCD thread-pool scheduling delay.
+On the latter: `Extension.queue` is a concurrent `DispatchQueue`, so a gap
+between one request's `done` line and the next request's `start` line points
+at dispatch/thread-pool backpressure rather than the repo itself — see
+`Extension.swift:18`. If `elapsed_ms` tracks `Ms` closely across many
+small aligned blocks, the hypothesis holds: overhead is dominated by a
+per-call cost in the kopia repository path (object-reader setup, index
+lookups, decryption) that doesn't amortize over the small number of bytes
+each aligned block carries.
+
+**Measured root cause (2026-07-31) and the fix**: for the `tar xzf` case,
+neither hypothesis above was it — a live `tar xzf` of a 28.4 MB de-reified
+fixture showed our own code (repo read + FFI + scratch file) at ~30 ms
+median per block, and **~640 ms of dead time between one request's `done`
+and the next request's `start`** — i.e. almost all the time was outside
+`Extension.swift`/`gokopiafp` entirely, in `fileproviderd`'s per-block
+request cadence. `content.ensure`/the prefetch cache (`fetchPartialContents.md`,
+`gokopiafp/prefetch/`) is the fix: it collapses many small aligned requests
+into far fewer real repository round trips by answering each request with a
+generous, already-materialized region instead of exactly what was asked.
+Cross-reference the `prefetch` stats kind (§5,
+`tools/statsview.sh <extension.log> prefetch`) — a sequential read should
+show mostly `hit` after the first few requests.
+
+**`log show` gotcha for a high-volume burst**: unified logging's persistence
+store throttles/samples repeated similar `.info` messages under heavy volume
+(observed: a `log show` covering a ~20-minute, ~1,800-request `tar` run
+returned only the last handful of lines, even though every line was logged
+at `.info`). For diagnosing a sustained burst, attach `log stream` *before*
+the burst starts and capture to a file — don't rely on a post-hoc `log show`
+to have kept everything.
 
 ### System FileProvider machinery
 
@@ -283,7 +365,7 @@ go run ./cmd/kvdump -store … -meta
 
 Implementation `gokopiafp/stats/`. Each event is a strongly-typed Go struct
 (one type per kind: `SnapshotEvent`, `StoreEvent`, `ReconcileEvent`,
-`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`).
+`PollEvent`, `RebaseEvent`, `FetchEvent`, `ConflictEvent`, `PrefetchEvent`).
 
 When logging is enabled (§2 — on by default in debug builds), each event is
 written to the standard Go logger as a **pretty-printed JSON block**, preceded
@@ -315,6 +397,7 @@ Current kinds and fields:
 | `poll` | `count`, `added`, `removed`, `ms`, `time` — one per manifest poll |
 | `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
 | `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
+| `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `fetchPartialContents.md`) |
 
 **Per-kind aggregation is not in production.** The `stats.get` FFI op is a
 placeholder that returns no aggregates: the app-UI summary it will feed (design
@@ -335,6 +418,7 @@ tools/statsview.sh <extension.log> fetches    # ranged-vs-whole read mix
 tools/statsview.sh <extension.log> reconciles
 tools/statsview.sh <extension.log> polls
 tools/statsview.sh <extension.log> conflicts
+tools/statsview.sh <extension.log> prefetch     # content.ensure hit/new/extend/evict mix
 ```
 
 **Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large
@@ -395,7 +479,10 @@ make clean
 - The C ABI is 4 symbols (`kfp_call`, `kfp_read`, `kfp_free`,
   `kfp_set_event_callback`); ops and shapes: `design.md` §3-Q2, implementation
   `gokopiafp/session/` (unit-tested there), cgo shim `gokopiafp/ffi/ffi.go`
-  (symbol semantics documented in its package comment).
+  (symbol semantics documented in its package comment). `content.ensure`
+  (`fetchPartialContents.md`) is the newest `kfp_call` op — the sparse-region
+  cache added zero new C symbols, per design.md §3-Q2's "growth adds ops, not
+  symbols" ABI stance.
 - `kfp_call` error envelope: `{"error":{"code":…,"message":…}}` with codes
   `invalid-request`, `unknown-op`, `bad-handle`, `not-found`, `read-only`,
   `unimplemented`, `op-failed`. `kfp_read` negative returns: -1 internal,

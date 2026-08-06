@@ -135,3 +135,56 @@ re-drive a live `enumerator(for:)` call through the kopia repo for every one
 of 100k+ items. The observed cost (~11 hours over ~100k items,
 106,252 → 66,818 settled entries) is now a concrete number to design
 against rather than a hypothesis. Not started.
+
+### 5. RESOLVED — `make test-swift`/`test-swift-app` hangs indefinitely on this machine
+
+Found 2026-08-01 while running the full Swift test suite to validate the
+`fetchPartialContents.md` prefetch-cache work. `CredentialStore.setPassword`
+(`app/KopiaExtension/CredentialStore.swift:44`) writes the P5 dev credential
+file with `Data.write(to:options:[.atomic, .completeFileProtection])`. On
+this machine, right now, that call **blocks forever** in the kernel
+(`open_dprotected_np`/`__open_dprotected_np`) instead of succeeding or
+failing — confirmed via `sample` against the stuck `xctest` process, twice,
+in two different test runs, both bottoming out in the identical stack:
+`CredentialStore.setPassword → Data.write(to:options:) →
+createProtectedTemporaryFile → _NSOpenFileDescriptor_Protected →
+open_dprotected_np`. `.completeFileProtection` requires the OS's
+data-protection keybag to be unlocked/available for that protection class;
+something about this machine's current state (session type, FileVault
+state, or similar) is preventing that, and unlike most syscalls this one
+doesn't appear to time out or error — it just hangs.
+
+**Blast radius is the whole test target, not one flaky test.**
+`TestDomainHarness.makeDomain` — the shared setup helper most Swift test
+classes use to stand up a domain — calls `CredentialStore.setPassword`
+internally. `-skip-testing:KopiaExtensionTests/CredentialStoreTests` does
+**not** avoid the hang: the very next suite (`DomainSessionTests`) hit the
+identical stack via `TestDomainHarness.makeDomain`, confirmed via a second
+`sample`. Only test classes that never call `makeDomain` (e.g.
+`ConnectionTests`, 3 tests) can currently complete.
+
+**Recovered by:** killing the whole `xcodebuild`/`xctest` process tree
+(`pkill -9 -f "xcodebuild test"`, `pkill -9 -f "Agents/xctest"`) — normal
+`Ctrl-C`/timeout was never tested since the hang was only caught after the
+fact via a stalled background job. Each hung run had to be diagnosed with
+`sample <pid> 2 -file /tmp/out.txt` since `ps` alone just shows 0.0% CPU
+with no indication of *where* it's stuck.
+
+**Not caused by the prefetch-cache work**: `CredentialStore.swift` and
+`CredentialStoreTests.swift` have zero diff in that branch; confirmed via
+`git stash` that the identical hang reproduces on a clean checkout too. This
+is an existing, unrelated, machine/environment-state problem that happens to
+block validating *any* Swift-side change on this machine right now, not
+specific to this feature.
+
+**Root cause confirmed (2026-08-04): not signed in at the console.**
+`.completeFileProtection`'s data-protection keybag class is only available
+once the machine's console session is actually logged in — a Terminal/SSH/CLI
+session alone doesn't unlock it, which is exactly why the hang appeared
+*machine-state*-dependent rather than code-dependent and why `git stash`
+still reproduced it. Signing in at the console resolved it immediately: the
+identical test command that had hung for 12+ hours completed in ~18–21s on
+rerun, with zero changes to `CredentialStore.swift`. **How to apply:** if
+`make test-swift`/`test-swift-app` (or any `.completeFileProtection` write)
+hangs again, check whether the console is signed in before assuming a code
+regression.

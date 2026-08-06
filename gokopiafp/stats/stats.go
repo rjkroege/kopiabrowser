@@ -112,6 +112,25 @@ type ConflictEvent struct {
 
 func (ConflictEvent) Kind() string { return "conflict" }
 
+// PrefetchEvent records one content.ensure region operation
+// (gokopiafp/prefetch), the fetchPartialContents.md sparse-region cache.
+// Op is "hit" (already covered, no I/O), "new" (fresh region created for a
+// seek), "extend" (an existing region grew), "invalidate" (rebase advanced
+// the item's ObjectID, cache reset), "evict" (LRU eviction over the
+// resident-file cap), or "reconcile-reset" (open-time bookkeeping distrust).
+// RegionStart/End and FetchedBytes are only meaningful for "new"/"extend".
+type PrefetchEvent struct {
+	Item         string `json:"item"`
+	Op           string `json:"op"`
+	RegionStart  int64  `json:"region_start,omitempty"`
+	RegionEnd    int64  `json:"region_end,omitempty"`
+	FetchedBytes int64  `json:"fetched_bytes,omitempty"`
+	Ms           int64  `json:"ms,omitempty"`
+	Err          string `json:"err,omitempty"`
+}
+
+func (PrefetchEvent) Kind() string { return "prefetch" }
+
 // --- recorder -----------------------------------------------------------------
 
 // Recorder writes events to the standard logger. A nil *Recorder is valid and

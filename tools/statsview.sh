@@ -8,12 +8,12 @@
 # no longer a separate size-rotated events.ndjson; logging is optional and off
 # by default in release builds — see runbook §5.)
 #
-# Usage: statsview.sh <extension.log> [snapshots|fetches|conflicts|reconciles|polls|kinds]
+# Usage: statsview.sh <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|kinds]
 
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ ! -f "$1" ]; then
-    echo "usage: $0 <extension.log> [snapshots|fetches|conflicts|reconciles|polls|kinds]" >&2
+    echo "usage: $0 <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|kinds]" >&2
     exit 2
 fi
 
@@ -61,6 +61,14 @@ reconciles)
     ;;
 polls)
     extract | jq -r 'select(.kind=="poll") | [.logtime, "count:\(.count)", "added:\(.added)", "removed:\(.removed)"] | @tsv'
+    ;;
+prefetch)
+    # content.ensure activity: hit/new/extend/invalidate/evict/reconcile-reset
+    # per item (fetchPartialContents.md). A sequential read should show mostly
+    # "hit" after the first few requests.
+    extract | jq -r 'select(.kind=="prefetch")
+        | [.logtime, .op, .item // "", "region:[\(.region_start // 0),\(.region_end // 0))",
+           "fetched:\(.fetched_bytes // 0)", "ms:\(.ms // "-")", .err // ""] | @tsv'
     ;;
 kinds)
     extract | jq -r '.kind' | sort | uniq -c | sort -rn

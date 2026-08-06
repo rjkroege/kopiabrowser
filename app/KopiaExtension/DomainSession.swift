@@ -248,21 +248,48 @@ final class DomainSession {
         return done
     }
 
+    /// Ensures [offset, offset+length) of a clean item's content is resident
+    /// in the prefetch cache's sparse file (fetchPartialContents.md),
+    /// growing or creating a region as needed, and returns the cache file
+    /// path plus the *whole* covering region — deliberately generous, so the
+    /// caller can report more than was asked and cut down future round trips.
+    /// Dirty items are rejected Go-side (CodeUnimplemented); callers should
+    /// only reach this for clean file items.
+    func ensureMaterialized(itemID: String, offset: Int64, length: Int64) throws -> ContentEnsureResult {
+        try KopiaFFI.call(op: "content.ensure", handle: handle,
+                           args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length))
+    }
+
+    private func scratchDirectory(domain: NSFileProviderDomain) -> URL {
+        if let manager = NSFileProviderManager(for: domain),
+           let tmp = try? manager.temporaryDirectoryURL() {
+            return tmp
+        }
+
+        return FileManager.default.temporaryDirectory
+    }
+
     /// A scratch file suitable for handing to FileProvider completion
     /// handlers (same volume as the user-visible tree).
     func makeScratchFile(domain: NSFileProviderDomain) throws -> URL {
-        let dir: URL
-
-        if let manager = NSFileProviderManager(for: domain),
-           let tmp = try? manager.temporaryDirectoryURL() {
-            dir = tmp
-        } else {
-            dir = FileManager.default.temporaryDirectory
-        }
-
-        let url = dir.appendingPathComponent(UUID().uuidString)
+        let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         FileManager.default.createFile(atPath: url.path, contents: nil)
 
         return url
+    }
+
+    /// Clones the prefetch cache's sparse file (fetchPartialContents.md) into
+    /// a fresh scratch URL suitable for a FileProvider completion handler.
+    /// Same-volume APFS `copyItem` clones rather than byte-copies — cheap
+    /// regardless of the source's size, and the pattern Apple DTS recommends
+    /// for handing out repeated views of a file that's still being filled in
+    /// (cited in fetchPartialContents.md). The destination must not already
+    /// exist, so this picks a fresh URL itself rather than reusing
+    /// makeScratchFile (which pre-creates an empty file at its URL).
+    func cloneForCompletionHandler(cachePath: String, domain: NSFileProviderDomain) throws -> URL {
+        let dest = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: cachePath), to: dest)
+
+        return dest
     }
 }

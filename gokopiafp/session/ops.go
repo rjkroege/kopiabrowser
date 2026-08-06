@@ -315,6 +315,61 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 	return okResponse(map[string]any{"item": s.markUploading(itemFromRecord(rec))})
 }
 
+// opContentEnsure backs content.ensure (fetchPartialContents.md): materialize
+// [offset,offset+length) of a clean item's content into the prefetch cache's
+// sparse file, growing it (or creating a fresh region) if needed, and return
+// the whole covering region — deliberately larger than what was asked when
+// more is already resident, so the caller can report a generous NSRange and
+// fileproviderd stops re-asking for bytes it already has.
+//
+// Only clean (non-dirty) file items go through this path: dirty content can
+// change under us via UpdateContent, so it is never cached here and keeps
+// using the existing delta-area read path (Manager.Read/kfp_read).
+func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []byte {
+	var a struct {
+		ItemID string `json:"itemID"`
+		Offset int64  `json:"offset"`
+		Length int64  `json:"length"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
+		return errResponse(CodeInvalidRequest, "content.ensure needs itemID, offset, length")
+	}
+
+	if isHistoricalID(a.ItemID) {
+		return errResponse(CodeUnimplemented, "content.ensure does not cover historical items")
+	}
+
+	rec, ok := s.st.Get(a.ItemID)
+	if !ok || rec.Tombstone {
+		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	}
+
+	if rec.Type != string(snapshot.EntryTypeFile) {
+		return errResponse(CodeInvalidRequest, "item %q is not a file", a.ItemID)
+	}
+
+	if rec.Dirty || rec.Base == nil {
+		return errResponse(CodeUnimplemented, "content.ensure only covers clean items; read %q via kfp_read", a.ItemID)
+	}
+
+	de, err := gokopiafp.DecodeDirEntry(rec.Base)
+	if err != nil {
+		return errResponse(CodeOpFailed, "decoding base DirEntry for %q: %v", a.ItemID, err)
+	}
+
+	path, region, err := s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
+	if err != nil {
+		return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
+	}
+
+	return okResponse(map[string]any{
+		"cachePath":   path,
+		"regionStart": region.Start,
+		"regionEnd":   region.End,
+	})
+}
+
 // opDirEnumerate returns the merged listing of a directory: store children
 // (dirty/created/renamed/registered) plus base snapshot children, which are
 // registered on the way out so every child leaves with a stable item ID.
