@@ -15,6 +15,12 @@
 #   make test-swift-app  — run the KopiaBrowser (app-target) unit tests
 #                       (DomainModel token decode/import-gating logic),
 #                       hosted in the app per more-swift-tests.md §5
+#   make release      — optimized release build: Go archive with the
+#                       release backends (KFPTAGS=release) built
+#                       -trimpath/stripped, linked into an Xcode Release
+#                       configuration app. See more-issues.md #3 for the
+#                       graceful switch-over procedure from a running Debug
+#                       build.
 #   make clean
 
 GOMODCACHE ?= /Users/rjkroege/.go-mod
@@ -27,7 +33,15 @@ GOFLAGS    := GOMODCACHE=$(GOMODCACHE) CGO_ENABLED=1 GOOS=darwin GOARCH=arm64
 KFPTAGS    ?=
 TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 
-.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app clean
+# Extra go-build flags layered on for `make release`: -trimpath drops
+# build-machine absolute paths from the binary (reproducibility), -ldflags
+# "-s -w" strips the symbol table and DWARF debug info (smaller archive, no
+# use to us at runtime — crashes are diagnosed from unified logging/stats,
+# not a debugger attached to the extension). Empty for normal dev builds, so
+# `make app`/`make libkopiafp` keep full symbols for lldb.
+GOEXTRA     ?=
+
+.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -39,8 +53,21 @@ libkopiafp: $(BUILD)/libkopiafp.a
 
 $(BUILD)/libkopiafp.a: $(wildcard gokopiafp/*.go gokopiafp/*/*.go gokopiafp/go.mod)
 	mkdir -p $(BUILD)
-	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive $(TAGFLAG) \
+	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive $(TAGFLAG) $(GOEXTRA) \
 		-o ../$(BUILD)/libkopiafp.a ./ffi
+
+# Optimized release build (more-issues.md #3). Debug and Release Xcode
+# configurations both link the *same* build/libkopiafp.a
+# (LIBRARY_SEARCH_PATHS in project.pbxproj isn't per-config), so this always
+# forces a fresh archive build with the release flags — the plain file-mtime
+# rule above would otherwise skip a rebuild that only changes flags, not
+# sources. Bundle IDs and the App Group container are identical to Debug;
+# only KFPTAGS (storage backends) and Go/Swift optimization level differ.
+release:
+	rm -f $(BUILD)/libkopiafp.a
+	$(MAKE) $(BUILD)/libkopiafp.a KFPTAGS=release GOEXTRA='-trimpath -ldflags "-s -w"'
+	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
+		-target KopiaBrowser -configuration Release build
 
 # The smoke test (design.md P3 acceptance): drive the C ABI end to end
 # against the P0 test repository. Run tools/mkrepo.sh first.

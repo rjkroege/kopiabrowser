@@ -363,6 +363,68 @@ func TestDeleteAndCreate(t *testing.T) {
 	}
 }
 
+// TestSnapshotObeysKopiaignore answers more-issues.md #2: does a
+// .kopiaignore file get obeyed while snapshotting? CreateSnapshot does
+// nothing special for this — it Just Works because kopia's own
+// snapshotfs.Uploader wraps whatever root it's given in ignorefs.New, driven
+// by the source's policy tree (default DotIgnoreFiles = [".kopiaignore"]),
+// and BuildOverlay's synthetic tree serves ".kopiaignore" like any other
+// file, so the wrapper can read it.
+func TestSnapshotObeysKopiaignore(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+
+	dirID, err := st.CreateDir(store.RootID, "p2ignore", 0o755, time.Now())
+	if err != nil {
+		t.Fatalf("CreateDir: %v", err)
+	}
+
+	if _, err := st.CreateFile(dirID, ".kopiaignore", strings.NewReader("ignored.txt\n"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile(.kopiaignore): %v", err)
+	}
+
+	if _, err := st.CreateFile(dirID, "ignored.txt", strings.NewReader("should not be snapshotted\n"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile(ignored.txt): %v", err)
+	}
+
+	if _, err := st.CreateFile(dirID, "kept.txt", strings.NewReader("should be snapshotted\n"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile(kept.txt): %v", err)
+	}
+
+	res, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	tree := flatten(t, ctx, r, res.Manifest.RootEntry)
+
+	if _, ok := tree["p2ignore/ignored.txt"]; ok {
+		t.Errorf("p2ignore/ignored.txt present in uploaded tree, want excluded by .kopiaignore")
+	}
+
+	if _, ok := tree["p2ignore/.kopiaignore"]; !ok {
+		t.Errorf("p2ignore/.kopiaignore missing from uploaded tree")
+	}
+
+	if _, ok := tree["p2ignore/kept.txt"]; !ok {
+		t.Errorf("p2ignore/kept.txt missing from uploaded tree, want present (not matched by .kopiaignore)")
+	}
+
+	// The ignored file was never captured in the manifest, so
+	// commitSnapshotToStore can't resolve it against the new tree and leaves
+	// it dirty: it stays visible/editable locally, it just never leaves the
+	// domain inside a snapshot.
+	if got := st.DirtyCount(); got != 1 {
+		t.Errorf("DirtyCount after commit = %d, want 1 (ignored.txt stays dirty forever)", got)
+	}
+}
+
 // TestSnapshotStatsLogged wires a real stats.Recorder through CreateSnapshot
 // and checks the §9.1 contract: a queryable aggregate plus a pretty-printed
 // snapshot event on the standard logger.
