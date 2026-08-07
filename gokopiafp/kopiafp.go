@@ -69,6 +69,21 @@ func (r *Repo) Close(ctx context.Context) error {
 	return errors.Wrap(uerr, "closing repository (upload)")
 }
 
+// UniqueID returns the repository's own persistent identity
+// (repo.Repository.UniqueID()), independent of the config file path. Tools
+// that cache derived data per-repository (e.g. kopia-paths, cli-paths.md
+// §10) key on this instead of the config path so that "switch repository"
+// (runbook.md §1, which overwrites the config file in place) starts a fresh
+// cache rather than serving stale results through a reused path.
+func (r *Repo) UniqueID() ([]byte, error) {
+	dr, ok := r.read.(repo.DirectRepository)
+	if !ok {
+		return nil, errors.New("repository handle does not expose UniqueID (not a direct repository)")
+	}
+
+	return dr.UniqueID(), nil
+}
+
 // Refresh makes externally-created snapshots (e.g. taken by another kopia
 // client) visible to the read handle, which serves listing/history/polling.
 // Kopia caches the manifest set at open, so listing without a refresh misses

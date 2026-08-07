@@ -334,3 +334,62 @@ func TestReadDirRejectsFile(t *testing.T) {
 		t.Error("ReadFile on a directory succeeded, want error")
 	}
 }
+
+func TestUniqueIDStableAndNonEmpty(t *testing.T) {
+	_, r := openTestRepo(t)
+
+	id1, err := r.UniqueID()
+	if err != nil {
+		t.Fatalf("UniqueID: %v", err)
+	}
+
+	if len(id1) == 0 {
+		t.Fatal("UniqueID returned an empty slice")
+	}
+
+	id2, err := r.UniqueID()
+	if err != nil {
+		t.Fatalf("UniqueID (second call): %v", err)
+	}
+
+	if !bytes.Equal(id1, id2) {
+		t.Errorf("UniqueID not stable within one open handle: %x != %x", id1, id2)
+	}
+}
+
+func TestUniqueIDStableAcrossReopen(t *testing.T) {
+	ctx := context.Background()
+
+	if _, err := os.Stat(testRepoDir + "/.complete"); err != nil {
+		t.Skipf("test repository not present; run tools/mkrepo.sh first (%v)", err)
+	}
+
+	r1, err := OpenRepository(ctx, testConfig, testPassword)
+	if err != nil {
+		t.Fatalf("OpenRepository (1): %v", err)
+	}
+
+	id1, err := r1.UniqueID()
+	if err != nil {
+		t.Fatalf("UniqueID (1): %v", err)
+	}
+
+	if err := r1.Close(ctx); err != nil {
+		t.Fatalf("Close (1): %v", err)
+	}
+
+	r2, err := OpenRepository(ctx, testConfig, testPassword)
+	if err != nil {
+		t.Fatalf("OpenRepository (2): %v", err)
+	}
+	defer r2.Close(ctx) //nolint:errcheck
+
+	id2, err := r2.UniqueID()
+	if err != nil {
+		t.Fatalf("UniqueID (2): %v", err)
+	}
+
+	if !bytes.Equal(id1, id2) {
+		t.Errorf("UniqueID changed across reopen of the same repository: %x != %x", id1, id2)
+	}
+}

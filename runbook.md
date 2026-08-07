@@ -73,6 +73,42 @@ the extension is going away on purpose instead of letting it infer a crash.
 with `fileproviderctl dump` before relying on it; see
 `graceful-restart-path.md`'s "Open questions."
 
+### Release build (`make release`)
+
+```sh
+make release   # optimized Go archive (release backends + -trimpath/-s -w)
+               # linked into an Xcode Release configuration build
+open app/build/Release/KopiaBrowser.app
+```
+
+`make release` forces a fresh `build/libkopiafp.a` with `KFPTAGS=release`
+(cloud-SDK storage backends — S3, Storj, Azure — instead of the lean dev
+set, `gokopiafp/backends_release.go`) built `-trimpath -ldflags "-s -w"`
+(strips the symbol table/DWARF info; measured ~40 MB vs. ~64 MB for an
+unstripped dev archive with fewer backends compiled in), then builds the
+`KopiaBrowser` target with `-configuration Release` (Swift
+`SWIFT_OPTIMIZATION_LEVEL = -O`, vs. `-Onone` for Debug).
+
+**Graceful switch from a running Debug build to Release:** Debug and Release
+share identical bundle IDs (`org.liqui.kopiabrowser` / `.provider` /
+`.extension` — verified with `PlistBuddy -c "Print :CFBundleIdentifier"` on
+both `Info.plist`s) and the same App Group container, so switching is
+mechanically the same "pick up a rebuild" case above, not a fresh install:
+
+```sh
+# 1. quit the running Debug KopiaBrowser normally (Cmd-Q / osascript quit —
+#    never kill -9, see the stream-reset warning above)
+# 2. launch the Release build and immediately disconnect/reconnect every
+#    registered domain, same scripting hook as a Debug rebuild:
+open app/build/Release/KopiaBrowser.app --args --reload-domains
+```
+
+`--reload-domains` iterates `DomainConfig.loadAll()` — persisted in the
+App Group's `UserDefaults`, not tied to which `.app` bundle registered
+them — so it reconnects domains a Debug process created just as well as
+ones a prior Release process created. As above, verify with
+`fileproviderctl dump` that no stream reset was triggered.
+
 ## 1. App Group container layout **[store/stats layout wired in P5]**
 
 ```
@@ -375,6 +411,45 @@ go run ./cmd/kvdump -store … -meta
   A leftover file whose record is already clean at that generation — a snapshot
   completed but a crash preceded the (unlocked) unlink — is dropped
   (`result:"cleanup"`) rather than resurrected as a dirty edit.
+
+## 4.1. Content/path index (`kopia-paths`)
+
+Standalone tool (`cli-paths.md`, merged `cli-domain-list.md`): a local
+SQLite index over one or more kopia snapshot sources, reporting content
+duplicates and cross-source coverage. Lives at `gokopiafp/cmd/kopia-paths`
+(same convention as `kvdump` above) — **not** `tools/cmd/kopia-paths` as
+first sketched in `cli-paths.md`/`cli.md`, since a package outside the
+`gokopiafp` module root can't be built with `cd gokopiafp && go build
+./../tools/...`; both docs are corrected to match. Read-only against the
+repository (`gokopiafp.OpenRepository`, like `kvdump` against the store) and
+never touches `store.bbolt` or `store/prefetch/`.
+
+```sh
+cd gokopiafp   # GOMODCACHE=/Users/rjkroege/.go-mod for all go commands
+
+# build/refresh the index for a repository (incremental after the first run)
+go run ./cmd/kopia-paths index --config "$CONTAINER/kopia/config" --password …
+
+# where the index lives for that repository, and how to drop it
+go run ./cmd/kopia-paths cache path --config "$CONTAINER/kopia/config" --password …
+go run ./cmd/kopia-paths cache purge --config "$CONTAINER/kopia/config" --password …
+
+# reports (read the index only; --cache <path> skips repo access entirely)
+go run ./cmd/kopia-paths report duplicates --cache <path> [--source …] [--prefix …] [--json]
+go run ./cmd/kopia-paths report coverage --cache <path> [--source …]... [--only-partial] [--missing-from …] [--json]
+go run ./cmd/kopia-paths ls --cache <path> --source … [--prefix …] [--json]
+```
+
+- Index cache: `~/Library/Caches/org.liqui.kopiabrowser/tools/kopia-paths/<hash>.sqlite3`,
+  keyed on `Repo.UniqueID()` (not the config path — a "switch repository"
+  overwrites the config file in place, per §1, so keying on the config path
+  would silently serve stale results). Purely a rebuildable cache: safe to
+  delete by hand or via `cache purge`/`cache purge --all`.
+- Incremental reindexing reuses the same fact this repo already exploits for
+  `dir.enumerate` above: an unchanged kopia directory ObjectID means its
+  whole subtree is unchanged, so a rerun only walks what changed.
+- Not wired into the extension or the FFI surface — standalone tooling like
+  `kvdump`, run by hand.
 
 ## 5. Statistics log
 
