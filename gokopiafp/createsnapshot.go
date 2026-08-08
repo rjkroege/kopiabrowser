@@ -33,7 +33,7 @@ var afterOverlayHook func()
 // CreateSnapshot uploads the store's current state (base snapshot merged
 // with local deltas) as a new snapshot of source, then commits the result
 // back into the store: modified items get their fresh DirEntries, dirty
-// flags clear, tombstones and delta content are released (design.md §7).
+// flags clear, tombstones and delta content are released (documents/design.md §7).
 // trigger is recorded in the statistics log (§9.1).
 func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (SnapshotResult, error) {
 	start := time.Now()
@@ -144,7 +144,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 var errNotInUploadedTree = errors.New("not present in the uploaded tree")
 
 // commitSnapshotToStore refreshes every modified record's base DirEntry from
-// the freshly uploaded tree, then commits (design.md §7 post-snapshot step).
+// the freshly uploaded tree, then commits (documents/design.md §7 post-snapshot step).
 // Items that aren't in the uploaded tree — created or renamed while the upload
 // ran — are skipped and left dirty for the next snapshot; the count of skipped
 // items is returned. Only a genuine error (repo read failure, store

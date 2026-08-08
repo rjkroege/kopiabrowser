@@ -115,7 +115,7 @@ func TestCallWithoutRequestIDTouchesNothing(t *testing.T) {
 
 // TestRequestCancelEndToEnd is the real integration test: it proves a
 // concurrent, cross-call cancellation actually unblocks a slow in-flight op,
-// the exact scenario m.requests exists to serve (design.md §3-Q2) and the one
+// the exact scenario m.requests exists to serve (documents/design.md §3-Q2) and the one
 // no other test in this package exercises — every other test drives
 // Manager.Call from a single goroutine at a time.
 func TestRequestCancelEndToEnd(t *testing.T) {

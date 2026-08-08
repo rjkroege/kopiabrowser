@@ -1,4 +1,4 @@
-// Swift wrapper over the libkopiafp C ABI (design.md §3-Q2): typed
+// Swift wrapper over the libkopiafp C ABI (documents/design.md §3-Q2): typed
 // request/response structs over kfp_call, a buffer-filling read over
 // kfp_read, and the event callback registration. The C module is CKopiaFP
 // (module.modulemap wrapping build/libkopiafp.h).
@@ -185,7 +185,7 @@ public struct RepoValidateArgs: Encodable {
     }
 }
 
-/// content.ensure (fetchPartialContents.md): materialize [offset,offset+length)
+/// content.ensure (documents/fetchPartialContents.md): materialize [offset,offset+length)
 /// of a clean item's content into the prefetch cache's sparse file, growing
 /// it if needed, and return the whole covering region — which can be, and
 /// usually is, larger than what was asked for.

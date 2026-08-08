@@ -1,6 +1,6 @@
 package session
 
-// Snapshot debounce (design.md Q7): after a burst of mutations the session
+// Snapshot debounce (documents/design.md Q7): after a burst of mutations the session
 // takes a single snapshot once the tree has been quiet for a short period,
 // with a hard cap so a steady trickle of edits still gets captured. The timer
 // lives here in Go (per the Q2 op table); Swift just performs mutations.

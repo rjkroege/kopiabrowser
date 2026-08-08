@@ -1,5 +1,5 @@
 #!/bin/bash
-# e2e.sh — the KopiaBrowser end-to-end gate (design.md P8). Runs the Go test
+# e2e.sh — the KopiaBrowser end-to-end gate (documents/design.md P8). Runs the Go test
 # suites, the Swift (KopiaExtension) unit tests, and the live-domain
 # acceptances against the P0 test repository, then restores the fixture.
 # Requires an enabled KopiaTest domain for the live phases (runbook §0); the

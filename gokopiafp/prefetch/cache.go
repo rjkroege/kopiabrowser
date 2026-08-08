@@ -15,7 +15,7 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
-// Defaults per fetchPartialContents.md.
+// Defaults per documents/fetchPartialContents.md.
 const (
 	DefaultWindow              = 64 << 20 // 64 MiB
 	DefaultMaxFiles            = 64       // resident sparse files, LRU-evicted over this
@@ -137,7 +137,7 @@ func (c *Cache) load() error {
 // reconcile trims bookkeeping for any entry whose sparse file went missing
 // or shrank underneath it (crash between a growth write and the region-list
 // persist) — same caution as store.Store's delta-content reconcile
-// (design.md §5.1), simplified: this checks the file's size against the
+// (documents/design.md §5.1), simplified: this checks the file's size against the
 // furthest recorded region rather than verifying actual sparse-extent holes
 // (no portable Go stdlib primitive for that), so it catches truncation but
 // not a file that was zeroed-but-not-shrunk. Cost is O(resident files),
@@ -255,7 +255,7 @@ func (c *Cache) persistLocked(itemID string, e *entry) {
 // current base DirEntry JSON (repo read key); objectID is that DirEntry's
 // ObjectID, used to invalidate a stale cache when a rebase advances the
 // item underneath it. Returns the sparse file path and the *whole* covering
-// region (deliberately generous — see fetchPartialContents.md), not just
+// region (deliberately generous — see documents/fetchPartialContents.md), not just
 // the requested slice.
 func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, objectID string, fileSize, offset, length int64) (string, Region, error) {
 	e := c.getOrCreate(itemID, objectID)

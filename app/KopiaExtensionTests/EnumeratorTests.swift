@@ -1,4 +1,4 @@
-// Enumerator.swift (design.md §6) against the P0 fixture, via TestDomainHarness.
+// Enumerator.swift (documents/design.md §6) against the P0 fixture, via TestDomainHarness.
 // NSFileProviderEnumerationObserver/NSFileProviderChangeObserver are plain
 // NSObject-based protocols (FileProvider/NSFileProviderEnumerating.h), so two
 // small spies suffice in place of a mocking framework. Swift's importer

@@ -1,6 +1,6 @@
 package gokopiafp
 
-// The overlay filesystem (design.md §7): an fs.Directory tree merging the
+// The overlay filesystem (documents/design.md §7): an fs.Directory tree merging the
 // base snapshot with the delta store, handed to kopia's uploader to create
 // snapshots. Clean nodes implement snapshot.HasDirEntryOrNil returning the
 // stored DirEntry, so the uploader verifies the object and reuses it without

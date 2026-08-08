@@ -1,4 +1,4 @@
-// Item.swift is pure FFIItem -> NSFileProviderItemProtocol mapping (design.md
+// Item.swift is pure FFIItem -> NSFileProviderItemProtocol mapping (documents/design.md
 // §6): no FFI call, no fixture repo needed. These tests construct FFIItem
 // values by hand, the same shape as EvictionSafetyTests.swift, and cover the
 // mapping surface that file doesn't: contentType, documentSize,

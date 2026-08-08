@@ -1,5 +1,5 @@
 #!/bin/bash
-# mkrepo.sh — create the KopiaBrowser test repository (design.md P0).
+# mkrepo.sh — create the KopiaBrowser test repository (documents/design.md P0).
 #
 # Creates a filesystem-backed kopia repository with a deterministic fixture
 # tree and exactly three snapshots with documented edits between them.

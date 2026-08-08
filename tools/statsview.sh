@@ -1,5 +1,5 @@
 #!/bin/bash
-# statsview.sh — common queries over a KopiaBrowser extension log (design.md §9.1).
+# statsview.sh — common queries over a KopiaBrowser extension log (documents/design.md §9.1).
 #
 # Stats events are pretty-printed JSON blocks written to the standard Go logger
 # (the durable app-group log set by kfp_set_log_path), each preceded by a
@@ -64,7 +64,7 @@ polls)
     ;;
 prefetch)
     # content.ensure activity: hit/new/extend/invalidate/evict/reconcile-reset
-    # per item (fetchPartialContents.md). A sequential read should show mostly
+    # per item (documents/fetchPartialContents.md). A sequential read should show mostly
     # "hit" after the first few requests.
     extract | jq -r 'select(.kind=="prefetch")
         | [.logtime, .op, .item // "", "region:[\(.region_start // 0),\(.region_end // 0))",
@@ -72,7 +72,7 @@ prefetch)
     ;;
 opcalls)
     # item.get vs dir.enumerate call volume, and (for dir.enumerate)
-    # repo-vs-cache split — kopia-repo-backed-index.md Step 0/4. During a
+    # repo-vs-cache split — documents/kopia-repo-backed-index.md Step 0/4. During a
     # reconciliation replay, "repo" hits should be rare and "cache" should
     # dominate; if item.get outnumbers dir.enumerate, that op is driving the
     # storm instead (Step 0's decision gate — the cache here doesn't help it).

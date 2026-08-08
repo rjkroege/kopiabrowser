@@ -1,5 +1,5 @@
 // Package main builds libkopiafp.a, the C archive linked into the Swift
-// FileProvider extension (design.md §3-Q2). The entire C ABI is these four
+// FileProvider extension (documents/design.md §3-Q2). The entire C ABI is these four
 // symbols; the ~15 operations ride kfp_call as JSON. The op layer lives in
 // gokopiafp/session (plain Go, unit-tested there); this file is only cgo
 // plumbing.

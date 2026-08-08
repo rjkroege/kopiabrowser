@@ -1,15 +1,15 @@
-// Package prefetch implements the fetchPartialContents.md sparse-region
+// Package prefetch implements the documents/fetchPartialContents.md sparse-region
 // cache: a bounded directory of per-item sparse files that stay a bounded
 // distance ahead of what FileProvider has actually asked for, so a
 // sequential reader (tar, Finder copies, …) collapses many small aligned
 // requests into far fewer real repository round trips. See
-// fetchPartialContents.md and perf-improvement.md #4 for the rationale and
+// documents/fetchPartialContents.md and documents/perf-improvement.md #4 for the rationale and
 // design; this package is the Go-side implementation.
 //
 // This is deliberately a separate bbolt database (prefetch.bbolt) rather
 // than a new bucket in store.bbolt, to keep this read-cache's lifecycle
 // isolated from the store's carefully-tuned overlay/drain machinery
-// (design.md §5.1/§5.2) — a bug here can never affect upload/dirty
+// (documents/design.md §5.1/§5.2) — a bug here can never affect upload/dirty
 // bookkeeping. It lives in the domain's existing store directory, so
 // existing domain-removal cleanup (runbook §6) already deletes it with no
 // extra code.
@@ -32,7 +32,7 @@ func (r Region) contains(off, end int64) bool {
 	return off >= r.Start && end <= r.End
 }
 
-// Complete reports whether r meets fetchPartialContents.md's completeness
+// Complete reports whether r meets documents/fetchPartialContents.md's completeness
 // bar: a window MiB span, or the whole file. Exported for tests/diagnostics;
 // growth itself doesn't gate on this directly (see growthTarget) — it grows
 // whenever a request isn't covered, which converges to this bar naturally.

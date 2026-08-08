@@ -1,5 +1,5 @@
 // kvdump inspects a KopiaBrowser metadata store (bbolt) read-only; safe to
-// run against a live domain. See runbook.md §4.
+// run against a live domain. See documents/runbook.md §4.
 //
 // Usage:
 //

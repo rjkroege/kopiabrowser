@@ -1,5 +1,5 @@
 // Extension.mapError is a pure static function translating KopiaFFI.FFIError
-// codes into NSFileProviderError (design.md §7/§8 error paths). No domain or
+// codes into NSFileProviderError (documents/design.md §7/§8 error paths). No domain or
 // session needed — this is the same "pure Swift logic" tier as ItemMappingTests.
 
 import FileProvider

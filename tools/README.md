@@ -1,4 +1,4 @@
-# tools/ — test repository tooling (design.md P0)
+# tools/ — test repository tooling (documents/design.md P0)
 
 ## Scripts
 
@@ -80,4 +80,4 @@ IDs are not stable across rebuilds — read them from `snapshots.json`
   ranges and byte-compare against locally regenerated `genbytes` output or
   the on-disk fixture copy in `source/`.
 - Manual extension debugging: point a FileProvider domain at this repo — no
-  Storj needed. See `runbook.md` §3.
+  Storj needed. See `documents/runbook.md` §3.

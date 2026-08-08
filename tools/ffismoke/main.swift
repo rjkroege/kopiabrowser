@@ -1,4 +1,4 @@
-// ffismoke — design.md P3 acceptance test: drive libkopiafp.a's C ABI end to
+// ffismoke — documents/design.md P3 acceptance test: drive libkopiafp.a's C ABI end to
 // end against the P0 test repository. Build and run via `make smoke`.
 //
 // Flow: register the event callback, repo.open, enumerate the root, read

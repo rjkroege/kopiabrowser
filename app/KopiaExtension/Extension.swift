@@ -1,4 +1,4 @@
-// The NSFileProviderReplicatedExtension implementation (design.md §3, §6).
+// The NSFileProviderReplicatedExtension implementation (documents/design.md §3, §6).
 // P5 scope: full read-only browsing — items, enumeration, whole-file
 // fetches, and ranged fetches via NSFileProviderPartialContentFetching so
 // large media assets never fully materialize for previews (Q6). Mutations
@@ -53,7 +53,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     ///
     /// Internal (not private) so tests can drive it directly with synthetic
     /// JSON instead of routing through the process-global KopiaFFI.eventHandler
-    /// closure (see more-swift-tests.md P4). Behavior-preserving.
+    /// closure (see documents/more-swift-tests.md P4). Behavior-preserving.
     func handleGoEvent(_ json: String) {
         extLog.info("go event: \(json, privacy: .public)")
 
@@ -173,7 +173,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // Brackets the whole round trip a caller (Finder, tar, ...) actually
             // waits on: item.get + scratch file + the full read loop, not just
             // the Go-side repo read. Compare against the `fetch` stats event's
-            // inner Ms (design.md §9.1 / runbook §5) to localize where per-request
+            // inner Ms (documents/design.md §9.1 / runbook §5) to localize where per-request
             // time goes — see runbook §2 "diagnosing per-request overhead".
             let reqStart = Date()
             extLog.info("fetchContents start item=\(itemIdentifier.rawValue, privacy: .public)")
@@ -204,7 +204,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 } else if ffi.dirty == true {
                     // Dirty content can change under us via a concurrent local
                     // edit; it is never routed through the prefetch cache
-                    // (fetchPartialContents.md scope) — read the delta area
+                    // (documents/fetchPartialContents.md scope) — read the delta area
                     // directly, as before.
                     url = try session.makeScratchFile(domain: self.domain)
                     bytesReported = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
@@ -214,7 +214,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // the shared sparse cache: a concurrent fetchPartialContents
                     // on the same item reuses the same growth, and a clone
                     // (not a fresh read) is what's handed to the completion
-                    // handler (fetchPartialContents.md).
+                    // handler (documents/fetchPartialContents.md).
                     let region = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size)
                     url = try session.cloneForCompletionHandler(cachePath: region.cachePath, domain: self.domain)
                     bytesReported = region.regionEnd - region.regionStart
@@ -274,7 +274,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 if ffi.dirty == true {
                     // Dirty content: unchanged direct read from the delta area
-                    // (fetchPartialContents.md scope — never cached).
+                    // (documents/fetchPartialContents.md scope — never cached).
                     url = try session.makeScratchFile(domain: self.domain)
                     let fh = try FileHandle(forWritingTo: url)
                     try fh.truncate(atOffset: UInt64(end))
@@ -288,7 +288,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // covering [start,end) and hand back a clone of it. The
                     // completion handler reports the *whole* covering region,
                     // not just [start,end) — deliberately larger when more is
-                    // already resident, per fetchPartialContents.md: this is
+                    // already resident, per documents/fetchPartialContents.md: this is
                     // what collapses a sequential reader's request count
                     // instead of just answering each one a bit faster.
                     let region = try session.ensureMaterialized(itemID: storeID, offset: start, length: length)
