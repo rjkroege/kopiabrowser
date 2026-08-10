@@ -178,16 +178,31 @@ the container isn't present.
   `~/Library/CloudStorage/KopiaBrowser-<name>/...` (per `runbook.md` and
   `fetchPartialContents.md`), infer:
   - `<name>` → domain display name → `source`, via the same app-group
-    `UserDefaults` lookup `runbook.md` §1 documents.
+    `UserDefaults` lookup `runbook.md` §1 documents. **As built**: the
+    domains array lives at key `"domains"` in the App Group's preferences
+    plist (`~/Library/Group Containers/<appGroupID>/Library/Preferences/<appGroupID>.plist`,
+    `SharedConstants.swift`'s `Shared.appGroupID`), stored as `Data` holding
+    the JSON `DomainConfig.saveAll` wrote. Read via `plutil -extract domains
+    raw -o -` (prints that key's value alone, base64-encoded per `man
+    plutil`'s "RAW VALUES", macOS 12+) rather than converting the *whole*
+    plist to JSON — `plutil -convert json` on this file fails outright
+    ("Invalid object in plist for JSON format") because JSON has no native
+    representation for the sibling Data value. Base64-decode, then
+    `json.Unmarshal` into `[]domainConfig` matching `DomainConfig`'s fields.
   - the path remainder after `KopiaBrowser-<name>/` → `--prefix`.
-  - `.../.snapshots/<ts>/...` → also infer `--manifest <ts>` (stretch goal).
+  - `.../.snapshots/<ts>/...` → also infer `--manifest <ts>` (stretch goal;
+    **not implemented** — no `--manifest` flag exists yet on any subcommand).
 - For `report coverage`, running from inside a mounted domain with no
   `--missing-from` given defaults it to the inferred source ("is *this*
   domain missing anything the others have") — the natural question to ask
   from inside a mount.
 - Explicit flags always override inference; a CWD outside any
   `KopiaBrowser-*` path with no `--source` given is an error, not a silent
-  guess.
+  guess. **As built**: inference triggers only when *both* `--source` and
+  `--prefix` (`--prefix`/`--missing-from` for `report coverage`) are empty —
+  a partial override (e.g. `--source` given but not `--prefix`) skips
+  inference entirely rather than mixing an explicit source with an inferred
+  prefix from whatever mount CWD happens to be under.
 
 ## 8. Example invocations (for review)
 
@@ -285,6 +300,78 @@ kopia-paths cache purge --config "$CONTAINER/kopia/config"
     run's delta — so unscoped reports become plain reads of an
     already-materialized table, not a live billions-row scan.
 
+## 12. Authentication management
+
+Two phases, because the *source* of the repository password differs before
+and after KopiaBrowser ships a self-contained "production" release
+(`documents/more-issues.md` issue 4).
+
+### Phase 1 (now): reuse a pre-existing system `kopia` install's persisted auth
+
+- **Assumption**: the machine running `kopia-paths` already has a working
+  `kopia` CLI install (this repo's own dev convention — the
+  `reference_kopia_cli_location` memory: `/usr/local/bin/kopia` for the
+  production repo) that was connected via `kopia repository connect` at some
+  point, with that CLI's default credential persistence left on. On macOS
+  the defaults are `--persist-credentials=true` and `--use-keychain=true`
+  (`kopia/cli/app.go`'s `passwordPersistenceStrategy`, `kopia/cli/password_darwin.go`)
+  — i.e. the password already lives in the macOS Keychain, keyed off the
+  exact `--config` path used at connect time.
+- **Not importable directly**: the code that reads it,
+  `kopia/internal/passwordpersist` (`Keyring()`/`File()`/`Multiple`
+  strategies), sits under `internal/`, so Go restricts it to importers whose
+  import path starts with `github.com/kopia/kopia/...` — `gokopiafp` is a
+  separate module (via the `replace` directive) and cannot import it, the
+  same constraint §4 already ran into with `kopia/internal/diff`.
+- **Work item**: reimplement, as simply as possible, only the two private
+  helpers needed to reproduce the *read* side of kopia's default
+  `Multiple{Keyring(), File()}` strategy — not persistence, deletion, or
+  prompting, since `kopia-paths` never writes credentials:
+  - `keyringItemID(configPath)` — `fmt.Sprintf("%s-%x", filepath.Base(configPath),
+    sha256(configPath)[:8])`, copied from `passwordpersist_keyring.go`'s
+    private `getKeyringItemID`.
+  - `keyringUsername()` — `os/user.Current().Username` (the Windows
+    domain-prefix stripping the original has is omitted: this tool is
+    macOS-only per `design.md`).
+  - Look up via `github.com/zalando/go-keyring` (already resolvable — a
+    transitive dependency of `kopia` today, present in `go.sum`):
+    `keyring.Get(keyringItemID(configPath), keyringUsername())`.
+  - File fallback: read `<configPath>.kopia-password`, base64-decode —
+    mirrors `passwordpersist_file.go`, for a repo connected with
+    `--use-keychain=false`.
+- **Wiring**: a third tier in `resolvePassword`, tried after the existing
+  `--password` flag and `KOPIA_PASSWORD` env var. `--config`'s value becomes
+  a required input to `resolvePassword` (it wasn't before), since the
+  keyring item ID is derived from the exact config path.
+- **Explicit non-goal for phase 1**: no writing, no invoking `kopia
+  repository connect`, no interactive password prompt — `kopia-paths` stays
+  read-only auth-wise, consistent with its existing "standalone, read-only
+  tooling" charter (prompt preamble, `## Non-goals` below).
+
+### Phase 2 (later): switch to KopiaBrowser's own auth once a production release exists
+
+- **Trigger**: `documents/more-issues.md` issue 4's "production" release —
+  KopiaBrowser brought up on a machine with **no** pre-existing `kopia`
+  install, storing its own repository password via
+  `app/*/CredentialStore.swift`, eventually backed by the shared
+  app↔extension Keychain (issue 4 part A) rather than the P5 dev-store file.
+- At that point `kopia-paths` gains a new password source: read from
+  KopiaBrowser's own `CredentialStore` — its Keychain entry if issue 4 part A
+  has landed, or its `credentials/<b64-account>` dev-store file otherwise
+  (both already documented in `design.md` §8).
+- **This is a deliberate, accepted dependency on KopiaBrowser
+  infrastructure** — normally out of bounds for this standalone tool (the
+  prompt preamble's "never part of the FileProvider extension" is about
+  runtime coupling, not this) — because by the time this phase lands,
+  `kopia-paths` *itself* ships inside the KopiaBrowser app bundle rather than
+  as independent `tools/`-style tooling. Taking a build-time dependency on
+  code that ships in the same bundle isn't the layering violation it would
+  be for a truly standalone tool.
+- Not scoped further here: exact lookup order (the phase 1 system-kopia
+  lookup probably stays as a fallback, for pointing the bundled tool at a
+  repository outside KopiaBrowser's own management) is a phase 2 design
+  decision, not a phase 1 one.
+
 ## Non-goals
 
 - Not a general dedup/GC tool, and not a repair/sync tool — kopia already
@@ -292,3 +379,37 @@ kopia-paths cache purge --config "$CONTAINER/kopia/config"
   and never copies content between sources.
 - Not wired into the extension or the FFI surface; standalone debugging
   tooling like the rest of `tools/`.
+
+## Implementation status
+
+Built in `gokopiafp/pathsindex/` (query/index engine) and
+`gokopiafp/cmd/kopia-paths/` (CLI) — **not** `tools/cmd/kopia-paths` as §9
+originally sketched; see §9's note on why that path doesn't build. Test
+coverage: `pathsindex` 81.8%, `cmd/kopia-paths` 76.2% (both include a
+real-repo integration test against `tools/mkrepo.sh`'s fixture, not just
+fakes).
+
+| # | Item | Status | Where |
+|---|------|--------|-------|
+| §1 | Comparison vs. `kopia ls` | n/a (analysis only) | — |
+| §2 | SQLite schema (`sources`/`entries`/`meta`) | **Done** | `pathsindex/schema.go` |
+| §3 | Incremental indexing (ObjectID-skip, batched tx) | **Done**, including sources whose snapshot root is a single file/symlink (kopia allows snapshotting a file directly, not just a directory tree) — `IndexSourceWithProgress` records the root entry itself and skips `walkChildren` for it, since `repo.ReadDir` rejects non-directory entries; a root that changes from a directory to a file also purges its now-stale indexed children | `pathsindex/index.go` |
+| §4 | `kopia diff` reuse analysis | n/a (design decision: don't) | — |
+| §5 | `--json` output | **Done** | `cmd/kopia-paths/cmd_report.go`, `cmd_ls.go` |
+| §6 | `report duplicates` | **Done** | `pathsindex/duplicates.go` |
+| §6 | `report coverage` (`--by`, `--only-partial`, `--missing-from`) | **Done** | `pathsindex/coverage.go` |
+| §6 | `ls --prefix` + "stored elsewhere" | **Done** | `pathsindex/ls.go` |
+| §6 | domain-vs-source open question | Resolved as design decision (group by `source`); the `--app-group` display-name flag it proposed was **not** built | — |
+| §7 | CWD/FileProvider-mount prefix inference | **Done**, for `ls`, `report duplicates`, and `report coverage`'s `--missing-from`; the `.snapshots/<ts>/` → `--manifest` stretch goal is still not implemented. Source/prefix inference alone wasn't enough to make §8's bare `cd <mount> && kopia-paths ls` example actually work: `resolveCache` still required an explicit `--cache`/`--config` even inside a recognized mount. Fixed by having `resolveCache` fall back to the sole cache file under `pathsindex.DefaultCacheDir()` when both are omitted and exactly one repository has ever been indexed on the machine (report/ls never need the live repository, only its already-built cache); 0 or 2+ candidates still requires an explicit flag rather than guessing | `cmd/kopia-paths/infer.go`, `cmd/kopia-paths/main.go` (`resolveCache`, `defaultCacheCandidates`) |
+| §8 | Example invocations | All work, including the two that depend on §7 | — |
+| §9 | Command location | **Done**, at the corrected path | `gokopiafp/cmd/kopia-paths/` |
+| §10 | Cache location, `cache path`/`cache purge` | **Done** | `pathsindex/cache.go`, `cmd_cache.go` |
+| §11 | Batched incremental insert | **Done** (one transaction per `IndexSource` call; not the thousands-of-rows-per-commit tuning described, but correct) | `pathsindex/index.go` |
+| §11 | Precomputed `dup_groups`/`coverage` summary tables | **Not implemented** — unscoped reports do a live scan each call; fine at test-repo scale, would need this at billions-of-rows scale | — |
+| — | `index` progress reporting | **Done** — `pathsindex.IndexSourceWithProgress` reports a `Stats` snapshot as directories are walked/skipped/touched; `kopia-paths index` renders it as a live bubbletea display (spinner, indeterminate sweep bar, walked/skipped/touched counts, per-source checkmarks, ctrl+c/q to stop watching) when stdout is a terminal, or throttled plain-text lines to stderr otherwise. The bar is an indeterminate sweep tied to the same tick that animates the spinner, not a walked-vs-skipped proportion — that proportion was tried and rejected as degenerate (pinned at 100% on a first full build, 0% on a fully-cached rerun, since there's no known total to size a real fraction against). `IndexSource` itself is unchanged (delegates with a nil callback) | `pathsindex/index.go`, `cmd/kopia-paths/cmd_index.go`, `cmd/kopia-paths/progress_tui.go` |
+| §12 | Phase 1: reuse system `kopia` install's persisted auth (Keychain + file fallback, reimplemented) | **Done** | `cmd/kopia-paths/systemauth.go`, `cmd/kopia-paths/main.go` (`resolvePassword`) |
+| §12 | Phase 2: read KopiaBrowser's own `CredentialStore` once a production release exists | **Not implemented** — blocked on `documents/more-issues.md` issue 4 (production release / Keychain-sharing work), not yet started | — |
+
+Everything under "Not implemented" was an explicit scope cut for the first
+pass (core index + both reports + CLI), not an oversight — see the
+conversation that produced this build for the trade-off discussion.
