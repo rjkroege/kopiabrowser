@@ -140,7 +140,12 @@ Both are the same grouping operation over the same index, scoped differently
 ## 6. Queries the index must answer
 
 - **Duplicates** (paths sharing content): `report duplicates [--source ...]
-  [--prefix ...] [--min-count N]` — `GROUP BY object_id HAVING COUNT(*) >= N`.
+  [--prefix ...] [--min-count N] [--all]` — `GROUP BY object_id HAVING COUNT(*)
+  >= N`. Scope defaults to one source/prefix (explicit or, per §7,
+  CWD-inferred): an unscoped `GROUP BY` over the whole repository is a real
+  cost at scale (§11), so it's opt-in only, via `--all`, which is mutually
+  exclusive with `--source`/`--prefix`. With neither an explicit/inferred
+  scope nor `--all`, the command refuses to guess and errors instead.
 - **Coverage** (domains sharing/missing content): `report coverage
   [--by content|path] [--only-partial] [--missing-from <source>]
   [--prefix ...]`:
@@ -210,8 +215,8 @@ the container isn't present.
 # first full build / incremental catch-up — walks every resolved source once
 kopia-paths index --config "$CONTAINER/kopia/config"
 
-# duplicate content anywhere in the repo
-kopia-paths report duplicates
+# duplicate content anywhere in the repo (opt-in: real cost at scale, §11)
+kopia-paths report duplicates --all
 
 # duplicate content under one prefix, JSON
 kopia-paths report duplicates --source "user@host:/data" --prefix docs/notes --json
@@ -396,7 +401,7 @@ fakes).
 | §3 | Incremental indexing (ObjectID-skip, batched tx) | **Done**, including sources whose snapshot root is a single file/symlink (kopia allows snapshotting a file directly, not just a directory tree) — `IndexSourceWithProgress` records the root entry itself and skips `walkChildren` for it, since `repo.ReadDir` rejects non-directory entries; a root that changes from a directory to a file also purges its now-stale indexed children | `pathsindex/index.go` |
 | §4 | `kopia diff` reuse analysis | n/a (design decision: don't) | — |
 | §5 | `--json` output | **Done** | `cmd/kopia-paths/cmd_report.go`, `cmd_ls.go` |
-| §6 | `report duplicates` | **Done** | `pathsindex/duplicates.go` |
+| §6 | `report duplicates` | **Done**; scoped to one source/prefix by default (explicit or inferred) since 2026-08-10, with `--all` as the explicit opt-in for a whole-repository report — an unscoped report was the CLI default before, which doesn't hold up at real repository scale (`cli-paths-queries.md` item 1) | `pathsindex/duplicates.go`, `cmd/kopia-paths/cmd_report.go` |
 | §6 | `report coverage` (`--by`, `--only-partial`, `--missing-from`) | **Done** | `pathsindex/coverage.go` |
 | §6 | `ls --prefix` + "stored elsewhere" | **Done** | `pathsindex/ls.go` |
 | §6 | domain-vs-source open question | Resolved as design decision (group by `source`); the `--app-group` display-name flag it proposed was **not** built | — |
