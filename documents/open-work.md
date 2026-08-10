@@ -267,3 +267,52 @@ rerun, with zero changes to `CredentialStore.swift`. **How to apply:** if
 `make test-swift`/`test-swift-app` (or any `.completeFileProtection` write)
 hangs again, check whether the console is signed in before assuming a code
 regression.
+
+### 6. Unresolved — unscoped `kopia-paths ls`/`report` runs away on a large real domain
+
+Found 2026-08-10 while verifying the `kopia-paths ls` mount-inference fix
+(`documents/cli-paths.md` §7/§8/§10, `resolveCache`'s new
+single-cache-file default) against the real, already-indexed
+`KopiaBrowser-verify` domain. Reproduction: `cd` into the live mount root
+(so `--source`/`--prefix` infer to the whole source, no `--prefix`) and run
+bare `kopia-paths ls` against the real cache — **not** a synthetic or
+constructed-large fixture.
+
+**Observed:** the process ran for 20+ minutes, RSS climbed past **9GB** and
+was still climbing, and it printed **zero lines of output** the entire
+time — had to be force-killed (`kill -9`) rather than completing or erroring.
+The cache's own sqlite file also grew to **4.2GB** during/because of the
+run (size beforehand wasn't captured). Confirmed this isn't just "the mount
+is generally slow": the same binary, run from a small subdirectory
+(`music/`) with the same inferred cache, returned correctly in well under a
+second.
+
+**How this relates to the already-documented scaling gap:** `cli-paths.md`
+§11 already flags an unscoped `report duplicates`/`report coverage` as an
+acknowledged "minutes, not seconds" cost at real scale, with a named fix
+(precomputed `dup_groups`/`coverage` summary tables) explicitly marked "Not
+implemented." This observation looks worse than that acknowledged gap,
+though — minutes-not-seconds would still produce output; this produced
+none in 20+ minutes and grew memory without bound — so it's plausibly a
+distinct bug on top of the known scaling gap, not just that gap being felt
+for the first time against real data.
+
+**Unconfirmed hypothesis, not yet diagnosed:** `pathsindex.Ls`
+(`pathsindex/ls.go`) calls `resolvePath` and `membersOfObject` once per
+matched row, and `membersOfObject` is invoked unscoped (`sourceID: nil,
+subtreeRoot: nil`) even when the outer `ls` call itself is scoped to one
+source — i.e. an N+1 pattern of extra round-trip queries per file, which
+could multiply badly across a domain with millions of rows. Separately,
+`cmdLs` (`cmd/kopia-paths/cmd_ls.go`) collects the entire `[]LsEntry` result
+in memory before printing anything, which alone would explain zero
+incremental output but not by itself explain multi-gigabyte-and-climbing
+RSS for what should be a bounded row set. Neither has been profiled or
+confirmed — this is a report of the symptom, not a diagnosis.
+
+**Next steps for whoever picks this up:** reproduce with `pprof`/a memory
+profile attached rather than `kill -9`; check whether `entries_object_id`
+is actually being used by the `membersOfObject` query plan (`EXPLAIN QUERY
+PLAN`) at this row count; and check whether the cache sqlite file's growth
+is a real data increase or bloat from an unbounded in-DB temp structure
+(e.g. SQLite spilling a big sort/group-by onto the main db file rather than
+a separate temp file).
