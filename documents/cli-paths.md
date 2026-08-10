@@ -159,14 +159,23 @@ Both are the same grouping operation over the same index, scoped differently
     source but absent from `<source>` — the direct "what didn't this domain
     get" query.
 - **List by prefix, with elsewhere-stored flag**: `ls --prefix <path>
-  [--source ...]` — resolve the prefix to an `entries.id` by walking named
-  children from the source root (point lookups on `entries_parent_name`,
-  O(depth)), then `WITH RECURSIVE` from that id (O(subtree size), not
-  O(total rows) — why paths aren't stored as flat strings: a prefix query is
-  a subtree walk from a resolved ancestor, not a `LIKE 'prefix%'` scan). Each
-  result gets an indexed `object_id` lookup reporting whether other
-  `(source, path)` rows share it, and if so which sources — the dedup and
-  coverage answers for a single file, together.
+  [--source ...] [-w]` — resolve the prefix to an `entries.id` by walking
+  named children from the source root (point lookups on
+  `entries_parent_name`, O(depth)), then `WITH RECURSIVE` from that id
+  (O(subtree size), not O(total rows) — why paths aren't stored as flat
+  strings: a prefix query is a subtree walk from a resolved ancestor, not a
+  `LIKE 'prefix%'` scan). Each result gets an indexed `object_id` lookup
+  reporting whether other `(source, path)` rows share it, and if so which
+  sources — the dedup and coverage answers for a single file, together.
+  Table output shows just a count (`also in N place(s)`) by default; `-w`
+  spells out every `source: path` place instead. If every listed file has
+  the exact same non-empty set of other places, `-w` prints that set once
+  at the end (`all found in: ...`) rather than repeating it per file — in
+  practice only reachable for a single-file listing, since a `(source,
+  path)` holds exactly one object, so two distinct files can never produce
+  identical sets, and two listed files sharing one object still diverge
+  because each entry's own `(source, path)` is excluded from its own
+  elsewhere list.
 
 **Open question carried over from the original coverage proposal**: could
 the same source ever be imported into two different `DomainConfig`s (allowed
@@ -403,7 +412,7 @@ fakes).
 | §5 | `--json` output | **Done** | `cmd/kopia-paths/cmd_report.go`, `cmd_ls.go` |
 | §6 | `report duplicates` | **Done**; scoped to one source/prefix by default (explicit or inferred) since 2026-08-10, with `--all` as the explicit opt-in for a whole-repository report — an unscoped report was the CLI default before, which doesn't hold up at real repository scale (`cli-paths-queries.md` item 1) | `pathsindex/duplicates.go`, `cmd/kopia-paths/cmd_report.go` |
 | §6 | `report coverage` (`--by`, `--only-partial`, `--missing-from`) | **Done** | `pathsindex/coverage.go` |
-| §6 | `ls --prefix` + "stored elsewhere" | **Done** | `pathsindex/ls.go` |
+| §6 | `ls --prefix` + "stored elsewhere" | **Done**, plus `-w` (2026-08-10, `cli-paths-queries.md` item 3) to spell out every place instead of just a count, with a same-set collapse into a single `all found in:` block | `pathsindex/ls.go`, `cmd/kopia-paths/cmd_ls.go` |
 | §6 | domain-vs-source open question | Resolved as design decision (group by `source`); the `--app-group` display-name flag it proposed was **not** built | — |
 | §7 | CWD/FileProvider-mount prefix inference | **Done**, for `ls`, `report duplicates`, and `report coverage`'s `--missing-from`; the `.snapshots/<ts>/` → `--manifest` stretch goal is still not implemented. Source/prefix inference alone wasn't enough to make §8's bare `cd <mount> && kopia-paths ls` example actually work: `resolveCache` still required an explicit `--cache`/`--config` even inside a recognized mount. Fixed by having `resolveCache` fall back to the sole cache file under `pathsindex.DefaultCacheDir()` when both are omitted and exactly one repository has ever been indexed on the machine (report/ls never need the live repository, only its already-built cache); 0 or 2+ candidates still requires an explicit flag rather than guessing | `cmd/kopia-paths/infer.go`, `cmd/kopia-paths/main.go` (`resolveCache`, `defaultCacheCandidates`) |
 | §8 | Example invocations | All work, including the two that depend on §7 | — |
