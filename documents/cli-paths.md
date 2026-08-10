@@ -181,6 +181,26 @@ Both are the same grouping operation over the same index, scoped differently
   reachable only for a single-file listing in practice, since two distinct
   files can never produce identical `(source, path)` sets. The source-set
   grouping above replaced it.)
+  - **"Elsewhere"/`found in:` never means "here," only "also here" — a
+    recurring point of confusion worth spelling out.** The exclusion in
+    `Ls` (`pathsindex/ls.go`) is scoped to the listed row's own exact
+    `(source, path)`, not its whole source:
+    ```go
+    filtered := elsewhere[:0]
+    for _, e := range elsewhere {
+        if e.Source == opts.Source && e.Path == path {
+            continue // exclude the file itself from its own "elsewhere" list
+        }
+        filtered = append(filtered, e)
+    }
+    ```
+    So a file's *own* source will never appear in its own `found in:` list
+    for being itself — but it *will* appear if a second, different-path
+    copy of that same content also exists elsewhere within that same
+    source. Seeing `-w` list only other sources (never the source you're
+    currently browsing) for a given file is expected, not a bug; it only
+    means that file's content has no second copy elsewhere *within* its
+    own source, not that the source is being excluded wholesale.
 - **Canonical-location check** (`cli-paths-queries.md` item 2): `ls --canon
   <prefix> [-v|--invert-match] FILE...` — "given files inside a live mount,
   is there another copy in the right place." Each `FILE` is a live-mount
