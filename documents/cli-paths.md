@@ -168,14 +168,19 @@ Both are the same grouping operation over the same index, scoped differently
   reporting whether other `(source, path)` rows share it, and if so which
   sources — the dedup and coverage answers for a single file, together.
   Table output shows just a count (`also in N place(s)`) by default; `-w`
-  spells out every `source: path` place instead. If every listed file has
-  the exact same non-empty set of other places, `-w` prints that set once
-  at the end (`all found in: ...`) rather than repeating it per file — in
-  practice only reachable for a single-file listing, since a `(source,
-  path)` holds exactly one object, so two distinct files can never produce
-  identical sets, and two listed files sharing one object still diverge
-  because each entry's own `(source, path)` is excluded from its own
-  elsewhere list.
+  spells out where instead, **grouped by source set** (revised 2026-08-10):
+  starting from every listed file, partition them by the deduplicated,
+  sorted list of *source names* (not full `(source, path)` places — those
+  necessarily differ per file even within one shared source, since each
+  entry's own path is excluded from its own elsewhere list) their content
+  also exists in; print each group's member files once, followed by its
+  shared source list (`found in: ...`), until every file has been placed in
+  a group. A file with no duplicates anywhere still gets its own group, just
+  without a `found in:` block. (An earlier version of `-w` tried to collapse
+  only when *every* listed file shared the exact same `(source, path)` set —
+  reachable only for a single-file listing in practice, since two distinct
+  files can never produce identical `(source, path)` sets. The source-set
+  grouping above replaced it.)
 - **Canonical-location check** (`cli-paths-queries.md` item 2): `ls --canon
   <prefix> [-v|--invert-match] FILE...` — "given files inside a live mount,
   is there another copy in the right place." Each `FILE` is a live-mount
@@ -433,7 +438,7 @@ fakes).
 | §5 | `--json` output | **Done** | `cmd/kopia-paths/cmd_report.go`, `cmd_ls.go` |
 | §6 | `report duplicates` | **Done**; scoped to one source/prefix by default (explicit or inferred) since 2026-08-10, with `--all` as the explicit opt-in for a whole-repository report — an unscoped report was the CLI default before, which doesn't hold up at real repository scale (`cli-paths-queries.md` item 1) | `pathsindex/duplicates.go`, `cmd/kopia-paths/cmd_report.go` |
 | §6 | `report coverage` (`--by`, `--only-partial`, `--missing-from`) | **Done** | `pathsindex/coverage.go` |
-| §6 | `ls --prefix` + "stored elsewhere" | **Done**, plus `-w` (2026-08-10, `cli-paths-queries.md` item 3) to spell out every place instead of just a count, with a same-set collapse into a single `all found in:` block, and `ls --canon <prefix> [-v] FILE...` (2026-08-10, item 2) for "is there another copy of this file in the right place" against explicit file arguments rather than a `--prefix`-scoped listing | `pathsindex/ls.go`, `pathsindex/canon.go`, `cmd/kopia-paths/cmd_ls.go`, `cmd/kopia-paths/infer.go` (`resolveArgToSourcePath`) |
+| §6 | `ls --prefix` + "stored elsewhere" | **Done**, plus `-w` (2026-08-10, `cli-paths-queries.md` item 3) to spell out every place instead of just a count, grouping listed files by shared source set (revised same day after the exact-`(source,path)` version turned out to only ever collapse a single-file listing), and `ls --canon <prefix> [-v] FILE...` (2026-08-10, item 2) for "is there another copy of this file in the right place" against explicit file arguments rather than a `--prefix`-scoped listing | `pathsindex/ls.go`, `pathsindex/canon.go`, `cmd/kopia-paths/cmd_ls.go`, `cmd/kopia-paths/infer.go` (`resolveArgToSourcePath`) |
 | §6 | domain-vs-source open question | Resolved as design decision (group by `source`); the `--app-group` display-name flag it proposed was **not** built | — |
 | §7 | CWD/FileProvider-mount prefix inference | **Done**, for `ls`, `report duplicates`, and `report coverage`'s `--missing-from`; the `.snapshots/<ts>/` → `--manifest` stretch goal is still not implemented. Source/prefix inference alone wasn't enough to make §8's bare `cd <mount> && kopia-paths ls` example actually work: `resolveCache` still required an explicit `--cache`/`--config` even inside a recognized mount. Fixed by having `resolveCache` fall back to the sole cache file under `pathsindex.DefaultCacheDir()` when both are omitted and exactly one repository has ever been indexed on the machine (report/ls never need the live repository, only its already-built cache); 0 or 2+ candidates still requires an explicit flag rather than guessing | `cmd/kopia-paths/infer.go`, `cmd/kopia-paths/main.go` (`resolveCache`, `defaultCacheCandidates`) |
 | §8 | Example invocations | All work, including the two that depend on §7 | — |
