@@ -71,6 +71,22 @@ all found in:
 	...
 ```
 
+## 3. collapse the output
+kopia-paths ls -w doesn't collapse the output as I'd intended. change as follows:
+
+- starting with all files
+- for each subgroup of files that share the same list of sources
+	list all of those files and
+	list their sources
+- until all files consumed
+
+
+
+kopia-paths ls --canon moviez/example *
+
+
+kopia-paths ls -w
+
 ## 4. kopia-paths ls -0 for xargs -0
 
 Many paths contain inconvenient characters. Modify `kopia-paths ls` to take
