@@ -254,7 +254,7 @@ final class DomainSession {
     }
 
     /// Ensures [offset, offset+length) of a clean item's content is resident
-    /// in the prefetch cache's sparse file (documents/fetchPartialContents.md),
+    /// in the prefetch cache's sparse file (prompts/fetchPartialContents.md),
     /// growing or creating a region as needed, and returns the cache file
     /// path plus the *whole* covering region — deliberately generous, so the
     /// caller can report more than was asked and cut down future round trips.
@@ -283,12 +283,12 @@ final class DomainSession {
         return url
     }
 
-    /// Clones the prefetch cache's sparse file (documents/fetchPartialContents.md) into
+    /// Clones the prefetch cache's sparse file (prompts/fetchPartialContents.md) into
     /// a fresh scratch URL suitable for a FileProvider completion handler.
     /// Same-volume APFS `copyItem` clones rather than byte-copies — cheap
     /// regardless of the source's size, and the pattern Apple DTS recommends
     /// for handing out repeated views of a file that's still being filled in
-    /// (cited in documents/fetchPartialContents.md). The destination must not already
+    /// (cited in prompts/fetchPartialContents.md). The destination must not already
     /// exist, so this picks a fresh URL itself rather than reusing
     /// makeScratchFile (which pre-creates an empty file at its URL).
     func cloneForCompletionHandler(cachePath: String, domain: NSFileProviderDomain) throws -> URL {

@@ -1,4 +1,4 @@
-// CredentialStore.swift (documents/design.md §8): password storage in the App Group
+// CredentialStore.swift (prompts/design.md §8): password storage in the App Group
 // container. Tests use synthetic account strings (never a real kopia config
 // path) so they can never collide with or disturb the password stored for an
 // actual attached repository, and clean up the file they write.

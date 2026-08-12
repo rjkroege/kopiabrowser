@@ -1,11 +1,11 @@
-// Shared fixture-backed test infrastructure (documents/design.md §9.3 P0 repo), used by
+// Shared fixture-backed test infrastructure (prompts/design.md §9.3 P0 repo), used by
 // every Swift test from DomainSessionTests onward. Mirrors the shape of
 // ConnectionTests.swift (real kfp_call round-trips against
 // tools/mkrepo.sh's fixture, skipping via XCTSkip when it's absent) rather
 // than introducing a fake FFI layer.
 //
 // IMPORTANT: DomainSession.open resolves the kopia config through the single,
-// shared Shared.kopiaConfigPath ("one repository at a time", documents/runbook.md §1) —
+// shared Shared.kopiaConfigPath ("one repository at a time", prompts/runbook.md §1) —
 // not through a per-domain path. makeDomain() therefore calls repo.connect to
 // point that shared container config at the P0 fixture, exactly like
 // DomainModel.connect(storagePath:password:) (the same thing
@@ -17,7 +17,7 @@
 // transparently redirect to an isolated scratch container while running under
 // XCTest (see Shared.isRunningTests, SharedConstants.swift) — so this switches
 // only that scratch container's repository, never a developer's real attached
-// one (documents/open-work.md issue 1).
+// one (prompts/open-work.md issue 1).
 
 import FileProvider
 import XCTest

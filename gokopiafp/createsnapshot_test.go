@@ -363,7 +363,7 @@ func TestDeleteAndCreate(t *testing.T) {
 	}
 }
 
-// TestSnapshotObeysKopiaignore answers documents/more-issues.md #2: does a
+// TestSnapshotObeysKopiaignore answers prompts/more-issues.md #2: does a
 // .kopiaignore file get obeyed while snapshotting? CreateSnapshot does
 // nothing special for this — it Just Works because kopia's own
 // snapshotfs.Uploader wraps whatever root it's given in ignorefs.New, driven
@@ -500,7 +500,7 @@ func setKeepLatest(t *testing.T, ctx context.Context, r *Repo, src string, n int
 
 // TestCreateSnapshotAppliesRetentionPolicy proves CreateSnapshot thins old
 // manifests per the source's retention policy exactly like the kopia CLI's
-// `snapshot create` does (documents/design.md's Q3 "kopia snapshot thinning" claim,
+// `snapshot create` does (prompts/design.md's Q3 "kopia snapshot thinning" claim,
 // which previously never fired for KopiaBrowser-made snapshots because
 // nothing called policy.ApplyRetentionPolicy).
 func TestCreateSnapshotAppliesRetentionPolicy(t *testing.T) {

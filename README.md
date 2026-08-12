@@ -10,4 +10,4 @@ go tool cover -html=count.out
 
 # Overview
 
-See documents/design.md
+See prompts/design.md

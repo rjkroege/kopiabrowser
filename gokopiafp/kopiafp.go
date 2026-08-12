@@ -1,5 +1,5 @@
 // Package gokopiafp is the Go core of the KopiaBrowser FileProvider
-// extension (documents/design.md §3): it exposes the small slice of the kopia API the
+// extension (prompts/design.md §3): it exposes the small slice of the kopia API the
 // Swift layer needs, with types shaped for the C FFI added in P3 (DirEntry
 // values travel as shallow-placeholder-compatible JSON, file content fills
 // caller-provided buffers).
@@ -71,9 +71,9 @@ func (r *Repo) Close(ctx context.Context) error {
 
 // UniqueID returns the repository's own persistent identity
 // (repo.Repository.UniqueID()), independent of the config file path. Tools
-// that cache derived data per-repository (e.g. kopia-paths, documents/cli-paths.md
+// that cache derived data per-repository (e.g. kopia-paths, prompts/cli-paths.md
 // §10) key on this instead of the config path so that "switch repository"
-// (documents/runbook.md §1, which overwrites the config file in place) starts a fresh
+// (prompts/runbook.md §1, which overwrites the config file in place) starts a fresh
 // cache rather than serving stale results through a reused path.
 func (r *Repo) UniqueID() ([]byte, error) {
 	dr, ok := r.read.(repo.DirectRepository)

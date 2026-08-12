@@ -1,7 +1,7 @@
 #!/bin/bash
 # testsnap.sh — drive the P0 test repository and the live KopiaBrowser domain
 # during development. Wraps the kopia-CLI and FileProvider incantations used to
-# exercise the `.snapshots/` history and polling (documents/design.md P6+).
+# exercise the `.snapshots/` history and polling (prompts/design.md P6+).
 #
 # Usage:
 #   testsnap.sh list                 list manifests (manifest-id  time  root)

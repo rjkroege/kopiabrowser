@@ -8,7 +8,7 @@ import (
 )
 
 // TestScaleLazyOpen registers ~100k clean items (simulating a large reified
-// archive), then asserts the documents/design.md §5.1 lazy-store contract: reopening
+// archive), then asserts the prompts/design.md §5.1 lazy-store contract: reopening
 // the store must NOT hydrate the items — open time and heap growth stay flat
 // regardless of store size, because memory holds only the pending overlay
 // and the (empty here) modified set.

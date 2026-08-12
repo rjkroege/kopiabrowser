@@ -1,9 +1,9 @@
 package session
 
-// Regression coverage for documents/kopia-repo-backed-index.md: opDirEnumerate must not
+// Regression coverage for prompts/kopia-repo-backed-index.md: opDirEnumerate must not
 // re-pay a live repo.ReadDir for a directory it has already fully listed at
 // the same Base ObjectID — the fix for the reconciliation-storm round-trip
-// cost documented in documents/fileproviderd-runs-forever.md.
+// cost documented in prompts/fileproviderd-runs-forever.md.
 
 import (
 	"strings"

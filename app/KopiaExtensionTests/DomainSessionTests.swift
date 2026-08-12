@@ -1,4 +1,4 @@
-// DomainSession.swift against the P0 fixture repo (documents/design.md §9.3), via
+// DomainSession.swift against the P0 fixture repo (prompts/design.md §9.3), via
 // TestDomainHarness. Read-path tests (open, item, enumerate, poll, snapshot
 // history, read) never mutate the repo. Write-path tests are split in two:
 //
@@ -294,7 +294,7 @@ final class DomainSessionTests: XCTestCase {
         // The harness domain was never registered with NSFileProviderManager,
         // so NSFileProviderManager(for:) returns nil here by construction —
         // this exercises the FileManager.default.temporaryDirectory fallback
-        // specifically (see documents/more-swift-tests.md P2: the manager-present half
+        // specifically (see prompts/more-swift-tests.md P2: the manager-present half
         // stays covered by tools/testsnap.sh, not XCTest).
         let url = try session.makeScratchFile(domain: domain)
         defer { try? FileManager.default.removeItem(at: url) }

@@ -271,7 +271,7 @@ regression.
 ### 6. Unresolved — unscoped `kopia-paths ls`/`report` runs away on a large real domain
 
 Found 2026-08-10 while verifying the `kopia-paths ls` mount-inference fix
-(`documents/cli-paths.md` §7/§8/§10, `resolveCache`'s new
+(`prompts/cli-paths.md` §7/§8/§10, `resolveCache`'s new
 single-cache-file default) against the real, already-indexed
 `KopiaBrowser-verify` domain. Reproduction: `cd` into the live mount root
 (so `--source`/`--prefix` infer to the whole source, no `--prefix`) and run
@@ -331,7 +331,7 @@ fastest fix, no need to repeat the `pluginkit`/`fileproviderd`-restart
 investigation first.
 
 Surfaced 2026-08-12 while live-verifying the recursive-delete fix (item.delete
-`recursive` support, `documents/runbook.md`'s "pi-game-boy" incident writeup)
+`recursive` support, `prompts/runbook.md`'s "pi-game-boy" incident writeup)
 and a follow-on error-code-mapping fix (`not-empty`/`already-exists` instead
 of the generic `op-failed` → `.serverUnreachable` default). **Current state:
 the domain is not mounted or functional at all** — worse than its state

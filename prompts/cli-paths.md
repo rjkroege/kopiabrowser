@@ -371,7 +371,7 @@ kopia-paths cache purge --config "$CONTAINER/kopia/config"
 
 Two phases, because the *source* of the repository password differs before
 and after KopiaBrowser ships a self-contained "production" release
-(`documents/more-issues.md` issue 4).
+(`prompts/more-issues.md` issue 4).
 
 ### Phase 1 (now): reuse a pre-existing system `kopia` install's persisted auth
 
@@ -417,7 +417,7 @@ and after KopiaBrowser ships a self-contained "production" release
 
 ### Phase 2 (later): switch to KopiaBrowser's own auth once a production release exists
 
-- **Trigger**: `documents/more-issues.md` issue 4's "production" release —
+- **Trigger**: `prompts/more-issues.md` issue 4's "production" release —
   KopiaBrowser brought up on a machine with **no** pre-existing `kopia`
   install, storing its own repository password via
   `app/*/CredentialStore.swift`, eventually backed by the shared
@@ -476,7 +476,7 @@ fakes).
 | §11 | Precomputed `dup_groups`/`coverage` summary tables | **Not implemented** — unscoped reports do a live scan each call; fine at test-repo scale, would need this at billions-of-rows scale | — |
 | — | `index` progress reporting | **Done** — `pathsindex.IndexSourceWithProgress` reports a `Stats` snapshot as directories are walked/skipped/touched; `kopia-paths index` renders it as a live bubbletea display (spinner, indeterminate sweep bar, walked/skipped/touched counts, per-source checkmarks, ctrl+c/q to stop watching) when stdout is a terminal, or throttled plain-text lines to stderr otherwise. The bar is an indeterminate sweep tied to the same tick that animates the spinner, not a walked-vs-skipped proportion — that proportion was tried and rejected as degenerate (pinned at 100% on a first full build, 0% on a fully-cached rerun, since there's no known total to size a real fraction against). `IndexSource` itself is unchanged (delegates with a nil callback) | `pathsindex/index.go`, `cmd/kopia-paths/cmd_index.go`, `cmd/kopia-paths/progress_tui.go` |
 | §12 | Phase 1: reuse system `kopia` install's persisted auth (Keychain + file fallback, reimplemented) | **Done** | `cmd/kopia-paths/systemauth.go`, `cmd/kopia-paths/main.go` (`resolvePassword`) |
-| §12 | Phase 2: read KopiaBrowser's own `CredentialStore` once a production release exists | **Not implemented** — blocked on `documents/more-issues.md` issue 4 (production release / Keychain-sharing work), not yet started | — |
+| §12 | Phase 2: read KopiaBrowser's own `CredentialStore` once a production release exists | **Not implemented** — blocked on `prompts/more-issues.md` issue 4 (production release / Keychain-sharing work), not yet started | — |
 
 Everything under "Not implemented" was an explicit scope cut for the first
 pass (core index + both reports + CLI), not an oversight — see the

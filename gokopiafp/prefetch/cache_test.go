@@ -380,7 +380,7 @@ func TestEnsureSurvivesReopen(t *testing.T) {
 	readsBefore := atomic.LoadInt64(&r.reads)
 
 	// A request inside the previously-persisted region should still be a
-	// cache hit after reopening (graceful-reload path — documents/fetchPartialContents.md
+	// cache hit after reopening (graceful-reload path — prompts/fetchPartialContents.md
 	// "Lifecycle: reload vs. removal").
 	_, region, err := c2.Ensure(context.Background(), r, nil, "item1", "obj1", 1_000_000, 0, 10)
 	if err != nil {

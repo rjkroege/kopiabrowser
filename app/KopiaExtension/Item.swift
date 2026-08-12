@@ -1,4 +1,4 @@
-// FFIItem → NSFileProviderItem mapping (documents/design.md §6): metadata straight
+// FFIItem → NSFileProviderItem mapping (prompts/design.md §6): metadata straight
 // from the kopia DirEntry, contentVersion from the kopia ObjectID (or the
 // local generation for dirty items), read-only capabilities until P7.
 

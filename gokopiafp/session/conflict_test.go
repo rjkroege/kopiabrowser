@@ -1,6 +1,6 @@
 package session
 
-// Async-mutation conflict framework (documents/design.md Q8/P8): while a session holds
+// Async-mutation conflict framework (prompts/design.md Q8/P8): while a session holds
 // dirty local edits, another writer advances the same source concurrently.
 // The session must detect the conflict, keep both lineages (last-writer-wins),
 // and both must remain retrievable from `.snapshots/`.

@@ -1,6 +1,6 @@
 package session
 
-// Historical snapshot browsing (documents/design.md Q3): a virtual, strictly read-only
+// Historical snapshot browsing (prompts/design.md Q3): a virtual, strictly read-only
 // `.snapshots/<RFC3339-timestamp>/` tree under the domain root. Item IDs are
 // *derived* from (manifestID, path) and fully reversible, so they are stable
 // forever and need no store row — a historical item can be resolved cold

@@ -247,7 +247,7 @@ struct ContentView: View {
                 .help("Fetch now — full repo.poll lands in P6")
 
             Button("Reload Extension") { model.reloadExtension(config) }
-                .help("After rebuilding Provider.appex: disconnect/reconnect to pick up the new binary without triggering a full fileproviderd reconciliation (documents/graceful-restart-path.md)")
+                .help("After rebuilding Provider.appex: disconnect/reconnect to pick up the new binary without triggering a full fileproviderd reconciliation (prompts/graceful-restart-path.md)")
 
             Button("Snapshot now") {}
                 .disabled(true)

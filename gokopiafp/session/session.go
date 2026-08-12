@@ -1,5 +1,5 @@
 // Package session implements the operation layer behind the C FFI
-// (documents/design.md §3-Q2): a handle registry of open domain sessions and the
+// (prompts/design.md §3-Q2): a handle registry of open domain sessions and the
 // JSON-multiplexed dispatch that kfp_call exposes. It is plain Go so the
 // entire op surface is unit-testable without cgo; gokopiafp/ffi is a thin
 // wrapper over Manager.
@@ -91,7 +91,7 @@ type Session struct {
 	deb      *debouncer
 	emit     func(kind string, fields map[string]any)
 
-	// prefetch is the documents/fetchPartialContents.md sparse-region read cache
+	// prefetch is the prompts/fetchPartialContents.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
 	// here can never affect the metadata/delta store's correctness.
 	prefetch *prefetch.Cache
@@ -342,7 +342,7 @@ const tag = "session"
 // calling into this same *Manager, and fileproviderd/Swift can call it from
 // several native threads at once — different domains running in parallel,
 // and, within one domain, a request.cancel racing the very op it targets
-// (documents/design.md §3-Q2). There is no goroutine boundary in this package that
+// (prompts/design.md §3-Q2). There is no goroutine boundary in this package that
 // serializes calls, so Manager-level state Call touches must be safe for
 // that concurrent entry (m.mu guards sessions/requests/sink). Per-Session
 // state is not independently synchronized here; it relies on fileproviderd
@@ -435,7 +435,7 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 			return okResponse(ch)
 		})
 	case "changes.since":
-		return errResponse(CodeUnimplemented, "op %q arrives with the working-set change feed (documents/design.md P6+)", req.Op)
+		return errResponse(CodeUnimplemented, "op %q arrives with the working-set change feed (prompts/design.md P6+)", req.Op)
 	default:
 		return errResponse(CodeUnknownOp, "unknown op %q", req.Op)
 	}
@@ -605,7 +605,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	// Own bbolt db (not a store.bbolt bucket) under the same store dir, so
 	// its lifecycle is isolated from the store's overlay/drain machinery but
 	// still lives under the per-domain directory domain removal already
-	// wipes (documents/fetchPartialContents.md).
+	// wipes (prompts/fetchPartialContents.md).
 	pf, err := prefetch.Open(filepath.Join(a.StateDir, storeSubdir, "prefetch"),
 		prefetch.DefaultWindow, prefetch.DefaultMaxFiles, prefetch.DefaultMaxConcurrentGrowth, rec)
 	if err != nil {

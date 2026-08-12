@@ -1,4 +1,4 @@
-// Repository password storage (documents/design.md §8).
+// Repository password storage (prompts/design.md §8).
 //
 // The intended production store is the macOS Keychain, but sharing a keychain
 // item between the app and the FileProvider extension requires a

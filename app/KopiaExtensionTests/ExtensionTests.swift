@@ -1,4 +1,4 @@
-// Extension.swift (documents/design.md §3, §6, §7) against the P0 fixture, via
+// Extension.swift (prompts/design.md §3, §6, §7) against the P0 fixture, via
 // TestDomainHarness. An Extension is constructed exactly like the system
 // would (`Extension(domain:)`) and its NSFileProviderReplicatedExtension
 // methods are called directly with hand-rolled completion handlers captured
@@ -171,7 +171,7 @@ final class ExtensionTests: XCTestCase {
         }
 
         // The returned range is the *covering* region for the aligned request,
-        // not necessarily the aligned request itself: documents/fetchPartialContents.md's
+        // not necessarily the aligned request itself: prompts/fetchPartialContents.md's
         // prefetch cache deliberately reports more than was asked whenever more
         // is already resident. bigasset.bin is 32 MiB, under the default 64 MiB
         // growth window, so the very first request below materializes — and

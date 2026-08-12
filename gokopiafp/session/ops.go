@@ -90,7 +90,7 @@ func (m *Manager) opRepoConnect(ctx context.Context, args json.RawMessage) []byt
 
 	if a.StorageType != "filesystem" {
 		// Storj and friends connect through kopia config produced elsewhere
-		// (documents/design.md P8 validates Storj end to end).
+		// (prompts/design.md P8 validates Storj end to end).
 		return errResponse(CodeUnimplemented, "storageType %q (only filesystem for now)", a.StorageType)
 	}
 
@@ -319,7 +319,7 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 	return okResponse(map[string]any{"item": s.markUploading(itemFromRecord(rec))})
 }
 
-// opContentEnsure backs content.ensure (documents/fetchPartialContents.md): materialize
+// opContentEnsure backs content.ensure (prompts/fetchPartialContents.md): materialize
 // [offset,offset+length) of a clean item's content into the prefetch cache's
 // sparse file, growing it (or creating a fresh region) if needed, and return
 // the whole covering region — deliberately larger than what was asked when
@@ -415,7 +415,7 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 
 		objID := baseDE.ObjectID.String()
 
-		// documents/kopia-repo-backed-index.md: if this directory's base children were
+		// prompts/kopia-repo-backed-index.md: if this directory's base children were
 		// already fully registered the last time it was listed at this exact
 		// ObjectID, s.st.ChildrenOf above already has everything a fresh
 		// ReadDir would return — kopia is content-addressed, so an unchanged

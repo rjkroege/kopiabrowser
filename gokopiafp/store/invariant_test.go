@@ -1,6 +1,6 @@
 package store
 
-// Guards the lock-discipline invariant (documents/design.md §5.2): the store must never
+// Guards the lock-discipline invariant (prompts/design.md §5.2): the store must never
 // call into kopia, so its mutex and bbolt transactions are only ever held
 // across in-memory and local operations — a minutes-long upload can never block
 // FileProvider-facing store access. The store's ONLY permitted kopia dependency
@@ -38,7 +38,7 @@ func TestStoreDependsOnKopiaOnlyForConstants(t *testing.T) {
 
 				if strings.HasPrefix(path, "github.com/kopia/kopia") && path != allowed {
 					t.Errorf("%s imports %q; the store package may depend on kopia only via %q "+
-						"for EntryType constants (documents/design.md §5.2 lock discipline)", name, path, allowed)
+						"for EntryType constants (prompts/design.md §5.2 lock discipline)", name, path, allowed)
 				}
 			}
 		}

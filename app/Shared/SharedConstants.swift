@@ -1,6 +1,6 @@
 // Shared between the KopiaBrowser app and the KopiaExtension framework:
 // app-group identifiers and the per-domain configuration record both sides
-// read (documents/design.md §4, §8).
+// read (prompts/design.md §4, §8).
 
 import Foundation
 
@@ -15,8 +15,8 @@ public enum Shared {
     /// into the app/extension host; the shipped app never does). Used to
     /// redirect the App Group container to an isolated scratch location so
     /// tests never read/write a developer's real attached repository or
-    /// domain list (documents/open-work.md issue 1 — "one repository at a time",
-    /// documents/runbook.md §1, is a deliberate *product* constraint, not something
+    /// domain list (prompts/open-work.md issue 1 — "one repository at a time",
+    /// prompts/runbook.md §1, is a deliberate *product* constraint, not something
     /// test runs should be subject to).
     static let isRunningTests = NSClassFromString("XCTestCase") != nil
 

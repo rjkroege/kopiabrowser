@@ -1,5 +1,5 @@
 // Package store implements the KopiaBrowser metadata/delta store
-// (documents/design.md §5.1). bbolt is the canonical store; memory holds only the
+// (prompts/design.md §5.1). bbolt is the canonical store; memory holds only the
 // pending-write overlay (mutations not yet drained) and the modified set
 // (IDs of records that change the base snapshot), so footprint is
 // O(un-snapshotted delta + un-drained writes) regardless of how many items
@@ -67,7 +67,7 @@ type Record struct {
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
 	// children bucket). Empty means never fully listed. Meaningless for files.
-	// See documents/kopia-repo-backed-index.md: a directory whose current Base ObjectID
+	// See prompts/kopia-repo-backed-index.md: a directory whose current Base ObjectID
 	// still matches this value can skip a fresh repo ReadDir on dir.enumerate —
 	// kopia is content-addressed, so an unchanged ObjectID guarantees an
 	// unchanged child list.
@@ -1009,7 +1009,7 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 // deleted, never tombstoned individually. That's safe (not a masking gap)
 // because the caller plants one tombstone for parentID itself right after,
 // which already masks parentID's entire base subtree — registered or not —
-// from future enumeration and snapshots (documents/design.md §5.2). Cost is
+// from future enumeration and snapshots (prompts/design.md §5.2). Cost is
 // O(registered descendants), never the live/unregistered base tree: a
 // directory that was never enumerated simply has nothing here to purge.
 func (s *Store) purgeChildrenLocked(parentID string) {
@@ -1179,7 +1179,7 @@ func (s *Store) AdvanceBase(itemID string, baseJSON []byte) error {
 // MarkEnumerated records that itemID's directory listing was just fully
 // materialized (every base child registered) at objectID, so a later
 // dir.enumerate can skip a fresh repo ReadDir as long as the record's Base
-// ObjectID still matches (documents/kopia-repo-backed-index.md). A no-op on an unknown
+// ObjectID still matches (prompts/kopia-repo-backed-index.md). A no-op on an unknown
 // itemID: a concurrent Forget racing an in-flight dir.enumerate/Rebase is not
 // an error here. Does not affect Modified()/the modified bucket — this field
 // is pure read-path bookkeeping, never something the uploader looks at.

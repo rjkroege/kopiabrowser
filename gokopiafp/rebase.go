@@ -68,7 +68,7 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 
 		// rebaseDir just did the equivalent of a full ReadDir + registration
 		// pass for the root, so it's immediately skip-eligible on the next
-		// dir.enumerate too (documents/kopia-repo-backed-index.md) — a reconciliation
+		// dir.enumerate too (prompts/kopia-repo-backed-index.md) — a reconciliation
 		// storm landing right after a poll-triggered rebase doesn't re-pay for
 		// content the rebase just walked.
 		if err := st.MarkEnumerated(store.RootID, newRootDE.ObjectID.String()); err != nil {

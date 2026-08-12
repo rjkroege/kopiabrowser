@@ -1,4 +1,4 @@
-// Enumerators (documents/design.md §6): directory listings come from the merged
+// Enumerators (prompts/design.md §6): directory listings come from the merged
 // base+store view over the FFI (dir.enumerate registers base children, so
 // every item leaves Go with a stable ID). The working-set enumerator carries
 // the sync anchor (= base manifest ID); real change reporting arrives with

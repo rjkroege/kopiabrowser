@@ -493,7 +493,7 @@ func TestOpItemDeleteErrors(t *testing.T) {
 
 	// Distinct from generic op-failed: the framework maps this to a permanent
 	// NSFileProviderError.directoryNotEmpty rather than a transient one, so it
-	// must ride its own code (documents/runbook.md, the "pi-game-boy" incident).
+	// must ride its own code (prompts/runbook.md, the "pi-game-boy" incident).
 	callExpectError(t, m, map[string]any{
 		"op": "item.delete", "handle": handle,
 		"args": map[string]any{"itemID": created.Item.ID},

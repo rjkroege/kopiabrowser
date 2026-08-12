@@ -1,6 +1,6 @@
-// DomainModel.swift (documents/design.md §4) and KopiaBrowserApp's scripting-hook
+// DomainModel.swift (prompts/design.md §4) and KopiaBrowserApp's scripting-hook
 // dispatch, hosted in the KopiaBrowser app (TEST_HOST/BUNDLE_LOADER — see
-// documents/more-swift-tests.md §5 Q1). Scope deliberately follows the proposal's
+// prompts/more-swift-tests.md §5 Q1). Scope deliberately follows the proposal's
 // recommendations:
 //
 // - decodeToken and withDefaultedCacheSizes are pure static functions: tested
@@ -14,11 +14,11 @@
 //   NSFileProviderManager.add/.remove, which would leave a real, persistent
 //   FileProvider domain on the machine running these tests. Left to
 //   tools/e2e.sh, per the proposal's Q3 flagged-for-sign-off note.
-// - refresh and reloadExtension (documents/graceful-restart-path.md) ARE covered, run
+// - refresh and reloadExtension (prompts/graceful-restart-path.md) ARE covered, run
 //   against a "ghost" DomainConfig (an id never registered via
 //   NSFileProviderManager.add). NOTE: an earlier version of this file assumed
 //   that was inert because these methods never call .add/.remove themselves —
-//   false in practice: fileproviderd was observed (documents/open-work.md issue 3)
+//   false in practice: fileproviderd was observed (prompts/open-work.md issue 3)
 //   speculatively creating a real, permanently-broken domain registration
 //   (a stray `KopiaBrowser-Ghost` in ~/Library/CloudStorage) just from being
 //   asked about a plausible-looking, never-added domain identifier via
@@ -249,7 +249,7 @@ final class DomainModelTests: XCTestCase {
     }
 
     /// Cleans up whatever fileproviderd may have speculatively registered for
-    /// `config` (documents/open-work.md issue 3) — mirrors DomainModel's own domain
+    /// `config` (prompts/open-work.md issue 3) — mirrors DomainModel's own domain
     /// construction so it targets the exact same identifier.
     private func removeIfRegistered(_ config: DomainConfig) {
         let domain = NSFileProviderDomain(
@@ -279,7 +279,7 @@ final class DomainModelTests: XCTestCase {
                        "refresh must report something — success, failure, or no-manager — never silently do nothing")
     }
 
-    // MARK: reloadExtension (documents/graceful-restart-path.md; never registers or
+    // MARK: reloadExtension (prompts/graceful-restart-path.md; never registers or
     // removes a domain itself, but see the header comment)
 
     @MainActor
