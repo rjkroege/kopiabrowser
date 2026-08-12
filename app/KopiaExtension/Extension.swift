@@ -333,19 +333,24 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         let progress = Progress(totalUnitCount: 1)
 
         queue.async {
+            let parentID = DomainSession.storeID(itemTemplate.parentItemIdentifier)
+            let isDir = itemTemplate.contentType?.conforms(to: .folder) ?? false
+            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) dir=\(isDir) hasContent=\(url != nil)")
+
             do {
                 let session = try self.session()
-                let isDir = itemTemplate.contentType?.conforms(to: .folder) ?? false
 
                 let ffi = try session.createItem(.init(
-                    parentID: DomainSession.storeID(itemTemplate.parentItemIdentifier),
+                    parentID: parentID,
                     name: itemTemplate.filename,
                     type: isDir ? "d" : "f",
                     contentPath: url?.path,
                     modTime: itemTemplate.contentModificationDate ?? nil))
 
+                extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public)")
                 completionHandler(self.makeItem(ffi), [], false, nil)
             } catch {
+                extLog.error("createItem failed name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, [], false, Self.mapError(error))
             }
 
@@ -365,16 +370,22 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         let progress = Progress(totalUnitCount: 1)
 
         queue.async {
+            let itemID = DomainSession.storeID(item.itemIdentifier)
+            let renaming = changedFields.contains(.filename)
+            let reparenting = changedFields.contains(.parentItemIdentifier)
+            let newParentID = reparenting ? DomainSession.storeID(item.parentItemIdentifier) : nil
+            extLog.info("modifyItem start item=\(itemID, privacy: .public) fields=\(changedFields.rawValue) rename=\(renaming) name=\(item.filename, privacy: .public) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) contents=\(changedFields.contains(.contents))")
+
             do {
                 let session = try self.session()
 
-                var args = DomainSession.ModifyArgs(itemID: DomainSession.storeID(item.itemIdentifier))
+                var args = DomainSession.ModifyArgs(itemID: itemID)
 
-                if changedFields.contains(.filename) {
+                if renaming {
                     args.newName = item.filename
                 }
-                if changedFields.contains(.parentItemIdentifier) {
-                    args.newParentID = DomainSession.storeID(item.parentItemIdentifier)
+                if let newParentID {
+                    args.newParentID = newParentID
                 }
                 if changedFields.contains(.contents), let path = newContents?.path {
                     args.contentPath = path
@@ -382,8 +393,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 }
 
                 let ffi = try session.modifyItem(args)
+                extLog.info("modifyItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public)")
                 completionHandler(self.makeItem(ffi), [], false, nil)
             } catch {
+                extLog.error("modifyItem failed item=\(itemID, privacy: .public) rename=\(renaming) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, [], false, Self.mapError(error))
             }
 
@@ -401,10 +414,16 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         let progress = Progress(totalUnitCount: 1)
 
         queue.async {
+            let itemID = DomainSession.storeID(itemIdentifier)
+            let recursive = options.contains(.recursive)
+            extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive)")
+
             do {
-                try self.session().deleteItem(DomainSession.storeID(itemIdentifier))
+                try self.session().deleteItem(itemID, recursive: recursive)
+                extLog.info("deleteItem done item=\(itemID, privacy: .public) recursive=\(recursive)")
                 completionHandler(nil)
             } catch {
+                extLog.error("deleteItem failed item=\(itemID, privacy: .public) recursive=\(recursive) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(Self.mapError(error))
             }
 
@@ -492,6 +511,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 return NSFileProviderError(.noSuchItem) // mutation on a read-only item
             case "repo-unreachable":
                 return NSFileProviderError(.serverUnreachable)
+            case "not-empty":
+                // A non-recursive delete rejected because the directory still has
+                // registered children. Permanent until the caller recurses or
+                // empties it first — mapping this to .serverUnreachable (the old
+                // default) told fileproviderd the domain was transiently down,
+                // which drove an endless backoff retry loop instead of a clean,
+                // final rejection (the 2026-08-11 "pi-game-boy" incident).
+                return NSFileProviderError(.directoryNotEmpty)
+            case "already-exists":
+                // A create/rename target name is already occupied. Also a
+                // permanent, non-retryable rejection — same reasoning as above.
+                return NSFileProviderError(.filenameCollision)
             default:
                 return NSError(domain: NSFileProviderErrorDomain,
                                code: NSFileProviderError.serverUnreachable.rawValue,

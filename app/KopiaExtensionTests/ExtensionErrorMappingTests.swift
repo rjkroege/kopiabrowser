@@ -42,6 +42,22 @@ final class ExtensionErrorMappingTests: XCTestCase {
         XCTAssertEqual(code(mapped), NSFileProviderError.serverUnreachable.rawValue)
     }
 
+    func testNotEmptyMapsToDirectoryNotEmpty() {
+        // The "pi-game-boy" incident (2026-08-11): this used to fall into the
+        // op-failed default (.serverUnreachable), which told fileproviderd the
+        // rejection was transient and drove an endless backoff retry loop
+        // instead of a clean, permanent failure.
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "not-empty", message: "x"))
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.directoryNotEmpty.rawValue)
+    }
+
+    func testAlreadyExistsMapsToFilenameCollision() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "already-exists", message: "x"))
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.filenameCollision.rawValue)
+    }
+
     func testUnknownCodeFallsBackToServerUnreachableAndPreservesMessage() {
         let mapped = Extension.mapError(KopiaFFI.FFIError(code: "op-failed", message: "something broke"))
         XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)

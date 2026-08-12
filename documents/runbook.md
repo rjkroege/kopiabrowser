@@ -259,6 +259,148 @@ at `.info`). For diagnosing a sustained burst, attach `log stream` *before*
 the burst starts and capture to a file — don't rely on a post-hoc `log show`
 to have kept everything.
 
+### Diagnosing lost moves/renames
+
+`createItem`/`modifyItem`/`deleteItem` (`Extension.swift`) previously logged
+nothing at all — unlike every other entry point, they gave no evidence of
+what Finder asked for, whether the FFI call succeeded, or why. They now log a
+`start`/`done`/`failed` line each, at `.info` (persisted, like
+`fetchPartialContents`):
+
+```
+modifyItem start item=<id> fields=<NSFileProviderItemFields raw value> rename=<bool> name=<newName> reparent=<bool> newParent=<id|-> contents=<bool>
+modifyItem done item=<id> name=<name> parent=<parentID>
+modifyItem failed item=<id> rename=<bool> reparent=<bool> newParent=<id|-> error=<message>
+```
+
+```sh
+log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser" AND category == "extension"' --info \
+  | grep -E 'createItem|modifyItem|deleteItem'
+```
+
+The Go side (`session/ops.go`, tag `[session]`) mirrors this at the store
+level — `item.modify rename:`/`rename ok:`/`rename failed:` lines report the
+old and new `(parentID, name)`, whether the moved record's old placement got
+tombstoned, and (for directories) `enumeratedAt` — an empty value means the
+moved directory's children were **never faulted in from the base snapshot**
+(the "not reified locally" case), which is the scenario under suspicion for
+lost moves as of 2026-08-11 (see `kopia-repo-backed-index.md` for what
+`enumeratedAt` means). `item.create`/`item.delete` log similarly, which is
+how to tell a real `modifyItem` call apart from a `deleteItem`+`createItem`
+pair Finder might issue instead for some move.
+
+Because a move isn't durable until its snapshot lands, also cross-reference
+the snapshot pipeline: `[snapshot] modified going into upload (trigger=…): id=…
+type=… parent=… name=…` lines (`gokopiafp/createsnapshot.go`) list every
+record about to be uploaded, and `[snapshot] commit skip (…): id=… parent=…
+name=…` lines name exactly which modified records didn't make it into the
+just-uploaded manifest (previously only a `skipped` **count** was logged, via
+the `snapshot` stats event). A record renamed/reparented again while an
+earlier snapshot for it is still uploading is the known race this surfaces:
+`commitSnapshotToStore` resolves the uploaded manifest using the record's
+**current** (not upload-time) parent chain, so a second move during the
+upload window makes the commit look the item up in the wrong place and skip
+it — safe (left dirty for the next snapshot) but worth confirming against
+these lines if a move looks "lost" only to reappear later.
+
+```sh
+log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info \
+  | grep -E '\[session\] item\.(modify|create|delete)|\[snapshot\]'
+```
+
+**Root cause found, 2026-08-11 (the "pi-game-boy" incident): not a store bug
+at all.** Live-reproduced against `KopiaBrowser-verify` while it was mid
+reconciliation storm (`kopia-repo-backed-index.md`): a Finder move of a
+large, already-registered directory triggered **zero** `createItem`/
+`modifyItem`/`deleteItem` calls into the extension (confirmed via the
+logging above, both sides) — the move never reached our write path at all.
+`fileproviderctl dump` showed the real mechanism instead: fileproviderd's
+reconciliation was retrying `deleteItem` on several directories
+(`org.liqui.kopiabrowser` domain, items resolving to `documents`, `scans`,
+`synergy`, `pi-game-boy`, …) every retry cycle for hours, every one failing
+with our own `op-failed: deleting: item "…" has local children` error, and
+falling back to defensively re-materializing a duplicate `"<name> (restored)"`
+copy rather than losing data — which is what a moved directory "reappearing"
+actually was.
+
+The bug: `deleteItem` (`Extension.swift`) received
+`options: NSFileProviderDeleteItemOptions` but never inspected it, so a
+recursive-delete request (`.recursive`, what the system sends for a
+directory with descendants) was indistinguishable from a plain delete.
+`Store.Delete` (`gokopiafp/store/store.go`) then unconditionally rejected
+deleting any directory with a registered child, with no cascade path —
+correct for the non-recursive case, wrong for the recursive one. **Fixed**:
+`deleteItem` now forwards `options.contains(.recursive)` through to
+`item.delete`'s new `recursive` arg; `Store.Delete(itemID, recursive)`
+recursively purges registered descendants (content released, records and
+child-index entries removed outright, never individually tombstoned) before
+applying the same single-tombstone-at-base-placement logic as the childless
+case — that one tombstone already masks the whole base subtree, registered
+or not, so the purge only ever touches what's actually in the store
+(bounded by `ChildrenOf`, never the live/unregistered base tree). Non-recursive
+delete of a non-empty directory is still rejected, unchanged.
+
+```sh
+# confirm the fix reached a stuck domain: the delete-item retry queue in
+# fileproviderctl dump should drain instead of climbing, and the
+# reconciliation entry count should start falling
+fileproviderctl dump | grep -A2 "delete-item:"
+fileproviderctl dump | grep "reconciliation ("
+```
+
+**Follow-up, same day: the recursive-delete fix alone did not stop the storm
+— found the actual reconciliation-growth mechanism.** After deploying the fix
+above, the 8 already-stuck items sat unchanged for the next ~11 hours (retry
+counts climbing per fileproviderd's own bookkeeping, but **zero** calls ever
+reached the extension — confirmed via the logging above on both sides, across
+the whole log file) while the reconciliation count kept climbing: 107,717 →
+129,205 → 152,584 → 220,541 → 233,435 → 475,264. Individual files deleted by
+hand ("Departures...mp4") reappeared too, ruling out "only directories with
+children are affected."
+
+Root cause: `Extension.mapError` (`Extension.swift`) mapped **every**
+unrecognized FFI error code — including `op-failed`, the generic code nearly
+every business-logic rejection in `session/ops.go` used (name collisions,
+"has local children", etc.) — to `NSFileProviderError.serverUnreachable`.
+That is Apple's "the provider is transiently down, retry with backoff" code.
+A permanent, deterministic rejection (this name is taken; that directory
+isn't empty) reported as transient never resolves by retrying, and per
+Apple's own documented reconciliation triggers, `serverUnreachable` and
+similar errors are exactly what makes the framework distrust its incremental
+state and fall back to a full re-enumeration — so every one of these
+rejections was plausibly re-triggering the very storm that kept re-attempting
+them, compounding over time as reconciliation surfaced more of the same
+class of item (the growth from ~108k to ~475k tracks this).
+
+**Fixed**: two of `op-failed`'s most common, genuinely-permanent causes now
+get their own codes instead of falling into the generic default:
+- `Store.Delete`'s non-recursive rejection wraps a new sentinel,
+  `store.ErrHasChildren`; `opItemDelete` detects it via `errors.Is` and
+  returns `not-empty` instead of `op-failed`. Swift maps `not-empty` →
+  `NSFileProviderError.directoryNotEmpty`.
+- `Store.Rename`/`CreateFile`/`CreateDir`'s name-collision rejection wraps
+  `store.ErrAlreadyExists`; `opItemModify`/`opItemCreate` detect it and
+  return `already-exists`. Swift maps it → `NSFileProviderError.filenameCollision`.
+
+Both are permanent-until-the-caller-changes-something failures, so both now
+tell fileproviderd exactly that instead of "come back later." The generic
+`op-failed` → `.serverUnreachable` default is deliberately kept for
+everything else not yet classified (repo I/O errors during content
+operations, for instance, really can be transient) — narrowing the default
+further is future work if evidence points at another specific cause the same
+way this one did.
+
+**Believed benign but unverified, flagged rather than changed**:
+`DirectoryEnumerator.enumerateChanges` (`Enumerator.swift`) is a hardcoded
+no-op ("no external-change detection yet (P6)") and has no
+`currentSyncAnchor` override, unlike `WorkingSetEnumerator`. Per design.md
+§4/P6, all real change tracking is meant to flow through the working-set
+enumerator alone — regular per-directory enumerators are believed to never
+have `enumerateChanges`/`currentSyncAnchor` invoked by
+`NSFileProviderReplicatedExtension`'s change model. No live evidence either
+way was gathered this round; worth confirming before ruling it out entirely
+as a contributor to invalid-anchor-triggered reconciliation.
+
 ### System FileProvider machinery
 
 ```sh

@@ -44,7 +44,7 @@ func TestSnapshotReusesGraftedSubtreeByObjectID(t *testing.T) {
 
 	// The move removes it from A — a metadata-only tombstone that never reads
 	// content ...
-	if err := domainA.Delete(docsInA); err != nil {
+	if err := domainA.Delete(docsInA, false); err != nil {
 		t.Fatalf("remove docs from A: %v", err)
 	}
 

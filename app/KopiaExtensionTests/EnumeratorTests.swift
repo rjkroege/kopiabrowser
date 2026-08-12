@@ -92,7 +92,7 @@ final class EnumeratorTests: XCTestCase {
 
         let dir = try session.createItem(.init(parentID: "root", name: "swifttest-empty-\(UUID().uuidString)",
                                                 type: "d"))
-        defer { try? session.deleteItem(dir.id) } // safe: removes the local-only record outright
+        defer { try? session.deleteItem(dir.id, recursive: false) } // safe: removes the local-only record outright
 
         let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
         let exp = expectation(description: "enumerateItems")

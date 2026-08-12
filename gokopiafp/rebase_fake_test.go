@@ -187,7 +187,7 @@ func TestRebaseTombstoneNotResurrected(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	if err := st.Delete(id); err != nil {
+	if err := st.Delete(id, false); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 

@@ -1,11 +1,14 @@
 # Kopia-repository-backed indexing: implementation plan
 
-Status: **implemented and unit-tested (2026-08-06).** Answers `open-work.md`
-issue 4 ("still queued — kopia-repository-backed indexing"). Written after
-reading the existing `store`/`session`/`rebase` code rather than starting
-from the original design-doc sketch, because the store described in
-`design.md` §5.1 already exists (P1/P2 shipped) — the gap is narrower and
-more concrete than "build an index from scratch."
+Status: **implemented and unit-tested (2026-08-06); Step 0's call-volume
+decision gate answered live (2026-08-11) — `item.get`, not `dir.enumerate`,
+dominates a real storm, so this plan does not address that storm's
+dominant cost.** Answers `open-work.md` issue 4 ("still queued —
+kopia-repository-backed indexing"). Written after reading the existing
+`store`/`session`/`rebase` code rather than starting from the original
+design-doc sketch, because the store described in `design.md` §5.1 already
+exists (P1/P2 shipped) — the gap is narrower and more concrete than "build
+an index from scratch."
 
 **What's done:** Steps 0–6 below are implemented, `go test ./...` is green
 (including three new/extended test files), and `runbook.md` is updated.
@@ -44,16 +47,64 @@ Two concrete things this run did confirm live:
   doesn't exist"`, throttled and retrying roughly every 30 min, `count:16`
   and climbing. Flagged for separate investigation, not fixed here.
 
-**What's still not done:** Step 0's decision gate — confirming
-`dir.enumerate` actually dominates call volume during a *real*
-reconciliation storm — remains unchecked, since no storm happened during
-this observation window. The instrumentation to check it next time
-(`stats.OpEvent`, `tools/statsview.sh opcalls`, the `item(for:)` log line)
-is confirmed working end-to-end against the live extension right now.
-Until a real storm is observed, treat this as "the fix is correct and
-covers the `dir.enumerate` cost path, and doesn't break the graceful-reload
-mechanism," not "the fix is confirmed to resolve the
-incidents in `fileproviderd-runs-forever.md`."
+**Live verification, take two (2026-08-11, `KopiaBrowser-verify`, a real
+storm this time):** a routine graceful reload (`--reload-domains`, for
+unrelated work) landed on a domain already mid-reconciliation, giving Step
+0's decision gate its first real data:
+
+- `fileproviderctl dump` showed `stream reset: yes` and a large,
+  **growing** `+ reconciliation (N entries)` count — 107,717 entries in one
+  sample, 129,205 about ten minutes later (`total-indexable-count` in the
+  same domain's `+ indexer:` block moved identically, 107,718 → 129,205).
+  Not yet known whether it was still climbing or about to turn over;
+  treat as "large and active," not "about to finish."
+- The extension log (`logs/extension-stderr.log`, one continuous file since
+  design.md's "no rotation" — it currently spans 2026-07-29 through
+  2026-08-11, 484,706 lines / 27.7 MB) gave the call-volume answer
+  directly: **`item.get` 23,947 vs `dir.enumerate` 3,314 (repo) — item.get
+  dominates by roughly 7:1.** That resolves Step 0's gate: this is the
+  **"`item.get` dominates instead"** branch, not the branch this plan was
+  written for. Per the gate's own text, steps 1–5 still make the
+  `dir.enumerate` calls that do happen cheaper, but they do not touch the
+  dominant cost of this storm.
+- `dir.enumerate` showed **0 cache hits out of 3,314 calls** in that log —
+  but this is not evidence against the cache, and isn't the "confirm a
+  second full enumeration hits cache" check the acceptance list still
+  wants. The live domain's own store directory
+  (`$CONTAINER/domains/BEF7A451-…/`) has an mtime of **2026-08-05 19:34**,
+  distinct from and much newer than seven other, currently-unregistered
+  domain-store directories left over in the same container (all dated
+  mid-July) — i.e. this domain generation's store is freshly created, so
+  every record's `EnumeratedObjectID` starts empty and *nothing* in this
+  window could have hit the cache yet regardless of whether it works. The
+  daily line-count in the shared log is consistent with a fresh-domain
+  cold-start too: heavy on 07/31 and 08/03 (134k/136k lines — an earlier,
+  different domain generation), then quiet 08/06–08/10 (688–1,061
+  lines/day), then busy again today, 08/11 (28,307 lines so far) — i.e.
+  this generation's first real pass over the tree appears to still be
+  running now, not repeating a prior one. The cache's live hit path
+  remains unexercised; re-check once this domain has looped over the same
+  already-enumerated directories a second time within this store's
+  lifetime.
+- Actionable follow-up, per the gate's own pre-written contingency: *why is
+  `item.get` — already a pure `s.st.Get`, no repo round trip, no batching
+  interface to exploit — the dominant call volume under this storm?*
+  Candidates not yet distinguished: lock contention on the store under
+  concurrent reconciliation load, or `fileproviderd`'s own per-item pacing
+  (the `⧗throttling` markers are still present in `dump`) independent of
+  how fast the extension itself answers. This is now the live open
+  question, not "wait for a storm to happen."
+
+**What's still not done:** the acceptance list's "second full enumeration
+hits cache" check specifically — this storm answered the call-volume half
+of Step 0 but couldn't exercise the cache-hit half, for the reason above.
+The instrumentation (`stats.OpEvent`, `tools/statsview.sh opcalls`, the
+`item(for:)` log line) is confirmed working end-to-end against the live
+extension, including through a real storm now, not just a quiet window.
+Treat this plan as "correct and covers the `dir.enumerate` cost path, and
+doesn't break the graceful-reload mechanism, and confirmed *not* to be
+what a real storm's dominant cost needs" — the `item.get` question above is
+the next thing to chase, not an extension of this plan's scope.
 
 Files touched:
 - `gokopiafp/store/store.go` — `Record.EnumeratedObjectID` field, `MarkEnumerated`
@@ -203,23 +254,22 @@ do both since they're nearly free and cross-check each other:
    matching the existing `enumerator(for:)` line, closing the log blind spot
    independent of the Go stats path.
 
-**Decision gate**, checked the next time a reconciliation storm happens
-(naturally, or reproduced deliberately per `fileproviderd-runs-forever.md`'s
-diagnostic step 4 — running `make test-swift-app` against a healthy domain
-to test the Xcode-relaunch hypothesis is also a chance to capture this
-count on a smaller, safer storm):
+**Decision gate — answered 2026-08-11 against a real storm** (see the live
+verification entry above): **`item.get` dominates instead** — 23,947 calls
+vs 3,314 `dir.enumerate` calls, ~7:1, in the same log window. So:
 
-- **`dir.enumerate` dominates call volume** → proceed with steps 1–5 below
-  as designed; they directly address the dominant cost.
+- ~~`dir.enumerate` dominates call volume → proceed with steps 1–5 below as
+  designed; they directly address the dominant cost.~~ Not what was
+  observed.
 - **`item.get` dominates instead** → steps 1–5 still help (any
   `dir.enumerate` calls that do happen get cheaper) but don't touch the
   dominant driver, since `item(for:)` has no batching interface to exploit
-  and is already store-only. In that case the actionable follow-up is a
+  and is already store-only. The actionable follow-up is a
   separate investigation — *why is an already-local store lookup showing up
   as the throttled bottleneck?* (lock contention under concurrent
   reconciliation load? `fileproviderd`'s own per-item pacing regardless of
   extension-side latency, per the confirmed `⧗throttling` markers?) — not
-  an expansion of this plan's scope.
+  an expansion of this plan's scope, and not yet started.
 
 ## Implementation steps (all done, `go test ./...` green)
 
@@ -335,16 +385,22 @@ literally true for the domain's history.
       `TestDirEnumerateReplayTouchesNoRepoAtScale`, and
       `TestRebaseMarksChangedDirectoriesEnumerated`.
 - [x] `runbook.md` updated in the same change (step 6).
-- [ ] **Not yet done — Step 0's live decision gate.** The instrumentation is
-      in place (`stats.OpEvent`, `tools/statsview.sh opcalls`, the
-      `item(for:)` log line) but hasn't been checked against a real
-      reconciliation storm or a deliberately reproduced one. Until then this
-      plan is verified correct for the `dir.enumerate` cost path specifically,
-      not confirmed to resolve the incidents in `fileproviderd-runs-forever.md`
-      — that depends on whether `dir.enumerate` or `item.get` actually
-      dominates a real storm's call volume, which is still unknown.
-- [ ] Optional manual check: against a throwaway domain (never
-      `KopiaBrowser-verify` — `runbook.md` §8), trigger a `Rebase` or
-      reconnect and confirm via `tools/statsview.sh <log> opcalls` that a
-      second full enumeration of an unchanged tree shows `dir.enumerate
-      cache` dominating over `dir.enumerate repo`.
+- [x] **Step 0's live decision gate — checked 2026-08-11 against a real
+      `KopiaBrowser-verify` reconciliation storm.** Outcome: `item.get`
+      dominates call volume (23,947 vs 3,314 `dir.enumerate` calls, ~7:1),
+      not `dir.enumerate`. This plan is confirmed correct for the
+      `dir.enumerate` cost path but confirmed **not** to be what this
+      storm's dominant cost needs — see the live verification entry above
+      for the follow-up question this opens (why does a pure store lookup
+      dominate the throttled call volume?).
+- [ ] Still open: confirm the cache's hit path live (not just in unit/scale
+      tests). The 2026-08-11 storm couldn't exercise it — this domain
+      generation's store was freshly created 2026-08-05, so every
+      directory's `EnumeratedObjectID` started empty and the observed 0/3,314
+      hit rate reflects a first pass, not a broken cache. Needs either a
+      second full walk of the same tree within one store's lifetime, or the
+      original plan: against a throwaway domain (never `KopiaBrowser-verify`
+      — `runbook.md` §8), trigger a `Rebase` or reconnect and confirm via
+      `tools/statsview.sh <log> opcalls` that a second full enumeration of an
+      unchanged tree shows `dir.enumerate cache` dominating over
+      `dir.enumerate repo`.

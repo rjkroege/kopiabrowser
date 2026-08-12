@@ -192,7 +192,7 @@ final class DomainSessionTests: XCTestCase {
                                                     type: "f", contentPath: scratch.path, modTime: Date()))
         XCTAssertEqual(created.dirty, true, "a freshly created item is not yet uploaded")
 
-        try session.deleteItem(created.id)
+        try session.deleteItem(created.id, recursive: false)
         XCTAssertThrowsError(try session.item(identifier: NSFileProviderItemIdentifier(created.id))) { error in
             guard let ffi = error as? KopiaFFI.FFIError else { return XCTFail("expected FFIError, got \(error)") }
             XCTAssertEqual(ffi.code, "not-found")

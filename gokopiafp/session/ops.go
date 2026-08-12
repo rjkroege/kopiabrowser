@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -546,8 +547,16 @@ func (s *Session) opItemCreate(args json.RawMessage) []byte {
 	}
 
 	if err != nil {
+		log.Printf("[%s] item.create failed: parent=%q name=%q type=%q: %v", tag, a.ParentID, a.Name, a.Type, err)
+
+		if errors.Is(err, store.ErrAlreadyExists) {
+			return errResponse(CodeAlreadyExists, "creating item: %v", err)
+		}
+
 		return errResponse(CodeOpFailed, "creating item: %v", err)
 	}
+
+	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q", tag, id, a.ParentID, a.Name, a.Type)
 
 	s.deb.schedule()
 
@@ -589,9 +598,25 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 			newName = rec.Name
 		}
 
+		oldParent, oldName := rec.ParentID, rec.Name
+
+		log.Printf("[%s] item.modify rename: id=%q type=%q from=(%q,%q) to=(%q,%q) enumeratedAt=%q",
+			tag, a.ItemID, rec.Type, oldParent, oldName, newParent, newName, rec.EnumeratedObjectID)
+
 		if err := s.st.Rename(a.ItemID, newParent, newName); err != nil {
+			log.Printf("[%s] item.modify rename failed: id=%q from=(%q,%q) to=(%q,%q): %v",
+				tag, a.ItemID, oldParent, oldName, newParent, newName, err)
+
+			if errors.Is(err, store.ErrAlreadyExists) {
+				return errResponse(CodeAlreadyExists, "renaming: %v", err)
+			}
+
 			return errResponse(CodeOpFailed, "renaming: %v", err)
 		}
+
+		tombstoned := s.st.TombstonesUnder(oldParent)[oldName]
+		log.Printf("[%s] item.modify rename ok: id=%q now=(%q,%q) tombstonedOldPlacement=%v",
+			tag, a.ItemID, newParent, newName, tombstoned)
 	}
 
 	if a.ContentPath != "" {
@@ -609,8 +634,11 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 		f.Close() //nolint:errcheck
 
 		if uerr != nil {
+			log.Printf("[%s] item.modify content failed: id=%q path=%q: %v", tag, a.ItemID, a.ContentPath, uerr)
 			return errResponse(CodeOpFailed, "updating content: %v", uerr)
 		}
+
+		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
 
 	s.deb.schedule()
@@ -625,14 +653,25 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		return errResponse(CodeReadOnly, "domain is read-only")
 	}
 
-	var a itemIDArgs
+	var a struct {
+		ItemID    string `json:"itemID"`
+		Recursive bool   `json:"recursive,omitempty"`
+	}
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.delete needs itemID")
 	}
 
-	if err := s.st.Delete(a.ItemID); err != nil {
+	if err := s.st.Delete(a.ItemID, a.Recursive); err != nil {
+		log.Printf("[%s] item.delete failed: id=%q recursive=%v: %v", tag, a.ItemID, a.Recursive, err)
+
+		if errors.Is(err, store.ErrHasChildren) {
+			return errResponse(CodeNotEmpty, "deleting: %v", err)
+		}
+
 		return errResponse(CodeOpFailed, "deleting: %v", err)
 	}
+
+	log.Printf("[%s] item.delete ok: id=%q recursive=%v", tag, a.ItemID, a.Recursive)
 
 	s.deb.schedule()
 

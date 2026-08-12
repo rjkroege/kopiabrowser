@@ -117,6 +117,20 @@ type pendingMeta struct {
 	seq uint64
 }
 
+// ErrAlreadyExists indicates a create/rename target name is already occupied.
+// Distinguished from other errors so callers (session/ops.go) can map it to a
+// specific, permanent FileProvider error (NSFileProviderError.filenameCollision)
+// instead of a generic/transient one — the same request will never succeed by
+// simply being retried.
+var ErrAlreadyExists = errors.New("already exists")
+
+// ErrHasChildren indicates a non-recursive Delete was rejected because the
+// item still has registered children. Distinguished so callers can map it to
+// NSFileProviderError.directoryNotEmpty rather than a generic/transient
+// failure: recursing or emptying the directory first is required, and
+// blindly retrying the identical request will never succeed on its own.
+var ErrHasChildren = errors.New("has local children")
+
 // Store is the metadata/delta store for one domain.
 type Store struct {
 	db       *bolt.DB
@@ -756,7 +770,7 @@ func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.Fil
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
 		s.mu.Unlock()
-		return "", errors.Errorf("%q already exists under %q", name, parentID)
+		return "", errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", name, parentID)
 	}
 
 	rec := &Record{
@@ -781,7 +795,7 @@ func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.Fil
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
 		os.Remove(filepath.Join(s.deltaDir, contentFile)) //nolint:errcheck
-		return "", errors.Errorf("%q already exists under %q", name, parentID)
+		return "", errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", name, parentID)
 	}
 
 	rec.Dirty = true
@@ -803,7 +817,7 @@ func (s *Store) CreateDir(parentID, name string, mode os.FileMode, modTime time.
 	}
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
-		return "", errors.Errorf("%q already exists under %q", name, parentID)
+		return "", errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", name, parentID)
 	}
 
 	rec := &Record{
@@ -914,7 +928,7 @@ func (s *Store) Rename(itemID, newParentID, newName string) error {
 	}
 
 	if id, exists := s.childIDLocked(newParentID, newName); exists && id != itemID {
-		return errors.Errorf("%q already exists under %q", newName, newParentID)
+		return errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", newName, newParentID)
 	}
 
 	// mask the base location if this record is still sitting on it
@@ -939,8 +953,15 @@ func (s *Store) Rename(itemID, newParentID, newName string) error {
 }
 
 // Delete removes an item: locally created records disappear; base-backed
-// records become tombstones masking the base entry.
-func (s *Store) Delete(itemID string) error {
+// records become tombstones masking the base entry. Without recursive, a
+// directory with any registered child is rejected (the caller is expected to
+// have deleted children first). With recursive, every registered descendant
+// is purged outright first (see purgeChildrenLocked) and itemID itself is
+// then deleted exactly as in the childless case — the single tombstone
+// planted for a base-backed itemID masks its whole base subtree, including
+// any descendants that were never registered in the first place, so
+// purgeChildrenLocked never needs to fault those in.
+func (s *Store) Delete(itemID string, recursive bool) error {
 	if itemID == RootID {
 		return errors.New("cannot delete the root")
 	}
@@ -954,7 +975,11 @@ func (s *Store) Delete(itemID string) error {
 	}
 
 	if kids := s.childrenOfLocked(itemID); len(kids) > 0 {
-		return errors.Errorf("item %q has local children", itemID)
+		if !recursive {
+			return errors.Wrapf(ErrHasChildren, "item %q has local children", itemID)
+		}
+
+		s.purgeChildrenLocked(itemID)
 	}
 
 	if rec.ContentFile != "" {
@@ -977,6 +1002,32 @@ func (s *Store) Delete(itemID string) error {
 	s.putRecordLocked(&rec)
 
 	return nil
+}
+
+// purgeChildrenLocked recursively removes every registered descendant of
+// parentID outright: content released, records and child-index entries
+// deleted, never tombstoned individually. That's safe (not a masking gap)
+// because the caller plants one tombstone for parentID itself right after,
+// which already masks parentID's entire base subtree — registered or not —
+// from future enumeration and snapshots (documents/design.md §5.2). Cost is
+// O(registered descendants), never the live/unregistered base tree: a
+// directory that was never enumerated simply has nothing here to purge.
+func (s *Store) purgeChildrenLocked(parentID string) {
+	for name, childID := range s.childrenOfLocked(parentID) {
+		child, ok := s.getLocked(childID)
+		if !ok || child.Tombstone {
+			continue
+		}
+
+		s.purgeChildrenLocked(childID)
+
+		if child.ContentFile != "" {
+			os.Remove(filepath.Join(s.deltaDir, child.ContentFile)) //nolint:errcheck
+		}
+
+		s.removeChildLocked(parentID, name)
+		s.deleteRecordLocked(childID)
+	}
 }
 
 // ---------------------------------------------------------------- queries

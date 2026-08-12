@@ -309,6 +309,121 @@ incremental output but not by itself explain multi-gigabyte-and-climbing
 RSS for what should be a bounded row set. Neither has been profiled or
 confirmed — this is a report of the symptom, not a diagnosis.
 
+### 7. RESOLVED (2026-08-12, by reboot) — `KopiaBrowser-verify` domain
+add/remove broken after a `fileproviderd` restart; two orphaned "verify"
+`DomainConfig` entries stuck
+
+**Resolution:** a full reboot fixed it. Post-reboot, `pluginkit -m` (no
+filter) listed `org.liqui.kopiabrowser.provider` as matched — it had not
+been appearing there before, even after `pluginkit -a
+.../Provider.appex` and a `fileproviderd` restart, only via `pluginkit -m -i
+<id>` explicitly. The two orphaned `DomainConfig` entries were cleared by
+hand (`defaults`/direct plist edit of the `domains` key, since the UI
+remove button was one of the broken symptoms), then `--add-domain` worked
+immediately: `Provider` came up from the correct, current
+`app/build/Debug/...` path (confirmed via `strings` on
+`KopiaExtension.framework/KopiaExtension`, which had the fix's new error
+codes), and the domain showed the same healthy fresh state as before this
+detour (`stream reset: no`, 57 reconciliation entries). **Root cause of the
+original stuck state (item 3 in the "how it got here" list below) was never
+identified** — only that a reboot clears it; if it recurs, that's the
+fastest fix, no need to repeat the `pluginkit`/`fileproviderd`-restart
+investigation first.
+
+Surfaced 2026-08-12 while live-verifying the recursive-delete fix (item.delete
+`recursive` support, `documents/runbook.md`'s "pi-game-boy" incident writeup)
+and a follow-on error-code-mapping fix (`not-empty`/`already-exists` instead
+of the generic `op-failed` → `.serverUnreachable` default). **Current state:
+the domain is not mounted or functional at all** — worse than its state
+before this session's fixes, though the underlying kopia repository is
+untouched (domain resets never touch it, only local extension state).
+
+**How it got here, in order:**
+
+1. Reset the domain (`runbook.md` §6: `--remove-domain-id` + `rm -rf
+   domains/<id>` + re-add) to get a clean baseline for testing, since the
+   domain had been stuck in a non-converging, 1.48M-entry reconciliation
+   storm. The reset itself worked and produced a healthy fresh domain
+   (`stream reset: no`, 57 reconciliation entries).
+2. Discovered the *actually running* `Provider` process was not being
+   rebuilt by any of this session's `make app` runs at all: `ps aux` showed
+   it loaded from
+   `~/Library/Developer/Xcode/DerivedData/KopiaBrowser-.../Build/Products/Debug/...`,
+   **6 days stale** (mtime Aug 6), predating every fix made this session and
+   the previous one. `pluginkit -m -v -i org.liqui.kopiabrowser.provider`
+   showed the *correct*, current `app/build/Debug/...` path as the
+   registered extension point, but `fileproviderctl dump`'s per-domain
+   `bundle URL` field kept resolving to the stale DerivedData path
+   regardless of how the domain was cycled — including via Finder's own
+   native "Delete '<name>'" affordance in the CloudStorage sidebar, which
+   fully removed the domain and its Finder-visible state but still left the
+   next `--add-domain` resolving to the same stale path. This means
+   `fileproviderd` caches the extension's bundle location somewhere more
+   persistent than per-domain state, apparently tied to the daemon's own
+   process lifetime, not the app's.
+3. Separately (and now fixed/documented, unlike the rest of this item):
+   `app/build/Debug/KopiaBrowser.app` itself was *also* stale before a
+   `xcodebuild clean` — Xcode's incremental build wasn't relinking
+   `KopiaExtension.framework` (where the actual logic lives; `Provider.appex`
+   is a thin stub, so checking *its* binary for new strings is a red herring
+   — check `KopiaExtension.framework/KopiaExtension` instead) even though
+   `make app` reported `BUILD SUCCEEDED` and `build/libkopiafp.a`'s content
+   had genuinely changed. Root cause not diagnosed (Xcode's own dependency
+   graph not tracking the externally-Make-built archive's content changes,
+   is the working guess) — `xcodebuild clean` before `make app` reliably
+   forces a real relink. **This means *any* fix made and "verified" earlier
+   in this session, before the clean rebuild, was never actually running
+   live** — only unit/integration-tested, not confirmed end-to-end.
+4. With the user's explicit go-ahead, restarted `fileproviderd`
+   (`killall fileproviderd`; `launchd`-managed, respawns automatically) to
+   clear whatever it was caching. `org.liqui.kopiabrowser.provider`
+   afterward disappeared from `fileproviderctl dump` entirely (no bundle
+   URL, no domain) — expected, since the daemon needs to rediscover it from
+   `pluginkit`'s registry.
+5. After the restart, `NSFileProviderManager.add(domain:)` (via the
+   `--add-domain` scripting hook, `KopiaBrowserApp.swift`) stopped
+   completing at all: no domain ever appeared in `fileproviderctl dump`, no
+   error logged anywhere (app log, unified log), even waiting 20+ seconds
+   with the app running in the foreground rather than a short-lived
+   scripting-hook invocation.
+6. In the app's own UI, **two** stale `DomainConfig` entries named "verify"
+   are now visible (ids `BEF7A451-...` — the original domain, whose
+   `NSFileProviderManager.remove` via `--remove-domain-id` never cleaned up
+   the app's own saved config list, see the mechanism note in item 3 above —
+   and `40DF1CD0-...`, minted by this session's re-adds). **Both fail to
+   remove via the UI's remove button**, with error `"remove failed: The
+   application cannot be used right now."`
+
+**Leading hypothesis, not yet confirmed:** restarting `fileproviderd` may
+have also reset the extension's System Settings approval state, landing in
+the same category as the documented first-install case (`runbook.md` §0:
+"macOS 26 shows no approval dialog; domains stay dead... Fix: System
+Settings → General → Login Items & Extensions → Extensions → File Providers
+(ⓘ) → enable KopiaBrowser"). The user was asked to check/toggle that setting;
+not yet confirmed either way in this session.
+
+**To fix, in order:**
+- Confirm/resolve the System Settings approval hypothesis above.
+- Once domain add/remove works again, clean up the two orphaned "verify"
+  entries (likely `--reset-domains`, or a manual edit of the `domains` key
+  under `defaults ... L3UL39T9CD.org.liqui.kopiabrowser`).
+- Re-verify the recursive-delete and error-code-mapping fixes **live**
+  against a genuinely running, current extension — neither has been
+  confirmed end-to-end yet per point 3 above, only via `go test`/`make
+  test-swift`.
+- Consider hardening `make app` (or the Xcode project's build settings) so
+  an incremental build can't silently skip relinking against a changed
+  external archive — this whole incident chain started from that staleness
+  going unnoticed for most of a session.
+- Consider whether `graceful-restart-path.md`'s "Reload Extension" guidance
+  needs a caveat: if the app is ever launched from a different path than
+  whatever `fileproviderd`/ExtensionKit originally resolved, a graceful
+  reload may keep serving the old path indefinitely (point 2 above) with no
+  visible error — only a full `fileproviderd` restart surfaced it, and that
+  in turn broke domain add/remove (points 5–6). The graceful-restart
+  procedure was designed to avoid exactly the disruption this ended up
+  causing anyway.
+
 **Next steps for whoever picks this up:** reproduce with `pprof`/a memory
 profile attached rather than `kill -9`; check whether `entries_object_id`
 is actually being used by the `membersOfObject` query plan (`EXPLAIN QUERY

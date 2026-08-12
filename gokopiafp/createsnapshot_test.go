@@ -309,7 +309,7 @@ func TestDeleteAndCreate(t *testing.T) {
 
 	// delete a base file
 	delID := registerPath(t, ctx, r, st, latest.RootEntry, "empty.txt")
-	if err := st.Delete(delID); err != nil {
+	if err := st.Delete(delID, false); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 

@@ -39,6 +39,15 @@ const (
 	CodeReadOnly       = "read-only"
 	CodeUnimplemented  = "unimplemented"
 	CodeOpFailed       = "op-failed"
+	// Distinguished from CodeOpFailed (session/ops.go) so Swift maps them to
+	// permanent, non-retryable NSFileProviderError codes instead of the
+	// generic op-failed default (.serverUnreachable) — a 2026-08-11 incident
+	// showed that default causing fileproviderd to treat a deterministic
+	// rejection as transient and retry indefinitely with backoff, which never
+	// resolves on its own and (per Apple's docs) can itself trigger repeated
+	// full reconciliation.
+	CodeNotEmpty      = "not-empty"
+	CodeAlreadyExists = "already-exists"
 	// Distinct open-failure codes so Swift can present actionable messages
 	// (design P8 error paths).
 	CodeBadPassword  = "bad-password"

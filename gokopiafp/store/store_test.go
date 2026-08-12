@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,7 +179,7 @@ func TestDeleteSemantics(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	if err := s.Delete(baseID); err != nil {
+	if err := s.Delete(baseID, false); err != nil {
 		t.Fatalf("Delete(base): %v", err)
 	}
 
@@ -199,7 +200,7 @@ func TestDeleteSemantics(t *testing.T) {
 	localRec, _ := s.Get(localID)
 	contentPath := s.ContentPath(&localRec)
 
-	if err := s.Delete(localID); err != nil {
+	if err := s.Delete(localID, false); err != nil {
 		t.Fatalf("Delete(local): %v", err)
 	}
 
@@ -434,7 +435,7 @@ func TestChildrenOfMergesPendingAndPersisted(t *testing.T) {
 
 	// Deleting a.txt plants a pending tombstone; ChildrenOf must exclude it
 	// even though the persisted children index still has the old entry.
-	if err := s.Delete(aID); err != nil {
+	if err := s.Delete(aID, false); err != nil {
 		t.Fatalf("Delete a.txt: %v", err)
 	}
 
@@ -459,7 +460,8 @@ func TestChildrenOfMergesPendingAndPersisted(t *testing.T) {
 }
 
 // TestDeleteRejectsItemWithChildren exercises the childrenOfLocked-backed
-// guard in Delete: a directory with a registered child can't be deleted.
+// guard in Delete: a directory with a registered child can't be deleted
+// without recursive:true.
 func TestDeleteRejectsItemWithChildren(t *testing.T) {
 	s := hydrated(t, t.TempDir())
 	defer s.Close() //nolint:errcheck
@@ -473,8 +475,178 @@ func TestDeleteRejectsItemWithChildren(t *testing.T) {
 		t.Fatalf("CreateFile: %v", err)
 	}
 
-	if err := s.Delete(dirID); err == nil {
+	err = s.Delete(dirID, false)
+	if err == nil {
 		t.Fatal("Delete of a directory with children succeeded; want error")
+	}
+
+	if !errors.Is(err, ErrHasChildren) {
+		t.Errorf("Delete error = %v, want one wrapping ErrHasChildren (session/ops.go keys its NSFileProviderError.directoryNotEmpty mapping off this)", err)
+	}
+}
+
+// TestRenameRejectsNameCollisionWithErrAlreadyExists and the Create* tests
+// below pin the sentinel identity, not just "an error happened": session/ops.go
+// uses errors.Is against ErrAlreadyExists to choose CodeAlreadyExists over the
+// generic CodeOpFailed, so a plain errors.Errorf here would silently fall back
+// to the (buggy, non-retryable-treated-as-transient) default mapping.
+func TestRenameRejectsNameCollisionWithErrAlreadyExists(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	if _, err := s.CreateDir(RootID, "taken", 0o755, time.Now()); err != nil {
+		t.Fatalf("CreateDir taken: %v", err)
+	}
+
+	moverID, err := s.CreateDir(RootID, "mover", 0o755, time.Now())
+	if err != nil {
+		t.Fatalf("CreateDir mover: %v", err)
+	}
+
+	err = s.Rename(moverID, RootID, "taken")
+	if err == nil {
+		t.Fatal("Rename onto an occupied name succeeded; want error")
+	}
+
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("Rename error = %v, want one wrapping ErrAlreadyExists", err)
+	}
+}
+
+func TestCreateDirRejectsNameCollisionWithErrAlreadyExists(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	if _, err := s.CreateDir(RootID, "dup", 0o755, time.Now()); err != nil {
+		t.Fatalf("first CreateDir: %v", err)
+	}
+
+	_, err := s.CreateDir(RootID, "dup", 0o755, time.Now())
+	if err == nil {
+		t.Fatal("second CreateDir of the same name succeeded; want error")
+	}
+
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("CreateDir error = %v, want one wrapping ErrAlreadyExists", err)
+	}
+}
+
+func TestCreateFileRejectsNameCollisionWithErrAlreadyExists(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	if _, err := s.CreateFile(RootID, "dup.txt", strings.NewReader("a"), 0o644, time.Now()); err != nil {
+		t.Fatalf("first CreateFile: %v", err)
+	}
+
+	_, err := s.CreateFile(RootID, "dup.txt", strings.NewReader("b"), 0o644, time.Now())
+	if err == nil {
+		t.Fatal("second CreateFile of the same name succeeded; want error")
+	}
+
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("CreateFile error = %v, want one wrapping ErrAlreadyExists", err)
+	}
+}
+
+// TestDeleteRecursivePurgesRegisteredSubtree exercises the fileproviderd
+// scenario behind the "pi-game-boy" incident: recursive:true must remove a
+// directory that has registered clean, dirty, and nested-directory children
+// — release their delta content, drop their records/child-index entries
+// outright (no per-descendant tombstones), and plant exactly one tombstone
+// for the deleted directory itself at its base placement.
+func TestDeleteRecursivePurgesRegisteredSubtree(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	dirID, err := s.Register(RootID, []byte(`{"name":"d","type":"d","obj":"kdir"}`))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	cleanID, err := s.Register(dirID, []byte(`{"name":"clean.txt","type":"f","obj":"kclean"}`))
+	if err != nil {
+		t.Fatalf("Register clean.txt: %v", err)
+	}
+
+	dirtyID, err := s.CreateFile(dirID, "dirty.txt", strings.NewReader("edited"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile dirty.txt: %v", err)
+	}
+
+	dirtyRec, _ := s.Get(dirtyID)
+	dirtyContentPath := s.ContentPath(&dirtyRec)
+
+	nestedID, err := s.CreateDir(dirID, "nested", 0o755, time.Now())
+	if err != nil {
+		t.Fatalf("CreateDir nested: %v", err)
+	}
+
+	if _, err := s.CreateFile(nestedID, "grandchild.txt", strings.NewReader("g"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile grandchild.txt: %v", err)
+	}
+
+	if err := s.Delete(dirID, true); err != nil {
+		t.Fatalf("recursive Delete: %v", err)
+	}
+
+	if _, ok := s.ChildID(RootID, "d"); ok {
+		t.Error("deleted directory still resolves under its parent")
+	}
+
+	if ts := s.TombstonesUnder(RootID); !ts["d"] {
+		t.Error("no tombstone masking the deleted directory")
+	}
+
+	for name, id := range map[string]string{"clean.txt": cleanID, "dirty.txt": dirtyID, "nested": nestedID} {
+		if _, ok := s.Get(id); ok {
+			t.Errorf("descendant %q record still present after recursive delete", name)
+		}
+	}
+
+	if _, err := os.Stat(dirtyContentPath); !os.IsNotExist(err) {
+		t.Errorf("dirty descendant's delta content not released: %v", err)
+	}
+
+	// Only one tombstone (for "d" itself) should exist — descendants are
+	// purged outright, not individually tombstoned.
+	if n := s.DirtyCount(); n != 1 {
+		t.Errorf("modified-set size after recursive delete = %d, want 1 (just the tombstone)", n)
+	}
+}
+
+// TestDeleteRecursiveOnLocalOnlyDirectory covers a directory that was never
+// snapshotted at all (Base == nil): recursive delete must purge its
+// registered children and then remove the directory's own record outright
+// (no tombstone — there is no base entry to mask).
+func TestDeleteRecursiveOnLocalOnlyDirectory(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	dirID, err := s.CreateDir(RootID, "local-dir", 0o755, time.Now())
+	if err != nil {
+		t.Fatalf("CreateDir: %v", err)
+	}
+
+	childID, err := s.CreateFile(dirID, "child.txt", strings.NewReader("x"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	if err := s.Delete(dirID, true); err != nil {
+		t.Fatalf("recursive Delete: %v", err)
+	}
+
+	if _, ok := s.Get(dirID); ok {
+		t.Error("local-only directory record still present after recursive delete")
+	}
+
+	if _, ok := s.Get(childID); ok {
+		t.Error("child record still present after recursive delete")
+	}
+
+	if ts := s.TombstonesUnder(RootID); ts["local-dir"] {
+		t.Error("local-only directory left a tombstone; it has no base entry to mask")
 	}
 }
 

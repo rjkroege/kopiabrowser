@@ -107,6 +107,23 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        // Scripting hook: register a domain against the already-connected
+        // repository (config/cache/credentials untouched) without the UI —
+        // the non-interactive counterpart to runbook.md §6's "re-add the
+        // domain in the app" step after a reset, which previously had no
+        // scripted equivalent.
+        //   open KopiaBrowser.app --args --add-domain <displayName> <source> [--read-only]
+        if let i = args.firstIndex(of: "--add-domain"), i + 2 < args.count {
+            let displayName = args[i + 1]
+            let source = args[i + 2]
+            let readOnly = args.contains("--read-only")
+            let model = DomainModel()
+
+            Task { @MainActor in
+                model.addDomain(displayName: displayName, source: source, readOnly: readOnly)
+            }
+        }
+
         // Scripting hook (used by acceptance checks and tools/e2e.sh):
         // launch with --add-test-domain to connect the P0 test repository
         // and register a domain for it without UI interaction.

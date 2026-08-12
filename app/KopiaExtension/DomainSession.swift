@@ -162,8 +162,13 @@ final class DomainSession {
         return r.item
     }
 
-    func deleteItem(_ itemID: String) throws {
-        try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: ["itemID": itemID])
+    struct DeleteArgs: Encodable {
+        let itemID: String
+        var recursive: Bool = false
+    }
+
+    func deleteItem(_ itemID: String, recursive: Bool) throws {
+        try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: DeleteArgs(itemID: itemID, recursive: recursive))
     }
 
     /// Grafts a historical (`snap:`) item into the mutable top at its original

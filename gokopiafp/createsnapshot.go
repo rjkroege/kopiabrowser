@@ -3,6 +3,7 @@ package gokopiafp
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"time"
 
@@ -41,6 +42,11 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 	si, err := snapshot.ParseSourceInfo(source, "", "")
 	if err != nil {
 		return SnapshotResult{}, errors.Wrapf(err, "parsing source %q", source)
+	}
+
+	for _, rec := range st.ModifiedRecords() {
+		log.Printf("[snapshot] modified going into upload (trigger=%s): id=%q type=%q parent=%q name=%q dirty=%v tombstone=%v",
+			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
 	}
 
 	root, ov, err := BuildOverlay(r.upload, st)
@@ -232,6 +238,8 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 				// An ancestor directory isn't in this snapshot: rec was created or
 				// renamed after the overlay was frozen. Leave it dirty for the next
 				// snapshot instead of aborting the whole commit.
+				log.Printf("[snapshot] commit skip (ancestor not in tree): id=%q type=%q parent=%q name=%q: %v",
+					rec.ID, rec.Type, rec.ParentID, rec.Name, err)
 				skipped++
 
 				continue
@@ -242,7 +250,10 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 
 		j, ok := siblings[rec.Name]
 		if !ok {
-			skipped++ // same case at the leaf
+			// same case at the leaf
+			log.Printf("[snapshot] commit skip (not found among siblings): id=%q type=%q parent=%q name=%q",
+				rec.ID, rec.Type, rec.ParentID, rec.Name)
+			skipped++
 
 			continue
 		}

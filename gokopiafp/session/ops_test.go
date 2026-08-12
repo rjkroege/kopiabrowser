@@ -434,11 +434,13 @@ func TestOpItemModifyErrors(t *testing.T) {
 		"args": map[string]any{"itemID": root["README.txt"].ID, "contentPath": "/no/such/path"},
 	}, CodeOpFailed)
 
-	// Renaming onto an existing sibling name collides.
+	// Renaming onto an existing sibling name collides — a permanent rejection,
+	// so it rides CodeAlreadyExists rather than the generic CodeOpFailed (see
+	// TestOpItemModifyRenameAlreadyExistsCode for the store-level regression).
 	callExpectError(t, m, map[string]any{
 		"op": "item.modify", "handle": handle,
 		"args": map[string]any{"itemID": root["README.txt"].ID, "newName": "empty.txt"},
-	}, CodeOpFailed)
+	}, CodeAlreadyExists)
 
 	// Content on a directory item: UpdateContent's "not a file" branch. Give it
 	// a real, openable file so the failure is UpdateContent's type check, not
@@ -489,8 +491,117 @@ func TestOpItemDeleteErrors(t *testing.T) {
 		"args": map[string]any{"parentID": created.Item.ID, "name": "child.txt", "type": "d"},
 	})
 
+	// Distinct from generic op-failed: the framework maps this to a permanent
+	// NSFileProviderError.directoryNotEmpty rather than a transient one, so it
+	// must ride its own code (documents/runbook.md, the "pi-game-boy" incident).
 	callExpectError(t, m, map[string]any{
 		"op": "item.delete", "handle": handle,
 		"args": map[string]any{"itemID": created.Item.ID},
-	}, CodeOpFailed)
+	}, CodeNotEmpty)
+}
+
+// TestOpItemCreateAlreadyExistsCode verifies a name-collision create is
+// reported as CodeAlreadyExists, not the generic CodeOpFailed — Swift maps it
+// to the permanent NSFileProviderError.filenameCollision rather than the
+// op-failed default (.serverUnreachable), which would otherwise tell
+// fileproviderd to retry a request that can never succeed unchanged.
+func TestOpItemCreateAlreadyExistsCode(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "dup", "type": "d"},
+	})
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "dup", "type": "d"},
+	}, CodeAlreadyExists)
+}
+
+// TestOpItemModifyRenameAlreadyExistsCode is the same regression for the
+// rename path (Store.Rename hits the identical ErrAlreadyExists).
+func TestOpItemModifyRenameAlreadyExistsCode(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "taken", "type": "d"},
+	})
+
+	res := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "mover", "type": "d"},
+	})
+
+	var created struct {
+		Item Item `json:"item"`
+	}
+
+	if err := json.Unmarshal(res, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": created.Item.ID, "newName": "taken"},
+	}, CodeAlreadyExists)
+}
+
+// TestOpItemDeleteRecursive is the op-level regression for the
+// "pi-game-boy" incident: fileproviderd asks us to delete a directory with
+// registered children and expects recursive semantics
+// (NSFileProviderDeleteItemOptions.recursive), not an outright rejection.
+func TestOpItemDeleteRecursive(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	res := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "recursive-dir", "type": "d"},
+	})
+
+	var created struct {
+		Item Item `json:"item"`
+	}
+
+	if err := json.Unmarshal(res, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	childRes := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": created.Item.ID, "name": "child.txt", "type": "d"},
+	})
+
+	var child struct {
+		Item Item `json:"item"`
+	}
+
+	if err := json.Unmarshal(childRes, &child); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without recursive, still rejected (regression guard for the non-recursive path).
+	callExpectError(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": created.Item.ID},
+	}, CodeNotEmpty)
+
+	call(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": created.Item.ID, "recursive": true},
+	})
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.get", "handle": handle,
+		"args": map[string]any{"itemID": created.Item.ID},
+	}, CodeNotFound)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.get", "handle": handle,
+		"args": map[string]any{"itemID": child.Item.ID},
+	}, CodeNotFound)
 }
