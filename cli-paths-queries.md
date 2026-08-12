@@ -71,3 +71,12 @@ all found in:
 	...
 ```
 
+## 4. kopia-paths ls -0 for xargs -0
+
+Many paths contain inconvenient characters. Modify `kopia-paths ls` to take
+a `-0` flag where the paths are separated by NUL as described for input to
+the xargs command (man xargs, the -0 flag) so that:
+
+```
+kopia-paths ls --canon moviez -0 -v * | xargs -0 ...blah...
+```

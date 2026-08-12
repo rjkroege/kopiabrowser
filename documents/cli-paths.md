@@ -222,6 +222,13 @@ Both are the same grouping operation over the same index, scoped differently
   "needs to be filed" list. `--canon` is mutually exclusive with
   `--source`/`--prefix`/`-w` (it's a different operating mode, not a
   listing filter); `-v` without `--canon` is an error.
+- **NUL-separated output** (`cli-paths-queries.md` item 4): `ls -0` (any
+  mode except `--json`/`-w`) terminates each output record with `\0` instead
+  of `\n`, matching `xargs -0`/`find -print0`'s convention — mount paths can
+  legally contain characters (newlines, etc.) that break newline-delimited
+  parsing. Typical use: `kopia-paths ls --canon moviez -0 -v *.mkv | xargs
+  -0 ...`. Mutually exclusive with `--json` (already newline-delimited
+  ndjson) and `-w` (grouped, header-bearing output, not a flat record list).
 
 **Open question carried over from the original coverage proposal**: could
 the same source ever be imported into two different `DomainConfig`s (allowed
@@ -460,6 +467,7 @@ fakes).
 | §6 | `report coverage` (`--by`, `--only-partial`, `--missing-from`) | **Done** | `pathsindex/coverage.go` |
 | §6 | `ls --prefix` + "stored elsewhere" | **Done**, plus `-w` (2026-08-10, `cli-paths-queries.md` item 3) to spell out every place instead of just a count, grouping listed files by shared source set (revised same day after the exact-`(source,path)` version turned out to only ever collapse a single-file listing), and `ls --canon <prefix> [-v] FILE...` (2026-08-10, item 2) for "is there another copy of this file in the right place" against explicit file arguments rather than a `--prefix`-scoped listing | `pathsindex/ls.go`, `pathsindex/canon.go`, `cmd/kopia-paths/cmd_ls.go`, `cmd/kopia-paths/infer.go` (`resolveArgToSourcePath`) |
 | §6 | domain-vs-source open question | Resolved as design decision (group by `source`); the `--app-group` display-name flag it proposed was **not** built | — |
+| §6 | `ls -0` NUL-separated output | **Done** (2026-08-12, `cli-paths-queries.md` item 4); rejects combination with `--json`/`-w` | `cmd/kopia-paths/cmd_ls.go` |
 | §7 | CWD/FileProvider-mount prefix inference | **Done**, for `ls`, `report duplicates`, and `report coverage`'s `--missing-from`; the `.snapshots/<ts>/` → `--manifest` stretch goal is still not implemented. Source/prefix inference alone wasn't enough to make §8's bare `cd <mount> && kopia-paths ls` example actually work: `resolveCache` still required an explicit `--cache`/`--config` even inside a recognized mount. Fixed by having `resolveCache` fall back to the sole cache file under `pathsindex.DefaultCacheDir()` when both are omitted and exactly one repository has ever been indexed on the machine (report/ls never need the live repository, only its already-built cache); 0 or 2+ candidates still requires an explicit flag rather than guessing | `cmd/kopia-paths/infer.go`, `cmd/kopia-paths/main.go` (`resolveCache`, `defaultCacheCandidates`) |
 | §8 | Example invocations | All work, including the two that depend on §7 | — |
 | §9 | Command location | **Done**, at the corrected path | `gokopiafp/cmd/kopia-paths/` |
