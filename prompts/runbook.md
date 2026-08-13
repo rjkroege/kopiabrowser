@@ -45,11 +45,11 @@ into the kopia repo. Observed cost on a domain with ~100k items: **~11 hours**
 before it settled, during which the mount looked disconnected even though
 the extension was alive the whole time (see `fileproviderctl dump`,
 `+ reconciliation (N entries)` / `+ stream reset:`). Full incident and root
-cause: `graceful-restart-path.md`.
+cause: `prompts/025-graceful-restart-path.md`.
 
 If a storm happens again, `tools/statsview.sh <extension.log> opcalls` is the
 diagnostic for whether `dir.enumerate`'s repo-read cache
-(`kopia-repo-backed-index.md`) is doing its job: expect `dir.enumerate`/`cache`
+(`prompts/005-dir-enumerate-cache.md`) is doing its job: expect `dir.enumerate`/`cache`
 to dominate over `dir.enumerate`/`repo` once the storm re-walks directories it
 already fully listed before. If `item.get` calls dominate instead, the cache
 doesn't touch the bottleneck — see that doc's Step 0.
@@ -71,7 +71,7 @@ This calls `NSFileProviderManager.disconnect(reason:options:.temporary)` then
 the extension is going away on purpose instead of letting it infer a crash.
 **Not yet empirically confirmed to avoid the stream-reset fallback** — verify
 with `fileproviderctl dump` before relying on it; see
-`graceful-restart-path.md`'s "Open questions."
+`prompts/025-graceful-restart-path.md`'s "Open questions."
 
 ### Release build (`make release`)
 
@@ -125,7 +125,7 @@ $CONTAINER/
     store/prefetch/prefetch.bbolt  # region bookkeeping for the read cache below
     store/prefetch/<itemID>        # sparse cache file per resident item, one
                                     # per clean file content.ensure has touched
-                                    # (fetchPartialContents.md); LRU-capped at
+                                    # (prompts/018-prefetch-cache.md); LRU-capped at
                                     # 64 resident files by default
 ```
 
@@ -135,7 +135,7 @@ overlay-drain machinery (§4) so a bug in the read-cache can't affect
 upload/dirty bookkeeping. It's a pure accelerator: holds bytes pulled from the
 kopia repo ahead of being asked, distinct from and in addition to whatever
 FileProvider's own materialized copy under `~/Library/CloudStorage/…` holds
-(fetchPartialContents.md explains the relationship). Survives a graceful
+(prompts/018-prefetch-cache.md explains the relationship). Survives a graceful
 extension reload like everything else under `domains/<id>/`; wiped, with no
 extra code, by the existing domain-removal cleanup (§6).
 
@@ -243,7 +243,7 @@ fixture showed our own code (repo read + FFI + scratch file) at ~30 ms
 median per block, and **~640 ms of dead time between one request's `done`
 and the next request's `start`** — i.e. almost all the time was outside
 `Extension.swift`/`gokopiafp` entirely, in `fileproviderd`'s per-block
-request cadence. `content.ensure`/the prefetch cache (`fetchPartialContents.md`,
+request cadence. `content.ensure`/the prefetch cache (`prompts/018-prefetch-cache.md`,
 `gokopiafp/prefetch/`) is the fix: it collapses many small aligned requests
 into far fewer real repository round trips by answering each request with a
 generous, already-materialized region instead of exactly what was asked.
@@ -284,7 +284,7 @@ old and new `(parentID, name)`, whether the moved record's old placement got
 tombstoned, and (for directories) `enumeratedAt` — an empty value means the
 moved directory's children were **never faulted in from the base snapshot**
 (the "not reified locally" case), which is the scenario under suspicion for
-lost moves as of 2026-08-11 (see `kopia-repo-backed-index.md` for what
+lost moves as of 2026-08-11 (see `prompts/005-dir-enumerate-cache.md` for what
 `enumeratedAt` means). `item.create`/`item.delete` log similarly, which is
 how to tell a real `modifyItem` call apart from a `deleteItem`+`createItem`
 pair Finder might issue instead for some move.
@@ -310,7 +310,7 @@ log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info \
 
 **Root cause found, 2026-08-11 (the "pi-game-boy" incident): not a store bug
 at all.** Live-reproduced against `KopiaBrowser-verify` while it was mid
-reconciliation storm (`kopia-repo-backed-index.md`): a Finder move of a
+reconciliation storm (`prompts/005-dir-enumerate-cache.md`): a Finder move of a
 large, already-registered directory triggered **zero** `createItem`/
 `modifyItem`/`deleteItem` calls into the extension (confirmed via the
 logging above, both sides) — the move never reached our write path at all.
@@ -539,7 +539,7 @@ go run ./cmd/kvdump -store … -meta
   `tombstone` (masks a deleted/renamed-away base entry), `base` (the kopia
   DirEntry JSON, placeholder-compatible), `gen` (content generation),
   `enumeratedAt` (directories only — the Base ObjectID this directory's
-  children were last fully registered at; `kopia-repo-backed-index.md`).
+  children were last fully registered at; `prompts/005-dir-enumerate-cache.md`).
   When `enumeratedAt` equals the ObjectID inside `base`, `dir.enumerate`
   serves that directory entirely from `children`/`items` and skips a live
   repo `ReadDir` — the mechanism that keeps a reconciliation replay of an
@@ -556,13 +556,13 @@ go run ./cmd/kvdump -store … -meta
 
 ## 4.1. Content/path index (`kopia-paths`)
 
-Standalone tool (`cli-paths.md`, merged `cli-domain-list.md`): a local
+Standalone tool (`prompts/028-kopia-paths-cli.md`): a local
 SQLite index over one or more kopia snapshot sources, reporting content
 duplicates and cross-source coverage. Lives at `gokopiafp/cmd/kopia-paths`
 (same convention as `kvdump` above) — **not** `tools/cmd/kopia-paths` as
-first sketched in `cli-paths.md`/`cli.md`, since a package outside the
+first sketched, since a package outside the
 `gokopiafp` module root can't be built with `cd gokopiafp && go build
-./../tools/...`; both docs are corrected to match. Read-only against the
+./../tools/...`; the doc above is corrected to match. Read-only against the
 repository (`gokopiafp.OpenRepository`, like `kvdump` against the store) and
 never touches `store.bbolt` or `store/prefetch/`.
 
@@ -630,8 +630,8 @@ Current kinds and fields:
 | `poll` | `count`, `added`, `removed`, `ms`, `time` — one per manifest poll |
 | `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
 | `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
-| `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `fetchPartialContents.md`) |
-| `op` | `op:"item.get"\|"dir.enumerate"`, `source:"cache"\|"repo"` (`dir.enumerate` only) — one per dispatched call; `kopia-repo-backed-index.md` Step 0/4. Count `dir.enumerate`/`repo` vs `dir.enumerate`/`cache` lines during a reconciliation replay to confirm the index is actually being hit; compare total `item.get` vs `dir.enumerate` volume to see which op dominates a given storm (Step 0's decision gate) |
+| `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `prompts/018-prefetch-cache.md`) |
+| `op` | `op:"item.get"\|"dir.enumerate"`, `source:"cache"\|"repo"` (`dir.enumerate` only) — one per dispatched call; `prompts/005-dir-enumerate-cache.md` Step 0/4. Count `dir.enumerate`/`repo` vs `dir.enumerate`/`cache` lines during a reconciliation replay to confirm the index is actually being hit; compare total `item.get` vs `dir.enumerate` volume to see which op dominates a given storm (Step 0's decision gate) |
 
 **Per-kind aggregation is not in production.** The `stats.get` FFI op is a
 placeholder that returns no aggregates: the app-UI summary it will feed (design
@@ -692,8 +692,8 @@ rm -rf "$CONTAINER/domains/<domain-id>"
   `NSFileProviderManager.remove` directly by identifier, rather than going
   through `getDomainsWithCompletionHandler` (which does not reliably list a
   domain fileproviderd registered speculatively rather than via `.add()` —
-  see open-work.md issue 3 and the `KopiaBrowser-Ghost` incident it
-  describes). Find `<domain-id>` for a broken/orphaned domain via
+  see `prompts/004-stray-ghost-domain.md` and the `KopiaBrowser-Ghost`
+  incident it describes). Find `<domain-id>` for a broken/orphaned domain via
   `fileproviderctl dump | grep -A2 "^domain:"` under the
   `org.liqui.kopiabrowser.provider` section — identifiers there are
   obfuscated (`X{N}Y` = first/last char shown, `N` hidden chars between), so
@@ -715,7 +715,7 @@ make clean
   `kfp_set_event_callback`); ops and shapes: `design.md` §3-Q2, implementation
   `gokopiafp/session/` (unit-tested there), cgo shim `gokopiafp/ffi/ffi.go`
   (symbol semantics documented in its package comment). `content.ensure`
-  (`fetchPartialContents.md`) is the newest `kfp_call` op — the sparse-region
+  (`prompts/018-prefetch-cache.md`) is the newest `kfp_call` op — the sparse-region
   cache added zero new C symbols, per design.md §3-Q2's "growth adds ops, not
   symbols" ABI stance.
 - `kfp_call` error envelope: `{"error":{"code":…,"message":…}}` with codes

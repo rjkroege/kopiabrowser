@@ -1,7 +1,7 @@
 ---
 id: 001
 title: Reorganize prompts/ into one issue file per work item, per always.md
-status: backlog
+status: in-progress
 priority: high
 type: refactor
 created: 2026-08-12
@@ -14,156 +14,131 @@ tags: [meta, prompts, process]
 Adopt the `prompts/always.md` scheme for real: one markdown file per unit of
 work, each with the standard frontmatter and the five required sections, so
 that a clean-context work item can find exactly one file to read instead of
-guessing which of 16 sprawling, mixed-status documents to open.
+guessing which of a dozen-plus sprawling, mixed-status documents to open.
 
 ## Context
 
-`prompts/` currently holds 16 files (excluding `always.md`, `design.md`,
-`runbook.md`) that predate the new scheme. They mix several things in one
-document: multi-topic backlogs (`open-work.md`, `more-issues.md`), design
-proposals with embedded status trackers (`cli-paths.md`,
-`kopia-repo-backed-index.md`), narrowly-scoped proposals that are effectively
-done (`graceful-restart-path.md`), and documents that are pure history,
-already superseded by a later doc (`basicdesign.md`, `cli.md`,
-`cli-domain-list.md`). None have frontmatter. `always.md` itself is also
-incomplete: it tells the agent to "read the contents of prompts/* to
-understand where we are" (expensive and about to get worse once this split
-multiplies 16 files into ~40+) and it asks to "persist an ongoing list of
-[narsil/mq] skills" without saying where that list lives.
+`prompts/` held 16 files (excluding `always.md`, `design.md`, `runbook.md`)
+that predated the new scheme, mixing multi-topic backlogs, design proposals
+with embedded status trackers, and documents that were pure history already
+superseded by a later doc. This issue is the meta work-item that got
+`prompts/` into the target shape, on branch `better-prompts`, uncommitted
+pending user review.
 
-This issue is the meta work-item that gets `prompts/` into the target shape.
-It should not itself do the rewriting yet — steps 1-3 below are proposals for
-review; step 4 is the checkpoint; step 5 is the actual execution, done only
-after sign-off.
+**User adjustments to the original proposal (this pass):**
+- Pull the Makefile-bundling proposal out of `cli.md` into its own issue
+  ([[031-bundle-kopia-paths-into-release-app]]) rather than letting it
+  vanish when `cli.md` is archived.
+- Merge `cli.md` into the `cli-paths.md` umbrella (its origin/history is now
+  folded into [[028-kopia-paths-cli]]'s Context section) rather than giving
+  it any separate file.
 
 ## Task
 
-### 1. Add preamble text to `always.md`
+### 1. Preamble text in `always.md` — done
 
-Problem: "read the contents of prompts/* to understand where we are" is fine
-today (16 files) but won't scale once each work item is its own file — a
-clean-context agent shouldn't have to read 40 files to start one task, and
-per-file reading lists (several files currently open with their own "Reading
-list" section pointing at `design.md`/`runbook.md` sections) would otherwise
-be duplicated across every split-out issue file.
+The user added the proposed preamble verbatim (before this issue's
+execution pass started): read `design.md`/`runbook.md` in full before any
+issue, read nothing else in `prompts/*` unless pointed there, and every
+split-out issue's Context section states its own specific cross-references.
 
-Proposed replacement text for that bullet in `always.md`:
+### 2. `mq`/narsil skills guidance — done
 
-> - before starting any issue, read `prompts/design.md` in full (architecture
->   ground truth) and `prompts/runbook.md` in full (build/ops procedures and
->   recovery commands). Then read only the current issue's own file, plus any
->   files it explicitly cross-references.
-> - do not read the rest of `prompts/*` unless the issue file tells you to —
->   each issue file is self-contained by design.
+- `prompts/skills-mq.md` created, seeded with the concrete `mq` findings
+  from the proposal pass (`.h`, `.h1`, `-F json`, `.yaml` for frontmatter;
+  the still-unsolved in-place frontmatter-edit idiom flagged as an open
+  item, not blocking).
+- `prompts/skills-narsil.md` created as an empty running list (this pass
+  didn't need code search, so nothing to seed yet).
+- `always.md`'s two "persist an ongoing list" bullets now point at these
+  two files by name.
 
-This also means every split-out issue file's "Context" section should state
-its own specific cross-references (e.g. "see design.md §5.1") rather than
-repeating a generic reading list, since `design.md`/`runbook.md` are now
-always read.
+### 3. Division of the 16 files — done, executed
 
-### 2. Add `mq` guidance to `always.md`
+Actual mapping used (verified against the current code/test state per
+file, not just the source doc's prose — several statuses differ from the
+original proposal's guesses because reading each file in full surfaced
+things a title-only skim couldn't):
 
-Findings so far (to seed the skills list — exact placement decided in step
-4/5, proposed as a new `prompts/skills-mq.md`, mirroring a `skills-narsil.md`
-for the existing narsil bullet, both referenced from `always.md`):
+| Source file | Disposition |
+|---|---|
+| `basicdesign.md` | Archived, deleted. Confirmed to be the literal seed prompt for `design.md`. |
+| `cli.md` | Archived, deleted. Folded into [[028-kopia-paths-cli]]'s Context; its unimplemented Makefile proposal pulled out to [[031-bundle-kopia-paths-into-release-app]] per this pass's adjustment. |
+| `cli-domain-list.md` | Archived, deleted. Folded into [[028-kopia-paths-cli]]'s Context. |
+| `cli-paths.md` | → [[028-kopia-paths-cli]] (umbrella, done), [[029-kopia-paths-summary-tables]] (backlog), [[030-kopia-paths-phase2-auth]] (backlog), [[031-bundle-kopia-paths-into-release-app]] (backlog). |
+| `cli-paths-queries.md` | → [[032-kopia-paths-command-reference]]. **One** issue, not five — every item was already resolved and cross-referenced in `cli-paths.md`'s own implementation-status table; splitting further would have duplicated that tracking. |
+| `fetch-contents.md` | → [[014-shell-ops-slow-against-nonreified-files]] (done — its "remaining work" pointer target, [[018-prefetch-cache]], shipped and was live-confirmed). |
+| `fetchPartialContents.md` | Folded into [[018-prefetch-cache]] (its as-built design doc, not a separate issue), deleted. |
+| `fileproviderd-runs-forever.md` | → [[019-fileproviderd-runs-forever]] (backlog — open questions genuinely unresolved). |
+| `followup.md` | → [[020-finder-remove-download]]…[[024-initial-connect-progress]] (P0–P4). All five confirmed **done** by reading the actual code (`TabView`, `isUploaded`/`isUploading`, `connect.stage` events, per-chunk progress all present) — the original proposal guessed these were still-live proposals; they weren't. |
+| `graceful-restart-path.md` | → [[025-graceful-restart-path]] (done). |
+| `kopia-repo-backed-index.md` | Merged with `open-work.md` issue 4 into [[005-dir-enumerate-cache]] (in-progress), as planned. **Additionally split out [[006-item-get-dominates-storm-call-volume]]** (backlog) — a live 2026-08-11 finding in this doc (item.get, not dir.enumerate, dominates a real storm) that the original proposal's table didn't anticipate, since it postdates a title-only read. |
+| `more-issues.md` | → [[010-trash-folder-explained]]…[[013-release-target-keychain-icloud-auth]] (4 issues, as planned). |
+| `more-swift-tests.md` | → [[026-swift-test-coverage-70-percent]] (done) + [[027-stats-get-real-aggregation]] (backlog). **Two** issues, not the original proposal's guessed ~7 — the doc's own header ("Status: P1–P5 implemented") made clear only §6 (Go introspection) is still open; the staged P1–P5 sections are one finished body of work, not independent backlog items. |
+| `open-work.md` | → [[002-test-suite-clobbered-shared-kopia-config]]…[[009-verify-domain-broken-after-restart]], 8 issues (7 original numbered issues, with #4 merging into [[005-dir-enumerate-cache]] and splitting off [[006-item-get-dominates-storm-call-volume]] as above). |
+| `perf-improvement.md` | → [[015-store-lock-invariant-explicit]]…[[018-prefetch-cache]] (4 issues). All four confirmed **done** — the doc's own header already said so ("Status: all three implemented" / "#4 ... implemented"). |
+| `better-testing.md` | → [[033-fake-repo-interleaved-test]] (done — confirmed via `gokopiafp/session/fakerepo_test.go` and `interleaved_test.go` matching the proposal almost exactly). |
 
-- `mq '.h' <file>` — dump all headings (any depth) as `#`-prefixed lines.
-  Good for verifying a file's section structure matches the required
-  Goal/Context/Task/Acceptance criteria/Notes schema, and for building a
-  table of contents.
-- `mq '.h1' prompts/*.md` — one-line title index across every issue file at
-  once (useful for a future "list all issues" report).
-- `mq -F json '.' <file>` — full AST dump; frontmatter shows up as a node
-  with `"type": "Yaml"`.
-- `mq '.yaml' <file>` — extract just the frontmatter block as text.
-- `mq -U ...` (`--update`/`--in-place`) exists for rewriting a file in place,
-  but I have **not** yet found the correct query to select-and-replace just
-  the frontmatter block (`is_yaml()` is not a real function; guessed syntax
-  failed). Open item for step 5: either find the right mq idiom for editing
-  a single frontmatter field, or explicitly scope mq to *read-side*
-  querying/reporting and do frontmatter edits with the normal Edit tool.
-  Don't block the rewrite on this — resolve it opportunistically while doing
-  step 5's mechanical edits.
-- `.h1, .h2` (comma-separated selectors) is not valid syntax — use separate
-  invocations or `.h` for "any heading".
+Final count: **32 new issue files** (002–033), replacing all 16 source
+files (11 deleted outright as fully split or archived, 5 more deleted after
+folding: `fetchPartialContents.md` and `kopia-repo-backed-index.md` into
+existing issues, `basicdesign.md`/`cli.md`/`cli-domain-list.md` as pure
+archive). Numbering continues sequentially from this issue (`001`).
 
-### 3. Proposed division of the 16 files
+### 4. Sign-off — pending, via branch review
 
-| Source file | Proposal | Est. issues |
-|---|---|---|
-| `basicdesign.md` | Archive, no issue file. It's the literal seed prompt that produced `design.md`; content is fully superseded. | 0 |
-| `cli.md` | Archive, no issue file. Explicitly says its two proposals "were merged into" `cli-paths.md`/`cli-domain-list.md`. **Exception:** item 4's Makefile-bundling proposal (`kopia-paths` into the release app `Resources/`) does **not** appear implemented (`grep kopia-paths Makefile` is empty) — carry that one forward as a real backlog issue under the `cli-paths.md` split, not lost. | 1 |
-| `cli-domain-list.md` | Archive, no issue file. Explicitly superseded by `cli-paths.md` (says so in its own title/body). | 0 |
-| `cli-paths.md` | Split: one umbrella issue for the shipped `kopia-paths` tool (status mostly done, becomes Context/Notes), plus separate backlog issues for each row still marked "Not implemented" in its own §"Implementation status" table (e.g. §12 Phase 2, §11 scaling). | ~3 |
-| `cli-paths-queries.md` | Split into one issue per numbered ask (report duplicates, "teiichi", `ls -w`, collapse output, `ls -0`). Several look already shipped per recent git log (`-w`, `-0`) — verify against `kopia-paths --help`/source in step 5 and mark `done` accordingly rather than leaving stale `backlog`. | ~5 |
-| `fetch-contents.md` | Close as `done`/superseded — its one issue is already diagnosed and the real remaining work is `perf-improvement.md` #4. Keep as a one-line pointer, don't duplicate. | 0-1 |
-| `fetchPartialContents.md` | Do **not** make a separate issue — this is the design doc for `perf-improvement.md` #4 (the sparse-region read-ahead cache). Fold it in as that issue's Context/Notes so the design and the backlog entry aren't split across two files. | 0 |
-| `fileproviderd-runs-forever.md` | One issue, status backlog (investigation unresolved per its own "Not resolved" note). Distinct from `open-work.md` #6 (different symptom — reconciliation convergence vs. an unscoped query running away) — keep separate. | 1 |
-| `followup.md` | Split cleanly along its existing P0-P4 structure into 5 issues; verify each against the current tree before assigning status (the "Decisions (signed off)" section suggests some were approved/actioned already). | 5 |
-| `graceful-restart-path.md` | One issue, status `done`, with the one unchecked acceptance item ("test-suite isolation for the shared kopia config") noted — possibly a 6th tiny follow-up issue if it's still live and not covered elsewhere. | 1 (+0-1) |
-| `kopia-repo-backed-index.md` | **Merge with `open-work.md` #4** — same work item (dir.enumerate cache), described twice. One issue, status `in-progress` ("implemented, live storm verification still pending" — matches project memory). | 1 |
-| `more-issues.md` | Split its 4 numbered "Issues To Fix/Explain" into 4 issues. #1 and #3 already marked RESOLVED in text → `done`; #2 and #4 need a status check (#4 is explicitly cross-referenced as a blocker by `cli-paths.md` §12). | 4 |
-| `more-swift-tests.md` | Split along its 7 sections/staged plan. Given how many `*Tests.swift` files already cite specific sections of this doc in comments, most are likely `done` already — verify per section in step 5. Section 6 ("Go-side state introspection") is explicitly still deferred. | ~7 |
-| `open-work.md` | Split its 7 numbered issues (`### 1.` … `### 7.`) into 7 issues, 1:1, carrying over each one's own RESOLVED/Unresolved/IMPLEMENTED marker as the new `status`. #4 merges with `kopia-repo-backed-index.md` (see above), so this becomes 6 new files + 1 merge. | 6 |
-| `perf-improvement.md` | Split its 4 numbered backlog items into 4 issues. #4 absorbs `fetchPartialContents.md` as noted above. #1-3 need a status check against current code (bbolt lock discipline, delta-file deletion, read/upload handle separation) before assigning `backlog` vs `done`. | 4 |
-| `better-testing.md` | One issue. Likely `done` — `gokopiafp/session/fakerepo_test.go` and `rebase_fake_test.go` appear to be exactly this proposal's fake-repo/interleaved-mutation test; confirm in step 5. | 1 |
+Per this pass's instructions, execution proceeded directly on branch
+`better-prompts` rather than pausing for a separate confirmation round —
+the user reviews via the branch/diff instead. **Nothing on this branch is
+committed** (explicit instruction: do not commit).
 
-Rough total: **~40 issue files**, replacing 16 documents (plus 3 files
-archived with no replacement and 1 folded into another issue). Exact count
-and numbering finalized during step 5, not fixed here.
+### 5. Execute the rewrite — done
 
-### 4. Get sign-off
-
-Stop here. Do not touch `always.md` or any `prompts/*.md` file beyond this
-one until the division table above (and the `always.md` preamble text in
-step 1) is explicitly approved, amended, or rejected.
-
-### 5. Execute the rewrite
-
-For each source file, per the agreed table:
-
-- Write new file(s) named `NNN-<kebab-slug>.md`, `NNN` continuing the
-  sequence from this issue (`001`).
-- Standard frontmatter (`id`, `title`, `status`, `priority`, `type`,
-  `created`, `updated`, `tags`) and the five required sections.
-- `status` reflects a real check against the current tree/tests, not just
-  the source doc's prose — several files above are marked "verify" rather
-  than a firm status for exactly this reason.
-- `created` preserves the source file's original intent/date where
-  knowable (e.g. from its content or git history via `git log --follow`);
-  `updated` is the rewrite date.
-- Delete (via `git rm`) source files that are fully superseded
-  (`basicdesign.md`, `cli.md`, `cli-domain-list.md`, `fetchPartialContents.md`
-  after folding, `kopia-repo-backed-index.md` after merging).
-- Leave no dangling cross-references: grep the new files for the old
-  filenames afterward.
+All 32 files written with standard frontmatter and the five required
+sections; the 16 source files deleted (via `git rm`) or left untracked as
+new files. `id`/filename convention (`NNN-kebab-slug.md`) established by
+this issue (`001-clean-up-issues.md`) and followed throughout.
+`created`/`updated` dates: `created` approximates each issue's real-world
+origin date (from dates cited in its source doc's text, e.g. incident
+dates, "Status (2026-07-14): implemented" headers), not a fabricated or
+uniform date; `updated` is 2026-08-12 (this rewrite) throughout.
 
 ## Acceptance criteria
 
-- `always.md` has the new preamble bullet (design.md/runbook.md always read;
-  rest of `prompts/*` read only on pointer) and references
-  `skills-mq.md`/`skills-narsil.md` for the ongoing skills lists.
-- `skills-mq.md` and `skills-narsil.md` exist, seeded with the findings in
-  Task §2 (mq) and whatever narsil-mcp usage has been logged so far.
-- The division table in Task §3 has been explicitly agreed (possibly amended)
-  by the user before any file is rewritten.
-- Every one of the 16 source files has been either replaced by ≥1 properly
-  formed issue file, folded into another issue, or deleted as archived —
-  none simply left as-is.
-- No open, unresolved item from any source file is lost — each is traceable
-  to exactly one new issue file's Task section.
-- `grep -rl "documents/\|open-work.md\|more-issues.md\|cli-paths-queries.md"` etc.
-  (the old filenames) across the repo returns nothing outside of the deleted
-  files' own git history.
+- [x] `always.md` has the preamble bullet and points to
+      `skills-mq.md`/`skills-narsil.md`.
+- [x] `skills-mq.md` and `skills-narsil.md` exist.
+- [x] The division table above reflects what was actually executed (with
+      documented deviations from the original guesses, each justified by
+      what reading the full source doc turned up).
+- [x] Every one of the 16 source files has been replaced by ≥1 properly
+      formed issue file, folded into another issue, or deleted as archived.
+- [x] No open, unresolved item from any source file was lost — each is
+      traceable to exactly one new issue file's Task section (including two
+      items — [[006-item-get-dominates-storm-call-volume]] and the
+      Makefile-bundling pull-out — that the original proposal's table
+      hadn't caught).
+- [ ] User review of branch `better-prompts` (this is the outstanding gate
+      before anything here is committed).
 
 ## Notes
 
-- This issue is itself file `001-clean-up-issues.md` — establishing the
-  `NNN-kebab-slug.md` naming convention `always.md` doesn't currently specify.
-- `mq --list` shows no built-in query library beyond `repl`; useful selectors
-  discovered so far are node-type based (`.h`, `.h1`, `.yaml`, `.code`, ...)
-  plus `-F json` for full-fidelity structural dumps. Frontmatter is an AST
-  node of `"type": "Yaml"`, not a distinct top-level construct.
-- Cross-checked every `documents/` → `prompts/` reference already updated in
-  the prior commit (`167e6105`); this rename is unrelated to and precedes
-  this reorganization.
+Two consolidations the original proposal's table got right going in:
+`open-work.md` issue 4 and `kopia-repo-backed-index.md` really were the
+same work item and are now one file
+([[005-dir-enumerate-cache]]). `fetchPartialContents.md` really was
+`perf-improvement.md` #4's design doc and is now folded into
+[[018-prefetch-cache]] rather than duplicated across two files.
+
+Two things the proposal's table got wrong, corrected during execution
+(both because a title/header skim isn't the same as reading the full
+document): `more-swift-tests.md` and `followup.md` were guessed as
+partially-open proposals needing fine-grained splits; both turned out to be
+already fully (or near-fully) shipped, confirmed by reading their own
+status headers and, for `followup.md`, by grepping the actual Swift/Go code
+for the features described.
+
+Still open from the `mq` research in step 2: no working idiom found yet for
+scripted in-place frontmatter edits (`mq -U` with a real query, not
+`is_yaml()`). Not blocking — frontmatter edits went through the normal Edit
+tool throughout this pass.
