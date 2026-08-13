@@ -476,12 +476,56 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 		return err
 	}
 
-	latest, err := s.repo.LatestSnapshot(ctx, s.source)
+	baseManifest := s.st.GetMeta("baseManifest")
+
+	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
 	if err != nil {
 		return err
 	}
 
-	if latest.ID == s.st.GetMeta("baseManifest") {
+	if len(infos) == 0 {
+		return errors.Errorf("no snapshots for source %q", s.source)
+	}
+
+	latest := infos[len(infos)-1]
+
+	if latest.ID == baseManifest {
+		return nil
+	}
+
+	// Guard against prompts/034-rebase-resurrects-deleted-item-after-upload-commit.md:
+	// rebaseToLatest reads "latest" through a logically separate read handle
+	// (design Q4 / gokopiafp/kopiafp.go Refresh) that can still lag an upload
+	// our OWN upload handle already committed — CommitSnapshot purges a
+	// deleted item's tombstone (its only protection against re-registration)
+	// the instant that upload lands, synchronously with advancing
+	// baseManifest. If a poll fetches "latest" before the read handle has
+	// caught up, latest.ID != baseManifest even though baseManifest is
+	// actually the newer of the two, and reconciling against that stale,
+	// older tree would resurrect whatever it just deleted. Only proceed when
+	// the current base is either unknown to this listing (never-yet-rebased
+	// session) or latest is a manifest that comes after it — never rebase
+	// backward.
+	baseIdx := -1
+
+	for i, info := range infos {
+		if info.ID == baseManifest {
+			baseIdx = i
+			break
+		}
+	}
+
+	if baseManifest != "" && baseIdx == -1 {
+		log.Printf("[rebase] skip: base manifest %q not visible via read handle yet (stale read handle); latest seen=%q",
+			baseManifest, latest.ID)
+
+		return nil
+	}
+
+	if baseIdx != -1 && !latest.StartTime.After(infos[baseIdx].StartTime) {
+		log.Printf("[rebase] skip: latest manifest %q (start=%s) is not newer than base %q (start=%s); stale read handle",
+			latest.ID, latest.StartTime, baseManifest, infos[baseIdx].StartTime)
+
 		return nil
 	}
 

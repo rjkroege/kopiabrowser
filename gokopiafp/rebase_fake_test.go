@@ -12,6 +12,7 @@ package gokopiafp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -213,6 +214,68 @@ func TestRebaseTombstoneNotResurrected(t *testing.T) {
 		}
 
 		t.Errorf("tombstoned path reported as newly added: %+v", res.Added)
+	}
+}
+
+// TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit demonstrates the
+// mechanism behind
+// prompts/034-rebase-resurrects-deleted-item-after-upload-commit.md: unlike
+// TestRebaseTombstoneNotResurrected (tombstone still present in the store),
+// once our OWN upload has committed the deletion — which, via
+// store.CommitSnapshot, purges the tombstone the moment it's captured — the
+// tombstone's protection is gone. Rebase itself has no notion of manifest
+// recency: fed a manifest that is actually OLDER than the store's current
+// base (e.g. one a lagging, separately-refreshed read handle still reports
+// as "latest"), it treats the still-present name as a legitimate new
+// external child and resurrects it. This is why the guard belongs one layer
+// up, in session.rebaseToLatest (TestRebaseToLatestDoesNotResurrectAcrossStaleReadHandle),
+// not in this primitive.
+func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.Delete(id, false); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	// Our own upload commits the deletion: root's base advances to the
+	// post-delete tree (3333333333) and, because a.txt's tombstone is in the
+	// modified set, CommitSnapshot purges it — exactly what
+	// gokopiafp/createsnapshot.go's real commit path does.
+	updates := map[string]json.RawMessage{
+		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
+	}
+	if err := st.CommitSnapshot(updates, map[string]uint64{}, "manifest-2"); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	if _, ok := st.Get(id); ok {
+		t.Fatal("test setup invalid: tombstone record should be purged by CommitSnapshot")
+	}
+
+	// A stale read handle still reports the pre-delete manifest (root
+	// 1111111111, still listing a.txt) as "latest" — older than the base
+	// CommitSnapshot already advanced to (3333333333).
+	r := newFakeDirReader()
+	r.set("1111111111", entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-1-stale")
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	newID, resolved := st.ChildID(store.RootID, "a.txt")
+	if !resolved {
+		t.Fatal("expected case not reproduced: Rebase did not resurrect a.txt when fed a stale, older manifest — the hypothesized mechanism does not hold as described")
+	}
+
+	if !contains(res.Added, newID) {
+		t.Errorf("a.txt resolved but wasn't reported in res.Added: %+v", res)
 	}
 }
 

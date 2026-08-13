@@ -75,6 +75,15 @@ type fakeRepo struct {
 	// can assert a repo round trip was (or wasn't) skipped — the regression
 	// guard for prompts/005-dir-enumerate-cache.md's dir.enumerate cache.
 	readDirCalls map[string]int
+
+	// readCeiling, when >= 0, caps ListSnapshotManifests/LatestSnapshot to the
+	// oldest readCeiling (non-culled) snapshots regardless of how many
+	// CreateSnapshot has actually appended — simulating a read handle that
+	// hasn't Refresh()ed past an upload the (logically separate, in
+	// production) upload handle already committed
+	// (prompts/034-rebase-resurrects-deleted-item-after-upload-commit.md).
+	// -1 (default) exposes everything.
+	readCeiling int
 }
 
 func newFakeRepo() *fakeRepo {
@@ -83,7 +92,26 @@ func newFakeRepo() *fakeRepo {
 		dirs:         map[string][][]byte{},
 		culled:       map[string]bool{},
 		readDirCalls: map[string]int{},
+		readCeiling:  -1,
 	}
+}
+
+// pinReadCeiling freezes ListSnapshotManifests/LatestSnapshot to the oldest n
+// (non-culled) snapshots, modeling a read handle lagging behind writes made
+// through a separate upload handle.
+func (f *fakeRepo) pinReadCeiling(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.readCeiling = n
+}
+
+// unpinReadCeiling restores full visibility.
+func (f *fakeRepo) unpinReadCeiling() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.readCeiling = -1
 }
 
 // mintOID derives a content ObjectID. The kind byte keeps an empty file and an
@@ -229,6 +257,11 @@ func (f *fakeRepo) ListSnapshotManifests(_ context.Context, source string) ([]go
 		}
 		return out[i].ID < out[j].ID
 	})
+
+	if f.readCeiling >= 0 && len(out) > f.readCeiling {
+		out = out[:f.readCeiling]
+	}
+
 	return out, nil
 }
 
