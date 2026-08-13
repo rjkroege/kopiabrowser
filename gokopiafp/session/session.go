@@ -91,7 +91,7 @@ type Session struct {
 	deb      *debouncer
 	emit     func(kind string, fields map[string]any)
 
-	// prefetch is the prompts/fetchPartialContents.md sparse-region read cache
+	// prefetch is the prompts/018-prefetch-cache.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
 	// here can never affect the metadata/delta store's correctness.
 	prefetch *prefetch.Cache
@@ -605,7 +605,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	// Own bbolt db (not a store.bbolt bucket) under the same store dir, so
 	// its lifecycle is isolated from the store's overlay/drain machinery but
 	// still lives under the per-domain directory domain removal already
-	// wipes (prompts/fetchPartialContents.md).
+	// wipes (prompts/018-prefetch-cache.md).
 	pf, err := prefetch.Open(filepath.Join(a.StateDir, storeSubdir, "prefetch"),
 		prefetch.DefaultWindow, prefetch.DefaultMaxFiles, prefetch.DefaultMaxConcurrentGrowth, rec)
 	if err != nil {

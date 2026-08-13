@@ -113,7 +113,7 @@ type ConflictEvent struct {
 func (ConflictEvent) Kind() string { return "conflict" }
 
 // PrefetchEvent records one content.ensure region operation
-// (gokopiafp/prefetch), the prompts/fetchPartialContents.md sparse-region cache.
+// (gokopiafp/prefetch), the prompts/018-prefetch-cache.md sparse-region cache.
 // Op is "hit" (already covered, no I/O), "new" (fresh region created for a
 // seek), "extend" (an existing region grew), "invalidate" (rebase advanced
 // the item's ObjectID, cache reset), "evict" (LRU eviction over the
@@ -132,7 +132,7 @@ type PrefetchEvent struct {
 func (PrefetchEvent) Kind() string { return "prefetch" }
 
 // OpEvent records one dispatched item.get/dir.enumerate call
-// (prompts/kopia-repo-backed-index.md Step 0/4). Op distinguishes call volume between
+// (prompts/005-dir-enumerate-cache.md Step 0/4). Op distinguishes call volume between
 // the two ops during a reconciliation replay; Source (dir.enumerate only) is
 // "cache" when the directory's already-registered store state answered the
 // call with no repo round trip, or "repo" when a fresh ReadDir was needed.

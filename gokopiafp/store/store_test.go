@@ -94,7 +94,7 @@ func TestPersistenceRoundTrip(t *testing.T) {
 }
 
 // TestMarkEnumeratedRoundTripsThroughReopen is the persistence half of
-// prompts/kopia-repo-backed-index.md: EnumeratedObjectID must survive a Close/Open
+// prompts/005-dir-enumerate-cache.md: EnumeratedObjectID must survive a Close/Open
 // cycle like every other Record field, since it's what lets a reopened
 // domain skip a repo ReadDir on the very first post-restart dir.enumerate of
 // an already-fully-listed directory.

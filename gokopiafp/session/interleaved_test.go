@@ -5,7 +5,7 @@ package session
 // asynchronous maintenance culls, driven against the in-memory fakeRepo. It
 // exercises the orchestration in session.go / snapshots.go / debounce.go that the
 // on-disk-fixture tests skip — poll's Removed branch, rebaseToLatest, and, above
-// all, tolerance of history vanishing under a live handle. See prompts/better-testing.md.
+// all, tolerance of history vanishing under a live handle. See prompts/033-fake-repo-interleaved-test.md.
 
 import (
 	"encoding/json"

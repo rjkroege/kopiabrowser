@@ -53,7 +53,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     ///
     /// Internal (not private) so tests can drive it directly with synthetic
     /// JSON instead of routing through the process-global KopiaFFI.eventHandler
-    /// closure (see prompts/more-swift-tests.md P4). Behavior-preserving.
+    /// closure (see prompts/026-swift-test-coverage-70-percent.md P4). Behavior-preserving.
     func handleGoEvent(_ json: String) {
         extLog.info("go event: \(json, privacy: .public)")
 
@@ -204,7 +204,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 } else if ffi.dirty == true {
                     // Dirty content can change under us via a concurrent local
                     // edit; it is never routed through the prefetch cache
-                    // (prompts/fetchPartialContents.md scope) — read the delta area
+                    // (prompts/018-prefetch-cache.md scope) — read the delta area
                     // directly, as before.
                     url = try session.makeScratchFile(domain: self.domain)
                     bytesReported = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
@@ -214,7 +214,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // the shared sparse cache: a concurrent fetchPartialContents
                     // on the same item reuses the same growth, and a clone
                     // (not a fresh read) is what's handed to the completion
-                    // handler (prompts/fetchPartialContents.md).
+                    // handler (prompts/018-prefetch-cache.md).
                     let region = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size)
                     url = try session.cloneForCompletionHandler(cachePath: region.cachePath, domain: self.domain)
                     bytesReported = region.regionEnd - region.regionStart
@@ -274,7 +274,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 if ffi.dirty == true {
                     // Dirty content: unchanged direct read from the delta area
-                    // (prompts/fetchPartialContents.md scope — never cached).
+                    // (prompts/018-prefetch-cache.md scope — never cached).
                     url = try session.makeScratchFile(domain: self.domain)
                     let fh = try FileHandle(forWritingTo: url)
                     try fh.truncate(atOffset: UInt64(end))
@@ -288,7 +288,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // covering [start,end) and hand back a clone of it. The
                     // completion handler reports the *whole* covering region,
                     // not just [start,end) — deliberately larger when more is
-                    // already resident, per prompts/fetchPartialContents.md: this is
+                    // already resident, per prompts/018-prefetch-cache.md: this is
                     // what collapses a sequential reader's request count
                     // instead of just answering each one a bit faster.
                     let region = try session.ensureMaterialized(itemID: storeID, offset: start, length: length)

@@ -15,7 +15,7 @@ public enum Shared {
     /// into the app/extension host; the shipped app never does). Used to
     /// redirect the App Group container to an isolated scratch location so
     /// tests never read/write a developer's real attached repository or
-    /// domain list (prompts/open-work.md issue 1 — "one repository at a time",
+    /// domain list (prompts/002-test-suite-clobbered-shared-kopia-config.md — "one repository at a time",
     /// prompts/runbook.md §1, is a deliberate *product* constraint, not something
     /// test runs should be subject to).
     static let isRunningTests = NSClassFromString("XCTestCase") != nil

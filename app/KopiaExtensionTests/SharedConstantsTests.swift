@@ -2,8 +2,8 @@
 // and the Shared.* path helpers. Pure Foundation/UserDefaults logic, no FFI.
 // Shared.defaults/kopiaConfigPath/stateDir/logDir all redirect to an isolated
 // scratch container while running under XCTest (Shared.isRunningTests) —
-// never the real App Group container a developer's app uses (prompts/open-work.md
-// issue 1) — so loadAll/saveAll/find are exercised against that dedicated
+// never the real App Group container a developer's app uses
+// (prompts/002-test-suite-clobbered-shared-kopia-config.md) — so loadAll/saveAll/find are exercised against that dedicated
 // test suite using a throwaway id that can't collide with a real domain.
 
 import XCTest
@@ -79,7 +79,7 @@ final class SharedConstantsTests: XCTestCase {
     }
 
     func testKopiaConfigPathIsIsolatedFromTheRealAppGroupContainer() {
-        // Regression guard for prompts/open-work.md issue 1: under XCTest,
+        // Regression guard for prompts/002-test-suite-clobbered-shared-kopia-config.md: under XCTest,
         // Shared.kopiaConfigPath must never resolve inside the real App Group
         // container a developer's app uses.
         let realContainer = FileManager.default

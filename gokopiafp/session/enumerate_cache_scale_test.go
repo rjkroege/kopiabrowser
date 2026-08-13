@@ -1,9 +1,9 @@
 package session
 
 // TestDirEnumerateReplayTouchesNoRepoAtScale is the scale-test half of
-// prompts/kopia-repo-backed-index.md Step 5: it reproduces the shape of a
+// prompts/005-dir-enumerate-cache.md Step 5: it reproduces the shape of a
 // reconciliation storm (fileproviderd re-enumerating a domain it already
-// fully knows, per prompts/fileproviderd-runs-forever.md) and asserts the second
+// fully knows, per prompts/019-fileproviderd-runs-forever.md) and asserts the second
 // full walk costs zero additional repo round trips. Without the cache, every
 // directory pays a live repo.ReadDir on every re-enumeration, which is
 // exactly the cost the incidents measured at ~7 items/sec against a remote

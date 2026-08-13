@@ -67,7 +67,7 @@ type Record struct {
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
 	// children bucket). Empty means never fully listed. Meaningless for files.
-	// See prompts/kopia-repo-backed-index.md: a directory whose current Base ObjectID
+	// See prompts/005-dir-enumerate-cache.md: a directory whose current Base ObjectID
 	// still matches this value can skip a fresh repo ReadDir on dir.enumerate —
 	// kopia is content-addressed, so an unchanged ObjectID guarantees an
 	// unchanged child list.
@@ -1179,7 +1179,7 @@ func (s *Store) AdvanceBase(itemID string, baseJSON []byte) error {
 // MarkEnumerated records that itemID's directory listing was just fully
 // materialized (every base child registered) at objectID, so a later
 // dir.enumerate can skip a fresh repo ReadDir as long as the record's Base
-// ObjectID still matches (prompts/kopia-repo-backed-index.md). A no-op on an unknown
+// ObjectID still matches (prompts/005-dir-enumerate-cache.md). A no-op on an unknown
 // itemID: a concurrent Forget racing an in-flight dir.enumerate/Rebase is not
 // an error here. Does not affect Modified()/the modified bucket — this field
 // is pure read-path bookkeeping, never something the uploader looks at.

@@ -64,7 +64,7 @@ polls)
     ;;
 prefetch)
     # content.ensure activity: hit/new/extend/invalidate/evict/reconcile-reset
-    # per item (prompts/fetchPartialContents.md). A sequential read should show mostly
+    # per item (prompts/018-prefetch-cache.md). A sequential read should show mostly
     # "hit" after the first few requests.
     extract | jq -r 'select(.kind=="prefetch")
         | [.logtime, .op, .item // "", "region:[\(.region_start // 0),\(.region_end // 0))",
@@ -72,7 +72,7 @@ prefetch)
     ;;
 opcalls)
     # item.get vs dir.enumerate call volume, and (for dir.enumerate)
-    # repo-vs-cache split — prompts/kopia-repo-backed-index.md Step 0/4. During a
+    # repo-vs-cache split — prompts/005-dir-enumerate-cache.md Step 0/4. During a
     # reconciliation replay, "repo" hits should be rare and "cache" should
     # dominate; if item.get outnumbers dir.enumerate, that op is driving the
     # storm instead (Step 0's decision gate — the cache here doesn't help it).

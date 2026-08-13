@@ -185,7 +185,7 @@ public struct RepoValidateArgs: Encodable {
     }
 }
 
-/// content.ensure (prompts/fetchPartialContents.md): materialize [offset,offset+length)
+/// content.ensure (prompts/018-prefetch-cache.md): materialize [offset,offset+length)
 /// of a clean item's content into the prefetch cache's sparse file, growing
 /// it if needed, and return the whole covering region — which can be, and
 /// usually is, larger than what was asked for.

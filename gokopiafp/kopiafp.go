@@ -71,7 +71,7 @@ func (r *Repo) Close(ctx context.Context) error {
 
 // UniqueID returns the repository's own persistent identity
 // (repo.Repository.UniqueID()), independent of the config file path. Tools
-// that cache derived data per-repository (e.g. kopia-paths, prompts/cli-paths.md
+// that cache derived data per-repository (e.g. kopia-paths, prompts/028-kopia-paths-cli.md
 // §10) key on this instead of the config path so that "switch repository"
 // (prompts/runbook.md §1, which overwrites the config file in place) starts a fresh
 // cache rather than serving stale results through a reused path.

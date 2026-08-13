@@ -15,7 +15,7 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
-// Defaults per prompts/fetchPartialContents.md.
+// Defaults per prompts/018-prefetch-cache.md.
 const (
 	DefaultWindow              = 64 << 20 // 64 MiB
 	DefaultMaxFiles            = 64       // resident sparse files, LRU-evicted over this
@@ -255,7 +255,7 @@ func (c *Cache) persistLocked(itemID string, e *entry) {
 // current base DirEntry JSON (repo read key); objectID is that DirEntry's
 // ObjectID, used to invalidate a stale cache when a rebase advances the
 // item underneath it. Returns the sparse file path and the *whole* covering
-// region (deliberately generous — see prompts/fetchPartialContents.md), not just
+// region (deliberately generous — see prompts/018-prefetch-cache.md), not just
 // the requested slice.
 func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, objectID string, fileSize, offset, length int64) (string, Region, error) {
 	e := c.getOrCreate(itemID, objectID)

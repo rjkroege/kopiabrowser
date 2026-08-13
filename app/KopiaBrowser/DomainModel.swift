@@ -218,7 +218,7 @@ final class DomainModel: ObservableObject {
     /// import inherits sizes from the user's config; the token import has
     /// only cacheDirectory, so default the sizes here. 5 GB matches kopia's
     /// own defaults. Pure function (extracted for testability, see
-    /// prompts/more-swift-tests.md Q2): only touches the two size keys, never
+    /// prompts/026-swift-test-coverage-70-percent.md Q2): only touches the two size keys, never
     /// cacheDirectory itself.
     static func withDefaultedCacheSizes(_ caching: [String: Any]) -> [String: Any] {
         var caching = caching
@@ -484,7 +484,7 @@ final class DomainModel: ObservableObject {
 
     /// Picks up a rebuilt `Provider.appex` without paying for the full
     /// fileproviderd reconciliation a bare `kill` of the extension process
-    /// triggers (prompts/graceful-restart-path.md): `.temporary` tells the system
+    /// triggers (prompts/025-graceful-restart-path.md): `.temporary` tells the system
     /// this domain is going away on purpose, rather than looking like an
     /// unannounced crash, before we reconnect it.
     func reloadExtension(_ config: DomainConfig) {

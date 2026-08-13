@@ -171,7 +171,7 @@ final class ExtensionTests: XCTestCase {
         }
 
         // The returned range is the *covering* region for the aligned request,
-        // not necessarily the aligned request itself: prompts/fetchPartialContents.md's
+        // not necessarily the aligned request itself: prompts/018-prefetch-cache.md's
         // prefetch cache deliberately reports more than was asked whenever more
         // is already resident. bigasset.bin is 32 MiB, under the default 64 MiB
         // growth window, so the very first request below materializes — and

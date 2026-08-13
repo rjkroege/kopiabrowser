@@ -319,7 +319,7 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 	return okResponse(map[string]any{"item": s.markUploading(itemFromRecord(rec))})
 }
 
-// opContentEnsure backs content.ensure (prompts/fetchPartialContents.md): materialize
+// opContentEnsure backs content.ensure (prompts/018-prefetch-cache.md): materialize
 // [offset,offset+length) of a clean item's content into the prefetch cache's
 // sparse file, growing it (or creating a fresh region) if needed, and return
 // the whole covering region — deliberately larger than what was asked when
@@ -415,7 +415,7 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 
 		objID := baseDE.ObjectID.String()
 
-		// prompts/kopia-repo-backed-index.md: if this directory's base children were
+		// prompts/005-dir-enumerate-cache.md: if this directory's base children were
 		// already fully registered the last time it was listed at this exact
 		// ObjectID, s.st.ChildrenOf above already has everything a fresh
 		// ReadDir would return — kopia is content-addressed, so an unchanged

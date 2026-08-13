@@ -1,6 +1,6 @@
 package session
 
-// content.ensure op tests (prompts/fetchPartialContents.md): the wiring risk not
+// content.ensure op tests (prompts/018-prefetch-cache.md): the wiring risk not
 // covered by gokopiafp/prefetch's own unit tests — DirEntry decoding, the
 // dirty-item guard, and the real op dispatch/JSON round trip — driven
 // against the P0 test repository like the rest of this package.

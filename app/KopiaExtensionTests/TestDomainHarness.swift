@@ -17,7 +17,7 @@
 // transparently redirect to an isolated scratch container while running under
 // XCTest (see Shared.isRunningTests, SharedConstants.swift) — so this switches
 // only that scratch container's repository, never a developer's real attached
-// one (prompts/open-work.md issue 1).
+// one (prompts/002-test-suite-clobbered-shared-kopia-config.md).
 
 import FileProvider
 import XCTest

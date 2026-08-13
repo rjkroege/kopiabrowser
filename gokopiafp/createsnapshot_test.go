@@ -363,7 +363,7 @@ func TestDeleteAndCreate(t *testing.T) {
 	}
 }
 
-// TestSnapshotObeysKopiaignore answers prompts/more-issues.md #2: does a
+// TestSnapshotObeysKopiaignore answers prompts/011-kopiaignore-obeyed.md: does a
 // .kopiaignore file get obeyed while snapshotting? CreateSnapshot does
 // nothing special for this — it Just Works because kopia's own
 // snapshotfs.Uploader wraps whatever root it's given in ignorefs.New, driven

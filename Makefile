@@ -14,11 +14,11 @@
 #                       https://github.com/Shadester/fullcoverage)
 #   make test-swift-app  — run the KopiaBrowser (app-target) unit tests
 #                       (DomainModel token decode/import-gating logic),
-#                       hosted in the app per prompts/more-swift-tests.md §5
+#                       hosted in the app per prompts/026-swift-test-coverage-70-percent.md §5
 #   make release      — optimized release build: Go archive with the
 #                       release backends (KFPTAGS=release) built
 #                       -trimpath/stripped, linked into an Xcode Release
-#                       configuration app. See prompts/more-issues.md #3 for the
+#                       configuration app. See prompts/012-release-build-make-target.md for the
 #                       graceful switch-over procedure from a running Debug
 #                       build.
 #   make clean
@@ -56,7 +56,7 @@ $(BUILD)/libkopiafp.a: $(wildcard gokopiafp/*.go gokopiafp/*/*.go gokopiafp/go.m
 	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive $(TAGFLAG) $(GOEXTRA) \
 		-o ../$(BUILD)/libkopiafp.a ./ffi
 
-# Optimized release build (prompts/more-issues.md #3). Debug and Release Xcode
+# Optimized release build (prompts/012-release-build-make-target.md). Debug and Release Xcode
 # configurations both link the *same* build/libkopiafp.a
 # (LIBRARY_SEARCH_PATHS in project.pbxproj isn't per-config), so this always
 # forces a fresh archive build with the release flags — the plain file-mtime
@@ -122,7 +122,7 @@ test-swift-html: test-swift-cover
 		$(BUILD)/swift-tests.xcresult
 
 # App-target unit tests (DomainModel: token decode, import gating, the
-# switch-confirmation state machine — prompts/more-swift-tests.md §5). Hosted
+# switch-confirmation state machine — prompts/026-swift-test-coverage-70-percent.md §5). Hosted
 # in KopiaBrowser.app (TEST_HOST/BUNDLE_LOADER), so this briefly launches it.
 test-swift-app: $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \

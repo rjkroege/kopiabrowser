@@ -7,7 +7,7 @@ package session
 // require (and skip without), and deterministically enough to assert cull
 // tolerance.
 //
-// Fidelity boundary (see prompts/better-testing.md §7): the fake models kopia's essential
+// Fidelity boundary (see prompts/033-fake-repo-interleaved-test.md §7): the fake models kopia's essential
 // property — content addressing with dedup, so identical subtrees share an
 // ObjectID and an unchanged tree re-snapshots to the same root ID — and reproduces
 // the post-snapshot store commit (CommitSnapshot) so dirty items go clean. It does
@@ -73,7 +73,7 @@ type fakeRepo struct {
 
 	// readDirCalls counts ReadDir invocations per directory ObjectID, so tests
 	// can assert a repo round trip was (or wasn't) skipped — the regression
-	// guard for prompts/kopia-repo-backed-index.md's dir.enumerate cache.
+	// guard for prompts/005-dir-enumerate-cache.md's dir.enumerate cache.
 	readDirCalls map[string]int
 }
 

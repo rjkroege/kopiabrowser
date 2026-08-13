@@ -294,7 +294,7 @@ final class DomainSessionTests: XCTestCase {
         // The harness domain was never registered with NSFileProviderManager,
         // so NSFileProviderManager(for:) returns nil here by construction —
         // this exercises the FileManager.default.temporaryDirectory fallback
-        // specifically (see prompts/more-swift-tests.md P2: the manager-present half
+        // specifically (see prompts/026-swift-test-coverage-70-percent.md P2: the manager-present half
         // stays covered by tools/testsnap.sh, not XCTest).
         let url = try session.makeScratchFile(domain: domain)
         defer { try? FileManager.default.removeItem(at: url) }

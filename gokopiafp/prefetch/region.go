@@ -1,10 +1,10 @@
-// Package prefetch implements the prompts/fetchPartialContents.md sparse-region
+// Package prefetch implements the prompts/018-prefetch-cache.md sparse-region
 // cache: a bounded directory of per-item sparse files that stay a bounded
 // distance ahead of what FileProvider has actually asked for, so a
 // sequential reader (tar, Finder copies, …) collapses many small aligned
 // requests into far fewer real repository round trips. See
-// prompts/fetchPartialContents.md and prompts/perf-improvement.md #4 for the rationale and
-// design; this package is the Go-side implementation.
+// prompts/018-prefetch-cache.md for the rationale and design; this package
+// is the Go-side implementation.
 //
 // This is deliberately a separate bbolt database (prefetch.bbolt) rather
 // than a new bucket in store.bbolt, to keep this read-cache's lifecycle
@@ -32,7 +32,7 @@ func (r Region) contains(off, end int64) bool {
 	return off >= r.Start && end <= r.End
 }
 
-// Complete reports whether r meets prompts/fetchPartialContents.md's completeness
+// Complete reports whether r meets prompts/018-prefetch-cache.md's completeness
 // bar: a window MiB span, or the whole file. Exported for tests/diagnostics;
 // growth itself doesn't gate on this directly (see growthTarget) — it grows
 // whenever a request isn't covered, which converges to this bar naturally.

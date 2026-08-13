@@ -15,7 +15,7 @@ struct KopiaBrowserApp: App {
     /// --add-test-domain). Extracted from init() (behavior-preserving) so
     /// tests can drive it with a synthetic argument array — CommandLine.arguments
     /// is fixed per-process and can't be varied between test cases otherwise
-    /// (see prompts/more-swift-tests.md Q1). Each matching hook constructs its own
+    /// (see prompts/026-swift-test-coverage-70-percent.md Q1). Each matching hook constructs its own
     /// throwaway DomainModel, exactly as the inline version did.
     static func applyScriptingHooks(_ args: [String]) {
         // Scripting hook: remove every registered domain and forget its
@@ -31,8 +31,8 @@ struct KopiaBrowserApp: App {
 
         // Scripting hook: remove exactly one domain by its raw identifier,
         // without touching any others — for cleaning up broken/orphaned
-        // registrations (e.g. the KopiaBrowser-Ghost fallout, prompts/open-work.md
-        // issue 3) without --reset-domains' blanket wipe. Targets the
+        // registrations (e.g. the KopiaBrowser-Ghost fallout,
+        // prompts/004-stray-ghost-domain.md) without --reset-domains' blanket wipe. Targets the
         // identifier directly rather than going through
         // getDomainsWithCompletionHandler: a domain fileproviderd
         // speculatively registered from a bare NSFileProviderManager(for:)
@@ -90,7 +90,7 @@ struct KopiaBrowserApp: App {
             }
         }
 
-        // Scripting hook: disconnect/reconnect every domain (prompts/graceful-restart-path.md)
+        // Scripting hook: disconnect/reconnect every domain (prompts/025-graceful-restart-path.md)
         // to pick up a rebuilt Provider.appex without triggering fileproviderd's
         // full-reconciliation fallback. NOTE: this only takes effect on a fresh
         // process launch — applyScriptingHooks runs once per process, in init(),

@@ -459,7 +459,7 @@ func TestRebaseFlagsConflictWhenDirtyFileAlsoChangedUpstream(t *testing.T) {
 }
 
 // TestRebaseMarksChangedDirectoriesEnumerated is the rebase half of
-// prompts/kopia-repo-backed-index.md Step 3: a directory rebaseDir just fully
+// prompts/005-dir-enumerate-cache.md Step 3: a directory rebaseDir just fully
 // reconciled (root, or a changed subdirectory it recursed into) must come out
 // of Rebase already marked enumerated at its new ObjectID, so a
 // reconciliation storm landing right after a poll-triggered rebase doesn't
