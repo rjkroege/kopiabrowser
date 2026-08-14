@@ -580,6 +580,9 @@ go run ./cmd/kopia-paths cache purge --config "$CONTAINER/kopia/config" --passwo
 go run ./cmd/kopia-paths report duplicates --cache <path> [--source …] [--prefix …] [--json]
 go run ./cmd/kopia-paths report coverage --cache <path> [--source …]... [--only-partial] [--missing-from …] [--json]
 go run ./cmd/kopia-paths ls --cache <path> --source … [--prefix …] [--json]
+
+# where, if anywhere, else does this file/directory's content exist (prompts/032, prompts/036)
+go run ./cmd/kopia-paths repoplaces --cache <path> [--domain <src>] [--exact] [--json] PATH...
 ```
 
 - Index cache: `~/Library/Caches/org.liqui.kopiabrowser/tools/kopia-paths/<hash>.sqlite3`,
