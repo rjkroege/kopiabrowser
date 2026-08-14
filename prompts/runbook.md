@@ -556,9 +556,12 @@ go run ./cmd/kvdump -store … -meta
 
 ## 4.1. Content/path index (`kopia-paths`)
 
-Standalone tool (`prompts/028-kopia-paths-cli.md`): a local
-SQLite index over one or more kopia snapshot sources, reporting content
-duplicates and cross-source coverage. Lives at `gokopiafp/cmd/kopia-paths`
+Standalone tool (`prompts/028-kopia-paths-cli.md`, command surface detailed
+in `prompts/032-kopia-paths-command-reference.md`): a local SQLite index
+over one or more kopia snapshot sources, answering three goals — build/
+refresh the index, "can I be rid of this file" (`notinrightplace`), and
+"where, if anywhere, is this repository path" (`repoplaces`, `diff`). Lives
+at `gokopiafp/cmd/kopia-paths`
 (same convention as `kvdump` above) — **not** `tools/cmd/kopia-paths` as
 first sketched, since a package outside the
 `gokopiafp` module root can't be built with `cd gokopiafp && go build
@@ -576,13 +579,15 @@ go run ./cmd/kopia-paths index --config "$CONTAINER/kopia/config" --password …
 go run ./cmd/kopia-paths cache path --config "$CONTAINER/kopia/config" --password …
 go run ./cmd/kopia-paths cache purge --config "$CONTAINER/kopia/config" --password …
 
-# reports (read the index only; --cache <path> skips repo access entirely)
-go run ./cmd/kopia-paths report duplicates --cache <path> [--source …] [--prefix …] [--json]
-go run ./cmd/kopia-paths report coverage --cache <path> [--source …]... [--only-partial] [--missing-from …] [--json]
-go run ./cmd/kopia-paths ls --cache <path> --source … [--prefix …] [--json]
-
+# queries (read the index only; --cache <path> skips repo access entirely)
 # where, if anywhere, else does this file/directory's content exist (prompts/032, prompts/036)
 go run ./cmd/kopia-paths repoplaces --cache <path> [--domain <src>] [--exact] [--json] PATH...
+
+# is this file/directory NOT already filed under its canonical location (prompts/032, prompts/037)
+go run ./cmd/kopia-paths notinrightplace --cache <path> --canon <path> [--domain <src>] [--exact] [-v] [--json] PATH...
+
+# two-column diff between two repo paths — renamed/added/removed (prompts/032, prompts/038)
+go run ./cmd/kopia-paths diff --cache <path> [--domain <src>] [--exact] [--json] LEFT RIGHT
 ```
 
 - Index cache: `~/Library/Caches/org.liqui.kopiabrowser/tools/kopia-paths/<hash>.sqlite3`,
