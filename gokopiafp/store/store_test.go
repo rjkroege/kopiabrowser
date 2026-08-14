@@ -28,7 +28,7 @@ func hydrated(t *testing.T, dir string) *Store {
 
 	s := openStore(t, dir)
 
-	if err := s.Hydrate([]byte(rootJSON), "manifest-1"); err != nil {
+	if err := s.Hydrate([]byte(rootJSON), "manifest-1", time.Now()); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 
@@ -276,7 +276,7 @@ func TestCommitSnapshotReleasesDeltaOutsideLock(t *testing.T) {
 	// Simulate a completed snapshot: the item goes clean against a fresh base.
 	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kbbbb"}`)
 	captured := map[string]uint64{id: rec.Generation}
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, captured, "manifest-2"); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, captured, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -339,7 +339,7 @@ func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
 
 	// Commit the snapshot that captured only the older generation.
 	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kgenone"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{id: capturedGen}, "manifest-2"); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{id: capturedGen}, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -359,7 +359,7 @@ func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
 
 	// The next snapshot captures the newer generation and cleans it.
 	base2 := json.RawMessage(`{"name":"a.txt","type":"f","size":14,"obj":"kgentwo"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base2}, map[string]uint64{id: rec.Generation}, "manifest-3"); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base2}, map[string]uint64{id: rec.Generation}, "manifest-3", time.Now()); err != nil {
 		t.Fatalf("second CommitSnapshot: %v", err)
 	}
 

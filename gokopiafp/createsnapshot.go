@@ -261,7 +261,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		updates[rec.ID] = j
 	}
 
-	if err := st.CommitSnapshot(updates, captured, string(man.ID)); err != nil {
+	if err := st.CommitSnapshot(updates, captured, string(man.ID), man.StartTime.ToTime()); err != nil {
 		return 0, err
 	}
 

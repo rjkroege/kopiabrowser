@@ -76,7 +76,7 @@ func newFakeStore(t *testing.T, rootObjID string) *store.Store {
 
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(entryJSON("", snapshot.EntryTypeDirectory, rootObjID), "manifest-1"); err != nil {
+	if err := st.Hydrate(entryJSON("", snapshot.EntryTypeDirectory, rootObjID), "manifest-1", time.Now()); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 
@@ -88,7 +88,7 @@ func TestRebaseNoOpWhenRootObjectIDUnchanged(t *testing.T) {
 	st := newFakeStore(t, "1111111111")
 	r := newFakeDirReader() // deliberately empty: any ReadDir call fails the test
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestRebaseSkipsUnchangedNestedDirectory(t *testing.T) {
 	)
 	// "3333333333" is deliberately not configured: rebaseDir must not read it.
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestRebaseAddsNewExternalChildWithoutRecursing(t *testing.T) {
 	// "6666666666" is deliberately not configured: a freshly-registered
 	// subtree must fault in lazily on first enumeration, not eagerly here.
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestRebaseTombstoneNotResurrected(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("2222222222", entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
 	updates := map[string]json.RawMessage{
 		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
 	}
-	if err := st.CommitSnapshot(updates, map[string]uint64{}, "manifest-2"); err != nil {
+	if err := st.CommitSnapshot(updates, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -264,7 +264,7 @@ func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("1111111111", entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-1-stale")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-1-stale", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("2222222222", entryJSON("other.txt", snapshot.EntryTypeFile, "9999999999"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -366,7 +366,7 @@ func TestRebaseForgetsCleanSubtreeWhenAncestorVanishes(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("2222222222", entryJSON("other.txt", snapshot.EntryTypeFile, "9999999999"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -407,7 +407,7 @@ func TestRebaseForgetsCleanRecordWhenUpstreamChangesKind(t *testing.T) {
 	// "bbbbbbbbbb" deliberately not configured: the freshly-registered
 	// replacement must fault in lazily, not be recursed into eagerly here.
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -464,7 +464,7 @@ func TestRebaseKeepsDirtyFileNoConflictWhenUpstreamUnchanged(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("2222222222", entryJSON("thing.txt", snapshot.EntryTypeFile, "aaaaaaaaaa"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -502,7 +502,7 @@ func TestRebaseFlagsConflictWhenDirtyFileAlsoChangedUpstream(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("2222222222", entryJSON("thing.txt", snapshot.EntryTypeFile, "cccccccccc"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
@@ -540,7 +540,7 @@ func TestRebaseMarksChangedDirectoriesEnumerated(t *testing.T) {
 	r.set("2222222222", entryJSON("docs", snapshot.EntryTypeDirectory, "4444444444"))
 	r.set("4444444444", entryJSON("note.txt", snapshot.EntryTypeFile, "5555555555"))
 
-	if _, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2"); err != nil {
+	if _, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now()); err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
 
@@ -589,7 +589,7 @@ func TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("2222222222", entryJSON("thing", snapshot.EntryTypeDirectory, "bbbbbbbbbb"))
 
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2")
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "2222222222"), "manifest-2", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}

@@ -321,7 +321,7 @@ func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, tr
 	}
 	f.snaps = append(f.snaps, info)
 
-	if err := st.CommitSnapshot(updates, captured, info.ID); err != nil {
+	if err := st.CommitSnapshot(updates, captured, info.ID, info.StartTime); err != nil {
 		return gokopiafp.SnapshotResult{}, err
 	}
 
@@ -483,7 +483,7 @@ func openOnFake(t *testing.T, m *Manager, fake *fakeRepo, source string) uint64 
 	if err != nil {
 		t.Fatalf("no snapshot to hydrate from: %v", err)
 	}
-	if err := st.Hydrate(latest.RootEntry, latest.ID); err != nil {
+	if err := st.Hydrate(latest.RootEntry, latest.ID, latest.StartTime); err != nil {
 		t.Fatal(err)
 	}
 

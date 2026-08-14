@@ -627,7 +627,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 			return errResponse(CodeOpFailed, "no snapshot to hydrate from: %v", lerr)
 		}
 
-		if herr := st.Hydrate(latest.RootEntry, latest.ID); herr != nil {
+		if herr := st.Hydrate(latest.RootEntry, latest.ID, latest.StartTime); herr != nil {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
 		}

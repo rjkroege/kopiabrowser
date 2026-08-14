@@ -277,7 +277,7 @@ func TestSnapshotAnchorValueColdInit(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := st.Hydrate(seed.RootEntry, seed.ID); err != nil {
+		if err := st.Hydrate(seed.RootEntry, seed.ID, seed.StartTime); err != nil {
 			t.Fatal(err)
 		}
 
@@ -356,7 +356,7 @@ func TestOpSnapshotsErrorPropagation(t *testing.T) {
 
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(seed.RootEntry, seed.ID); err != nil {
+	if err := st.Hydrate(seed.RootEntry, seed.ID, seed.StartTime); err != nil {
 		t.Fatal(err)
 	}
 

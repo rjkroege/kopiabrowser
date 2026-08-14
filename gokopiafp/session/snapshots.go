@@ -499,37 +499,55 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 	// our OWN upload handle already committed — CommitSnapshot purges a
 	// deleted item's tombstone (its only protection against re-registration)
 	// the instant that upload lands, synchronously with advancing
-	// baseManifest. If a poll fetches "latest" before the read handle has
-	// caught up, latest.ID != baseManifest even though baseManifest is
-	// actually the newer of the two, and reconciling against that stale,
-	// older tree would resurrect whatever it just deleted. Only proceed when
-	// the current base is either unknown to this listing (never-yet-rebased
-	// session) or latest is a manifest that comes after it — never rebase
-	// backward.
-	baseIdx := -1
+	// baseManifest. Reconciling against a tree that is actually older than
+	// our own base would resurrect whatever it just deleted. Only proceed
+	// when latest is genuinely newer than the base we already have.
+	//
+	// Primary check (prompts/043-rebasetolatest-livelock.md): compare
+	// latest.StartTime against baseManifestTime, a timestamp persisted
+	// alongside baseManifest itself every time it's set (Hydrate,
+	// CommitSnapshot, gokopiafp.Rebase) — store.Store.BaseManifestTime. This
+	// does not depend on baseManifest's own ID still being present in *this*
+	// listing. The original check did (searching infos for baseManifest's
+	// ID), and that livelocked permanently on a source whose automated
+	// snapshotter commits every few minutes: baseManifest is always the most
+	// recent of those, and once it — a non-milestone snapshot — ages out of
+	// this source's retained set faster than rebaseToLatest's own poll
+	// cadence can catch it, no future poll can ever find it again, so every
+	// subsequent call skipped forever (observed live: 43 consecutive skips
+	// over 24+ hours, zero successful rebases, while uploads kept landing
+	// every few minutes the whole time).
+	if baseTime, ok := s.st.BaseManifestTime(); ok {
+		if !latest.StartTime.After(baseTime) {
+			log.Printf("[rebase] skip: latest manifest %q (start=%s) is not newer than tracked base %q (start=%s)",
+				latest.ID, latest.StartTime, baseManifest, baseTime)
 
-	for i, info := range infos {
-		if info.ID == baseManifest {
-			baseIdx = i
-			break
+			return nil
+		}
+	} else if baseManifest != "" {
+		// Pre-upgrade store: baseManifest was set before baseManifestTime
+		// existed. Fall back to the original ID-presence check until the
+		// next Hydrate/CommitSnapshot/Rebase populates it — self-heals on
+		// this session's very next successful write to baseManifest.
+		found := false
+
+		for _, info := range infos {
+			if info.ID == baseManifest {
+				found = true
+
+				break
+			}
+		}
+
+		if !found {
+			log.Printf("[rebase] skip: base manifest %q not visible via read handle yet (stale read handle, no recorded base time); latest seen=%q",
+				baseManifest, latest.ID)
+
+			return nil
 		}
 	}
 
-	if baseManifest != "" && baseIdx == -1 {
-		log.Printf("[rebase] skip: base manifest %q not visible via read handle yet (stale read handle); latest seen=%q",
-			baseManifest, latest.ID)
-
-		return nil
-	}
-
-	if baseIdx != -1 && !latest.StartTime.After(infos[baseIdx].StartTime) {
-		log.Printf("[rebase] skip: latest manifest %q (start=%s) is not newer than base %q (start=%s); stale read handle",
-			latest.ID, latest.StartTime, baseManifest, infos[baseIdx].StartTime)
-
-		return nil
-	}
-
-	res, err := gokopiafp.Rebase(ctx, s.repo, s.st, latest.RootEntry, latest.ID)
+	res, err := gokopiafp.Rebase(ctx, s.repo, s.st, latest.RootEntry, latest.ID, latest.StartTime)
 	if err != nil {
 		return err
 	}

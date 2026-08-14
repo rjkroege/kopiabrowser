@@ -36,6 +36,17 @@ import (
 // RootID is the fixed item ID of the domain root.
 const RootID = "root"
 
+// metaBaseManifestTime is the meta key holding baseManifest's own StartTime
+// (RFC3339Nano), persisted alongside baseManifest everywhere it's set
+// (Hydrate, CommitSnapshot, gokopiafp.Rebase). session.rebaseToLatest's
+// livelock guard (prompts/043-rebasetolatest-livelock.md) compares against
+// this instead of searching for baseManifest's own ID in a freshly-listed
+// manifest set, which can legitimately not contain it (sustained upload
+// pressure, aggressive thinning of a high-frequency source's non-milestone
+// snapshots) even when baseManifest is genuinely still the correct, current
+// base.
+const metaBaseManifestTime = "baseManifestTime"
+
 // Buckets. items and children are written in the same drain batch so the
 // index stays transactionally consistent with the records; modified persists
 // the small "changes the base snapshot" set so open never scans items.
@@ -671,8 +682,9 @@ func (s *Store) nextIDLocked() string {
 }
 
 // Hydrate installs the base snapshot root (placeholder-compatible DirEntry
-// JSON). Idempotent; the root item has the fixed ID RootID.
-func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string) error {
+// JSON). Idempotent; the root item has the fixed ID RootID. manifestTime is
+// manifestID's own StartTime — see metaBaseManifestTime.
+func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string, manifestTime time.Time) error {
 	var de struct {
 		Name string `json:"name"`
 	}
@@ -696,6 +708,7 @@ func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string) error {
 
 	s.putRecordLocked(&rec)
 	s.setMetaLocked("baseManifest", manifestID)
+	s.setMetaLocked(metaBaseManifestTime, manifestTime.UTC().Format(time.RFC3339Nano))
 
 	return nil
 }
@@ -713,6 +726,31 @@ func (s *Store) GetMeta(key string) string {
 	defer s.mu.Unlock()
 
 	return s.meta[key]
+}
+
+// SetBaseManifestTime persists t as the StartTime of the snapshot manifest
+// currently recorded as baseManifest — see metaBaseManifestTime. Called by
+// gokopiafp.Rebase after a successful rebase (CommitSnapshot and Hydrate set
+// it directly, holding the lock already).
+func (s *Store) SetBaseManifestTime(t time.Time) {
+	s.SetMeta(metaBaseManifestTime, t.UTC().Format(time.RFC3339Nano))
+}
+
+// BaseManifestTime returns baseManifest's own StartTime. ok is false only for
+// a store that predates metaBaseManifestTime (baseManifest already set, no
+// matching time yet) — the next Hydrate/CommitSnapshot/Rebase populates it.
+func (s *Store) BaseManifestTime() (time.Time, bool) {
+	raw := s.GetMeta(metaBaseManifestTime)
+	if raw == "" {
+		return time.Time{}, false
+	}
+
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+
+	return t, true
 }
 
 // Register ensures a record exists for the base snapshot entry (placeholder
@@ -1228,8 +1266,10 @@ func (s *Store) Forget(itemID string) error {
 // actually uploaded (from the frozen overlay); an item whose current generation
 // is newer was edited locally while the upload was in flight, so it is left
 // dirty for the next snapshot rather than being marked clean — its newer content
-// must not be discarded (design §5.2, perf-improvement #3).
-func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[string]uint64, manifestID string) error {
+// must not be discarded (design §5.2, perf-improvement #3). manifestTime is
+// manifestID's own StartTime, persisted alongside it — see
+// metaBaseManifestTime.
+func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[string]uint64, manifestID string, manifestTime time.Time) error {
 	s.mu.Lock()
 
 	var released []string // delta basenames to unlink after the lock is dropped
@@ -1278,6 +1318,7 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[
 	}
 
 	s.setMetaLocked("baseManifest", manifestID)
+	s.setMetaLocked(metaBaseManifestTime, manifestTime.UTC().Format(time.RFC3339Nano))
 
 	s.mu.Unlock()
 

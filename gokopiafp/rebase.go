@@ -13,6 +13,7 @@ package gokopiafp
 
 import (
 	"context"
+	"time"
 
 	"github.com/pkg/errors"
 
@@ -39,7 +40,10 @@ type RebaseResult struct {
 
 // Rebase advances st's mutable top onto newRoot (the source's latest snapshot
 // root DirEntry) and records newManifestID as the new base manifest.
-func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byte, newManifestID string) (RebaseResult, error) {
+// newManifestTime is newManifestID's own StartTime, persisted alongside it
+// (store.Store.SetBaseManifestTime) for session.rebaseToLatest's livelock
+// guard (prompts/043-rebasetolatest-livelock.md).
+func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byte, newManifestID string, newManifestTime time.Time) (RebaseResult, error) {
 	var res RebaseResult
 
 	root, ok := st.Get(store.RootID)
@@ -77,6 +81,7 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 	}
 
 	st.SetMeta("baseManifest", newManifestID)
+	st.SetBaseManifestTime(newManifestTime)
 
 	return res, nil
 }

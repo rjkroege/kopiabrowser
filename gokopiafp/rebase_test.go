@@ -158,7 +158,7 @@ func TestRebaseFastForwardsMutableTop(t *testing.T) {
 		}
 	}
 
-	res, err := Rebase(ctx, r, st, newer.RootEntry, newer.ID)
+	res, err := Rebase(ctx, r, st, newer.RootEntry, newer.ID, newer.StartTime)
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
