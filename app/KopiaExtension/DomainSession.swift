@@ -198,6 +198,10 @@ final class DomainSession {
         let anchor: String
         let prevCount: Int
         let liveCount: Int
+        /// Directory IDs whose live-tree listing changed via rebaseToLatest
+        /// since the last feed — signalEnumerator each one so FileProvider
+        /// re-lists it (prompts/044-rebase-does-not-signal-live-enumerator.md).
+        let touchedContainers: [String]?
     }
 
     /// Anchor of the reported manifest set (what the system's view reflects).

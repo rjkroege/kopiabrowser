@@ -554,6 +554,7 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 
 	s.markItemsChanged(append(append([]string(nil), res.Updated...), res.Added...)...)
 	s.markItemsRemoved(res.Removed...)
+	s.markContainersTouched(res.TouchedContainers...)
 
 	for _, id := range res.Conflicts {
 		s.emit("conflict.detected", map[string]any{
@@ -643,6 +644,12 @@ type SnapshotChanges struct {
 	// and the current manifest count (surfaced in the extension's os_log).
 	PrevCount int `json:"prevCount"`
 	LiveCount int `json:"liveCount"`
+	// TouchedContainers holds IDs of live-tree directories whose listing
+	// changed via rebaseToLatest since the last feed (child added, removed, or
+	// updated by another kopia client). Swift signalEnumerator's each one so
+	// FileProvider re-lists it — the fix for
+	// prompts/044-rebase-does-not-signal-live-enumerator.md.
+	TouchedContainers []string `json:"touchedContainers"`
 }
 
 // snapshotsChanges diffs the live repo against the reported set, reports the
@@ -719,6 +726,8 @@ func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error)
 	// Mutable-top items a rebase forgot (removed by another client) are reported
 	// as deletions.
 	out.Removed = append(out.Removed, s.drainItemRemovals()...)
+
+	out.TouchedContainers = s.drainContainersTouched()
 
 	s.setReported(currentIDs)
 

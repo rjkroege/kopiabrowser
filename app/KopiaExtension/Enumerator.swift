@@ -89,6 +89,23 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
 
                 observer.finishEnumeratingChanges(
                     upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: false)
+
+                // Externally-added/removed/updated content lands in store.bbolt via
+                // rebaseToLatest above, but FileProvider only re-lists a container
+                // once told to: signal each directory whose listing changed so it
+                // actually shows up live, not just after a restart
+                // (prompts/044-rebase-does-not-signal-live-enumerator.md).
+                if let touched = changes.touchedContainers, !touched.isEmpty {
+                    extLog.info("workingSet.changes: signaling \(touched.count) touched container(s)")
+                    for id in touched {
+                        NSFileProviderManager(for: self.ext.domain)?
+                            .signalEnumerator(for: DomainSession.fpID(id)) { error in
+                                if let error {
+                                    extLog.error("signal container \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                                }
+                            }
+                    }
+                }
             } catch {
                 observer.finishEnumeratingWithError(Extension.mapError(error))
             }
