@@ -615,3 +615,110 @@ func TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind(t *testing.T) {
 		t.Errorf("kind-change over a dirty record not reported as a conflict: %+v", res)
 	}
 }
+
+// TestRebaseDirSelfHealsAfterInterruptedChildRegistration reproduces
+// prompts/042-kopia-paths-diff-pim-divergence-not-staleness.md's root cause
+// and its fix: an interruption partway through reconciling a directory's
+// children (error, panic, cancellation, crash — a ReadDir failure stands in
+// for all of them here) must leave that directory's own Base at its OLD
+// ObjectID, not the new one, so a later retry's changed check reprocesses
+// the whole subtree from scratch instead of silently skipping it forever.
+//
+// Tree: root -> A -> x. A and x both advance (A1->A2, X1->X2) in the same
+// rebase; x's own ReadDir is deliberately left unconfigured so recursing
+// into it fails, interrupting A's reconciliation before A's own AdvanceBase
+// (which — per the fix — now runs only after that recursive call returns).
+func TestRebaseDirSelfHealsAfterInterruptedChildRegistration(t *testing.T) {
+	// object.ID requires hex-decodable content hashes (Kopia validates on
+	// decode), so placeholders use digit strings rather than the A1/X2-style
+	// names used in comments/variable names below.
+	const (
+		objR1 = "1111111111" // root, before
+		objR2 = "2222222222" // root, after
+		objA1 = "3333333333" // A, before
+		objA2 = "4444444444" // A, after
+		objX1 = "5555555555" // x, before
+		objX2 = "6666666666" // x, after
+		objF1 = "7777777777" // newfile.txt
+	)
+
+	ctx := context.Background()
+	st := newFakeStore(t, objR1)
+
+	aID, err := st.Register(store.RootID, entryJSON("A", snapshot.EntryTypeDirectory, objA1))
+	if err != nil {
+		t.Fatalf("Register A: %v", err)
+	}
+
+	xID, err := st.Register(aID, entryJSON("x", snapshot.EntryTypeDirectory, objX1))
+	if err != nil {
+		t.Fatalf("Register x: %v", err)
+	}
+
+	baseObjectID := func(t *testing.T, id string) string {
+		t.Helper()
+
+		rec, ok := st.Get(id)
+		if !ok {
+			t.Fatalf("Get(%s): not found", id)
+		}
+
+		de, err := DecodeDirEntry(rec.Base)
+		if err != nil {
+			t.Fatalf("decode base of %s: %v", id, err)
+		}
+
+		return de.ObjectID.String()
+	}
+
+	// Attempt 1: A and x both change, but x's new ObjectID is deliberately
+	// unconfigured in the fake reader, so recursing into it fails.
+	r1 := newFakeDirReader()
+	r1.set(objR2, entryJSON("A", snapshot.EntryTypeDirectory, objA2))
+	r1.set(objA2, entryJSON("x", snapshot.EntryTypeDirectory, objX2))
+	// objX2 deliberately not configured: the interruption point.
+
+	if _, err := Rebase(ctx, r1, st, entryJSON("", snapshot.EntryTypeDirectory, objR2), "manifest-2", time.Now()); err == nil {
+		t.Fatal("Rebase: want an error from the unconfigured X2 read, got nil")
+	}
+
+	if got := baseObjectID(t, aID); got != objA1 {
+		t.Errorf("after interrupted rebase, A's Base ObjectID = %q; want unchanged %q (self-healing requires this)", got, objA1)
+	}
+
+	if got := baseObjectID(t, xID); got != objX1 {
+		t.Errorf("after interrupted rebase, x's Base ObjectID = %q; want unchanged %q", got, objX1)
+	}
+
+	// Attempt 2 (retry): same targets, this time X2 is fully configured with
+	// a new child. Under the pre-fix ordering this would silently no-op — A's
+	// Base would already read objA2 from attempt 1, so the changed check
+	// above would skip A (and thus x) entirely, forever. The fix requires
+	// this retry to reprocess A and x from scratch and pick up the new child.
+	r2 := newFakeDirReader()
+	r2.set(objR2, entryJSON("A", snapshot.EntryTypeDirectory, objA2))
+	r2.set(objA2, entryJSON("x", snapshot.EntryTypeDirectory, objX2))
+	r2.set(objX2, entryJSON("newfile.txt", snapshot.EntryTypeFile, objF1))
+
+	res, err := Rebase(ctx, r2, st, entryJSON("", snapshot.EntryTypeDirectory, objR2), "manifest-3", time.Now())
+	if err != nil {
+		t.Fatalf("retry Rebase: %v", err)
+	}
+
+	if got := baseObjectID(t, aID); got != objA2 {
+		t.Errorf("after retry, A's Base ObjectID = %q; want %q", got, objA2)
+	}
+
+	if got := baseObjectID(t, xID); got != objX2 {
+		t.Errorf("after retry, x's Base ObjectID = %q; want %q", got, objX2)
+	}
+
+	newFileID, ok := st.ChildID(xID, "newfile.txt")
+	if !ok {
+		t.Fatal("retry did not register x's new child newfile.txt — the exact 042 data shape (a real child left permanently unregistered)")
+	}
+
+	if !contains(res.Added, newFileID) {
+		t.Errorf("newfile.txt registered but not reported in res.Added: %+v", res)
+	}
+}

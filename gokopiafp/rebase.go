@@ -181,14 +181,25 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 			continue // identical ObjectID: this item and (for a dir) its subtree are unchanged
 		}
 
-		if err := st.AdvanceBase(rec.ID, nc); err != nil {
-			return err
-		}
-
-		res.Updated = append(res.Updated, rec.ID)
-
+		// A directory's own AdvanceBase is deferred until after its children are
+		// fully reconciled (prompts/042-kopia-paths-diff-pim-divergence-not-staleness.md):
+		// rebaseDir's recursive call takes nc directly and never reads rec.ID's own
+		// stored Base, so the only thing this ordering changes is when we commit to
+		// having finished, not what the recursive call does. If it's interrupted
+		// (error, panic, cancellation, crash) partway through registering a
+		// directory's new children, rec.Base stays at its old ObjectID, so a later
+		// retry's changed check above evaluates true again and reprocesses the whole
+		// subtree from scratch — self-healing. Committing AdvanceBase first (the old
+		// order) left an interrupted directory's Base already at the new ObjectID, so
+		// every future changed check saw false and skipped the subtree forever, with
+		// whatever children happened to be registered at interruption time silently
+		// stuck incomplete.
 		if ncDE.Type == snapshot.EntryTypeDirectory {
 			if err := rebaseDir(ctx, r, st, rec.ID, nc, res); err != nil {
+				return err
+			}
+
+			if err := st.AdvanceBase(rec.ID, nc); err != nil {
 				return err
 			}
 
@@ -198,7 +209,13 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 			if err := st.MarkEnumerated(rec.ID, ncDE.ObjectID.String()); err != nil {
 				return err
 			}
+		} else {
+			if err := st.AdvanceBase(rec.ID, nc); err != nil {
+				return err
+			}
 		}
+
+		res.Updated = append(res.Updated, rec.ID)
 	}
 
 	// New external children not registered and not locally tombstoned.
