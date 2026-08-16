@@ -19,6 +19,7 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     func invalidate() {}
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
+        extLog.info("dir.enumerateItems start container=\(self.container.rawValue, privacy: .public)")
         DispatchQueue.global().async {
             do {
                 let items = try self.ext.session().enumerate(container: self.container)
@@ -26,7 +27,9 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
                     observer.didEnumerate(items.map(self.ext.makeItem))
                 }
                 observer.finishEnumerating(upTo: nil)
+                extLog.info("dir.enumerateItems done container=\(self.container.rawValue, privacy: .public) count=\(items.count)")
             } catch {
+                extLog.error("dir.enumerateItems failed container=\(self.container.rawValue, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 observer.finishEnumeratingWithError(Extension.mapError(error))
             }
         }
@@ -34,6 +37,7 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
 
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
         // no external-change detection yet (P6): report no changes
+        extLog.info("dir.enumerateChanges container=\(self.container.rawValue, privacy: .public) (no-op, P6)")
         observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
     }
 }
@@ -107,6 +111,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                     }
                 }
             } catch {
+                extLog.error("workingSet.enumerateChanges failed: \(error.localizedDescription, privacy: .public)")
                 observer.finishEnumeratingWithError(Extension.mapError(error))
             }
         }
@@ -114,6 +119,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
 
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
         let sig = (try? ext.session().snapshotAnchor()) ?? "0"
+        extLog.info("workingSet.currentSyncAnchor \(sig, privacy: .public)")
         completionHandler(NSFileProviderSyncAnchor(Data(sig.utf8)))
     }
 }

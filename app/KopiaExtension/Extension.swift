@@ -95,6 +95,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     public func invalidate() {
         sessionLock.lock()
         defer { sessionLock.unlock() }
+        extLog.info("invalidate for \(self.domain.identifier.rawValue, privacy: .public)")
         pollTimer?.cancel()
         pollTimer = nil
         cachedSession?.close()
@@ -150,8 +151,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
             do {
                 let ffi = try self.session().item(identifier: identifier)
+                extLog.info("item(for:) done item=\(identifier.rawValue, privacy: .public) name=\(ffi.name, privacy: .public)")
                 completionHandler(self.makeItem(ffi), nil)
             } catch {
+                extLog.error("item(for:) failed item=\(identifier.rawValue, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, Self.mapError(error))
             }
 
@@ -443,6 +446,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         case "org.liqui.kopiabrowser.action.FetchNow":
             queue.async {
                 self.pollAndRefresh()
+                extLog.info("performAction FetchNow done")
                 completionHandler(nil)
             }
         case "org.liqui.kopiabrowser.action.PutBack":
@@ -458,8 +462,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // parent. (Per-directory enumerateChanges is a no-op, P6, so
                     // signaling the destination container alone shows nothing.)
                     NSFileProviderManager(for: self.domain)?.signalEnumerator(for: .workingSet) { _ in }
+                    extLog.info("performAction PutBack done \(itemIdentifiers.count) item(s)")
                     completionHandler(nil)
                 } catch {
+                    extLog.error("performAction PutBack failed: \(error.localizedDescription, privacy: .public)")
                     completionHandler(Self.mapError(error))
                 }
             }
@@ -467,10 +473,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             queue.async {
                 do {
                     let id = try self.session().snapshotNow()
-                    extLog.info("manual snapshot \(id, privacy: .public)")
+                    extLog.info("performAction SnapshotNow done manifest=\(id, privacy: .public)")
                     NSFileProviderManager(for: self.domain)?.signalEnumerator(for: .workingSet) { _ in }
                     completionHandler(nil)
                 } catch {
+                    extLog.error("performAction SnapshotNow failed: \(error.localizedDescription, privacy: .public)")
                     completionHandler(Self.mapError(error))
                 }
             }

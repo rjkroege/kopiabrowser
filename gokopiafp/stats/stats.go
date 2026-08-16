@@ -68,24 +68,34 @@ type ReconcileEvent struct {
 func (ReconcileEvent) Kind() string { return "reconcile" }
 
 // PollEvent records a manifest poll for external changes (snapshots.go).
+// Base/Latest are the snapshot ids in play at the moment of this poll — the
+// store's tracked baseManifest and the newest manifest id currently visible
+// for the source — so an external audit (gokopiafp/cmd/actionaudit,
+// prompts/045's addendum) can pair consecutive polls into (old,new) manifest
+// windows and diff them against what was actually logged as changed.
 type PollEvent struct {
 	Count   int       `json:"count"`
 	Added   int       `json:"added"`
 	Removed int       `json:"removed"`
 	Ms      int64     `json:"ms"`
 	Time    time.Time `json:"time"`
+	Base    string    `json:"base,omitempty"`
+	Latest  string    `json:"latest,omitempty"`
 }
 
 func (PollEvent) Kind() string { return "poll" }
 
 // RebaseEvent records a mutable-top fast-forward onto another client's snapshot
-// (snapshots.go, design Q3).
+// (snapshots.go, design Q3). PrevManifest is the base manifest id being
+// fast-forwarded from, so, like PollEvent's Base/Latest, an external audit can
+// pair the transition and diff it (prompts/045's addendum).
 type RebaseEvent struct {
-	Manifest  string `json:"manifest"`
-	Updated   int    `json:"updated"`
-	Added     int    `json:"added"`
-	Removed   int    `json:"removed"`
-	Conflicts int    `json:"conflicts"`
+	PrevManifest string `json:"prevManifest,omitempty"`
+	Manifest     string `json:"manifest"`
+	Updated      int    `json:"updated"`
+	Added        int    `json:"added"`
+	Removed      int    `json:"removed"`
+	Conflicts    int    `json:"conflicts"`
 }
 
 func (RebaseEvent) Kind() string { return "rebase" }

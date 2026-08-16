@@ -635,9 +635,9 @@ Current kinds and fields:
 | `store` | `op:"drain"`, `batch` (ops per bbolt txn), `err` |
 | `reconcile` | `result:"remarked-dirty"\|"orphan"\|"cleanup"`, `item`/`content` |
 | `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |
-| `poll` | `count`, `added`, `removed`, `ms`, `time` — one per manifest poll |
+| `poll` | `count`, `added`, `removed`, `ms`, `time`, `base`, `latest` — one per manifest poll; `base`/`latest` are the store's tracked base manifest and the newest manifest currently visible for the source, for `cmd/actionaudit` (§9) to pair consecutive polls into windows |
 | `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
-| `rebase` | `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3) |
+| `rebase` | `prevManifest`, `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3); recorded on every successful rebase, not just ones with a nonzero diff |
 | `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `prompts/018-prefetch-cache.md`) |
 | `op` | `op:"item.get"\|"dir.enumerate"`, `source:"cache"\|"repo"` (`dir.enumerate` only) — one per dispatched call; `prompts/005-dir-enumerate-cache.md` Step 0/4. Count `dir.enumerate`/`repo` vs `dir.enumerate`/`cache` lines during a reconciliation replay to confirm the index is actually being hit; compare total `item.get` vs `dir.enumerate` volume to see which op dominates a given storm (Step 0's decision gate) |
 
@@ -814,6 +814,34 @@ Constraints:
 - `tools/e2e.sh` — the gate: Go suites + live history-propagation
   (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), then
   restores the fixture. `--go-only` skips the phases needing an enabled domain.
+- **`gokopiafp/cmd/actionaudit` — mandatory before considering any change to
+  the write path (`session/ops.go`), snapshot upload (`createsnapshot.go`),
+  or rebase/poll (`rebase.go`, `session/snapshots.go`) verified.** Passing
+  `go test` alone is not sufficient for those areas: cross-check what the
+  extension log says happened against what the kopia repository's own
+  snapshot history actually shows.
+
+  ```sh
+  cd gokopiafp   # GOMODCACHE=/Users/rjkroege/.go-mod for all go commands
+  go run ./cmd/actionaudit -log "$CONTAINER/logs/extension-stderr.log" \
+      -config "$CONTAINER/kopia/config" -store "$CONTAINER/domains/<id>/store/store.bbolt" [-json]
+  ```
+
+  Read-only against both the log file and the repository — safe to run
+  against the live domain. Reports `MISSING` (a logged create/modify/delete
+  never showed up in the manifest it should have landed in — a lost write),
+  `UNEXPLAINED` (a diff entry with no logged cause — the direct signature of
+  [[046-second-writer-resurrects-committed-delete]] /
+  [[047-single-writer-actor-and-poll-confirmed-tombstone-purge]]'s
+  tombstone-purge-on-write race), and `MISMATCH` (an externally-driven
+  rebase's diff entry count disagrees with its logged counts). Full design:
+  prompts/045-audit-harness-fileprovider-cross-check.md's addendum.
+
+  **This tool is not expected to pass clean today.** It cannot until 047
+  lands — the race it exists to catch is still present. Treat a run that
+  finds nothing with more suspicion than one that finds the expected
+  046/047-shaped anomalies; the goal after any change is a *stable,
+  understood* set of findings, not zero findings.
 - Conflict / async-mutation framework: `TestConcurrentWriterConflict`
   (`gokopiafp/session/conflict_test.go`) — a writer advances the source while
   the session holds dirty edits; asserts `conflict.detected`, last-writer-wins,

@@ -432,9 +432,18 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 		s.hist.mu.Unlock()
 	}
 
+	// infos is StartTime-sorted oldest-first (ListSnapshotManifests), unlike
+	// ids above which is lexically sorted by manifest id for set-diffing —
+	// take the true chronological latest from infos, not ids.
+	latest := ""
+	if len(infos) > 0 {
+		latest = infos[len(infos)-1].ID
+	}
+
 	s.rec.Record(stats.PollEvent{
 		Count: res.Count, Added: len(res.Added), Removed: len(res.Removed),
 		Ms: 0, Time: time.Now().UTC(),
+		Base: s.st.GetMeta("baseManifest"), Latest: latest,
 	})
 
 	return res, nil
@@ -563,12 +572,17 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 		})
 	}
 
-	if len(res.Updated)+len(res.Added)+len(res.Removed)+len(res.Conflicts) > 0 {
-		s.rec.Record(stats.RebaseEvent{
-			Manifest: latest.ID, Updated: len(res.Updated), Added: len(res.Added),
-			Removed: len(res.Removed), Conflicts: len(res.Conflicts),
-		})
-	}
+	// Recorded on every successful Rebase call, not just when something
+	// actually changed: Rebase advances baseManifest unconditionally even
+	// when the root ObjectID is unchanged (rebase.go), and an external audit
+	// (gokopiafp/cmd/actionaudit, prompts/045's addendum) needs every base
+	// transition — not only the ones with a nonzero diff — to reconstruct an
+	// unbroken (prevManifest, manifest) timeline.
+	s.rec.Record(stats.RebaseEvent{
+		PrevManifest: baseManifest, Manifest: latest.ID,
+		Updated: len(res.Updated), Added: len(res.Added),
+		Removed: len(res.Removed), Conflicts: len(res.Conflicts),
+	})
 
 	return nil
 }
