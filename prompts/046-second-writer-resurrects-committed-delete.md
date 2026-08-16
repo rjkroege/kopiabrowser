@@ -108,3 +108,21 @@ same as 034 got):
   during the same verification pass and can look superficially similar
   ("children that shouldn't be missing/present"), but are opposite-direction
   bugs with different fixes.
+
+## Design Notes, Fixing
+
+- conceptually, there are three trees:
+	- the repo's newest snapshot for the domain. Call R
+	- the filesystem. Call it F
+	- the internal boltdb view of the tree. Call it M
+- conceptually... these are bit like git clones. Each one has a series of 
+versions. I.e. R1 R2 etc. where given any Ri, Rj, then j>i means Rj is newer.
+- fileprovider tells KopiaBrowser  about how the finder tree has changed
+	- move, delete, write events
+	- each such event has a corresponding Fi, Fi+1, Fi+2, 
+	- there may exist a mutation Fh where h > all previous versions
+	and none of these mutations have yet been delivered to the KopiaBrowser
+- KopiaBrowser must tell finder about changes in the repo not caused by
+the finder. Presumably this is what `signalEnumerator is for`. Read Fruitbasket
+code example and make note here on how FruitBasket handles the backing repo
+- the repo is a Merkle tree
