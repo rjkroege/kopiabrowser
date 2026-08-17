@@ -366,6 +366,15 @@ type PollResult struct {
 }
 
 func (s *Session) poll(ctx context.Context) (PollResult, error) {
+	// Serialized against uploads and rebase through the same actor slot as
+	// opSnapshotCreate (prompts/047): a poll landing mid-upload would
+	// otherwise race the very commit that's about to change what "current"
+	// means for it.
+	if err := s.deb.acquire(); err != nil {
+		return PollResult{}, err
+	}
+	defer s.deb.release()
+
 	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
 	if err != nil {
 		return PollResult{}, err
@@ -481,6 +490,16 @@ func (s *Session) currentManifestIDs(ctx context.Context) ([]string, error) {
 // (last-writer-wins). Idempotent: a no-op once the base already equals the latest
 // manifest, so it is cheap to call on every working-set enumeration.
 func (s *Session) rebaseToLatest(ctx context.Context) error {
+	// Serialized against uploads and against a concurrent poll/rebase through
+	// the same actor slot as opSnapshotCreate (prompts/047): rebaseDir's
+	// lineage descent check and store mutations (Register/AdvanceBase/
+	// ClearTombstone) must not interleave with a commit that's changing the
+	// very state they're reconciling against.
+	if err := s.deb.acquire(); err != nil {
+		return err
+	}
+	defer s.deb.release()
+
 	if err := s.repo.Refresh(ctx); err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/kopia/kopia/snapshot"
 
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
@@ -42,6 +43,12 @@ func (f *fakeDirReader) ReadDir(_ context.Context, dirEntryJSON []byte) ([][]byt
 	}
 
 	return children, nil
+}
+
+// LoadManifestInfo satisfies gokopiafp.DirReader (needed for the lineage
+// descent check rebase.go now depends on); childaudit never exercises it.
+func (f *fakeDirReader) LoadManifestInfo(_ context.Context, manifestID string) (gokopiafp.ManifestInfo, error) {
+	return gokopiafp.ManifestInfo{}, errors.New("fakeDirReader: LoadManifestInfo not modeled")
 }
 
 func TestAuditOneFindsMissingRegistrationGap(t *testing.T) {

@@ -39,6 +39,13 @@ var afterOverlayHook func()
 func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (SnapshotResult, error) {
 	start := time.Now()
 
+	// Captured before the upload so the manifest this call produces is tagged
+	// with the exact base it was built from — the lineage chain
+	// prompts/047's rebaseDir descent check walks to tell a name's legitimate
+	// downstream recreation apart from a stale second writer's manifest that
+	// never saw the delete at all.
+	parentManifest := st.GetMeta("baseManifest")
+
 	si, err := snapshot.ParseSourceInfo(source, "", "")
 	if err != nil {
 		return SnapshotResult{}, errors.Wrapf(err, "parsing source %q", source)
@@ -78,6 +85,14 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			man, perr = u.Upload(ctx, root, policyTree, si)
 			if perr != nil {
 				return errors.Wrap(perr, "uploading")
+			}
+
+			if parentManifest != "" {
+				if man.Tags == nil {
+					man.Tags = map[string]string{}
+				}
+
+				man.Tags[tagLineageParent] = parentManifest
 			}
 
 			if _, perr = snapshot.SaveSnapshot(ctx, w, man); perr != nil {
@@ -259,6 +274,64 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		}
 
 		updates[rec.ID] = j
+	}
+
+	// Ancestor directories of a modified record are never themselves added to
+	// updates by the loop above unless they are independently modified too —
+	// so the moment nothing else dirty remains under them, BuildOverlay's
+	// dirtyDirs walk (overlay.go) stops recomputing them and their stored Base
+	// goes stale forever, silently baked back into the tree on the next
+	// unrelated commit that reuses it verbatim (prompts/047 Part A). Refresh
+	// every ancestor up to root the same way the leaf loop above already does
+	// — listChildren is memoized, and resolving a leaf's siblings already
+	// recursively resolved every ancestor along its path, so this is normally
+	// a cache hit, not a new repo read.
+	ancestors := map[string]bool{}
+
+	for _, rec := range modified {
+		for pid := rec.ParentID; pid != "" && pid != store.RootID && !ancestors[pid]; {
+			ancestors[pid] = true
+
+			p, ok := st.Get(pid)
+			if !ok {
+				break
+			}
+
+			pid = p.ParentID
+		}
+	}
+
+	for id := range ancestors {
+		if _, already := updates[id]; already {
+			continue
+		}
+
+		rec, ok := st.Get(id)
+		if !ok {
+			continue
+		}
+
+		siblings, err := listChildren(rec.ParentID)
+		if err != nil {
+			if errors.Is(err, errNotInUploadedTree) {
+				log.Printf("[snapshot] commit skip ancestor refresh (ancestor's own parent not in tree): id=%q type=%q parent=%q name=%q: %v",
+					rec.ID, rec.Type, rec.ParentID, rec.Name, err)
+
+				continue
+			}
+
+			return 0, err
+		}
+
+		j, ok := siblings[rec.Name]
+		if !ok {
+			log.Printf("[snapshot] commit skip ancestor refresh (not found among siblings): id=%q type=%q parent=%q name=%q",
+				rec.ID, rec.Type, rec.ParentID, rec.Name)
+
+			continue
+		}
+
+		updates[id] = j
 	}
 
 	if err := st.CommitSnapshot(updates, captured, string(man.ID), man.StartTime.ToTime()); err != nil {

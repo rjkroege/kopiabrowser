@@ -233,6 +233,25 @@ func (f *fakeRepo) ManifestRoot(_ context.Context, manifestID string) ([]byte, e
 	return nil, errors.Errorf("no such manifest %q", manifestID)
 }
 
+// LoadManifestInfo mirrors gokopiafp.Repo.LoadManifestInfo, including
+// respecting culled — rebaseDir's lineage descent check (prompts/047) must
+// see the same "an ancestor manifest can be gone" failure mode a real
+// repository's retention policy can produce.
+func (f *fakeRepo) LoadManifestInfo(_ context.Context, manifestID string) (gokopiafp.ManifestInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.culled[manifestID] {
+		return gokopiafp.ManifestInfo{}, errors.Errorf("manifest %q was culled", manifestID)
+	}
+	for _, s := range f.snaps {
+		if s.ID == manifestID {
+			return s, nil
+		}
+	}
+	return gokopiafp.ManifestInfo{}, errors.Errorf("no such manifest %q", manifestID)
+}
+
 func (f *fakeRepo) ListSnapshotManifests(_ context.Context, source string) ([]gokopiafp.ManifestInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -301,6 +320,11 @@ func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, tr
 		return gokopiafp.SnapshotResult{}, f.failCreateSnapshot
 	}
 
+	// Captured before interning, mirroring gokopiafp.Repo.CreateSnapshot's own
+	// lineage tagging (prompts/047) — the store's baseManifest at the moment
+	// this snapshot started is this manifest's Parent.
+	parentManifest := st.GetMeta("baseManifest")
+
 	var counters gokopiafp.OverlayCounters
 	updates := map[string]json.RawMessage{}
 	captured := map[string]uint64{}
@@ -317,6 +341,7 @@ func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, tr
 		Source:      source,
 		StartTime:   fakeEpoch.Add(time.Duration(f.seq) * time.Second),
 		Description: trigger,
+		Parent:      parentManifest,
 		RootEntry:   rootJSON,
 	}
 	f.snaps = append(f.snaps, info)

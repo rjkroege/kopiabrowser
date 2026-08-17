@@ -242,3 +242,138 @@ func TestDebounceFlushOnClose(t *testing.T) {
 		t.Errorf("schedule after close fired: %v", triggers)
 	}
 }
+
+// TestActorAcquireExcludesDebounceFire is prompts/047's core single-writer
+// invariant at the debouncer/actor level: while a manual acquire() holds the
+// execution slot, a debounce timer that becomes due must not fire until
+// release() — the mechanism that stops opSnapshotCreate and the debounce
+// timer from ever running CreateSnapshot concurrently.
+func TestActorAcquireExcludesDebounceFire(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		fires int
+	)
+
+	d := newDebouncer(20*time.Millisecond, time.Second, func(string) {
+		mu.Lock()
+		fires++
+		mu.Unlock()
+	})
+
+	if err := d.acquire(); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	d.schedule() // arms a timer that would fire in 20ms if free
+
+	time.Sleep(120 * time.Millisecond) // well past the quiet period
+
+	mu.Lock()
+	got := fires
+	mu.Unlock()
+
+	if got != 0 {
+		t.Fatalf("debounce fired %d times while the slot was held by acquire(), want 0", got)
+	}
+
+	d.release()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		got = fires
+		mu.Unlock()
+
+		if got >= 1 {
+			break
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if got != 1 {
+		t.Fatalf("fires after release = %d, want exactly 1 (the coalesced follow-up)", got)
+	}
+}
+
+// TestActorGrantsAreMutuallyExclusive races many concurrent acquire()rs
+// (modeling opSnapshotCreate and rebase/poll calls arriving concurrently)
+// and asserts the actor never grants the slot to more than one at a time.
+func TestActorGrantsAreMutuallyExclusive(t *testing.T) {
+	d := newDebouncer(time.Hour, time.Hour, func(string) {})
+
+	const n = 20
+
+	var (
+		mu        sync.Mutex
+		holders   int
+		maxHolder int
+	)
+
+	var wg sync.WaitGroup
+
+	wg.Add(n)
+
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+
+			if err := d.acquire(); err != nil {
+				t.Errorf("acquire: %v", err)
+				return
+			}
+
+			mu.Lock()
+			holders++
+			if holders > maxHolder {
+				maxHolder = holders
+			}
+			mu.Unlock()
+
+			time.Sleep(time.Millisecond)
+
+			mu.Lock()
+			holders--
+			mu.Unlock()
+
+			d.release()
+		}()
+	}
+
+	wg.Wait()
+
+	if maxHolder != 1 {
+		t.Errorf("max concurrent holders = %d, want 1", maxHolder)
+	}
+}
+
+// TestActorAcquireErrorsAfterClose confirms a caller blocked trying to
+// acquire the slot during/after flushAndClose gets errActorClosed rather than
+// hanging forever or, worse, being granted access to a session that's
+// tearing down.
+func TestActorAcquireErrorsAfterClose(t *testing.T) {
+	d := newDebouncer(time.Hour, time.Hour, func(string) {})
+
+	d.flushAndClose()
+
+	if err := d.acquire(); err == nil {
+		t.Fatal("acquire after close = nil error, want errActorClosed")
+	}
+
+	// release on a closed actor must not hang or panic.
+	d.release()
+}
+
+// TestActorNilDebouncerIsANoop confirms acquire/release tolerate a nil
+// receiver — some tests (and, historically, any code path that constructs a
+// *Session directly rather than through repo.open) build a Session without
+// setting .deb.
+func TestActorNilDebouncerIsANoop(t *testing.T) {
+	var d *debouncer
+
+	if err := d.acquire(); err != nil {
+		t.Errorf("acquire on nil debouncer = %v, want nil", err)
+	}
+
+	d.release() // must not panic
+}

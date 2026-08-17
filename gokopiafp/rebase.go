@@ -23,12 +23,82 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
-// DirReader is the single content-addressed read Rebase needs: list a
-// directory's children (each placeholder-compatible DirEntry JSON) given the
-// directory's own DirEntry JSON. *Repo satisfies it against real kopia; tests
+// DirReader is the content-addressed read Rebase needs: list a directory's
+// children (each placeholder-compatible DirEntry JSON) given the directory's
+// own DirEntry JSON, plus load a single manifest by ID (for the lineage
+// descent check below). *Repo satisfies it against real kopia; tests
 // substitute an in-memory fake.
 type DirReader interface {
 	ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error)
+	ManifestLoader
+}
+
+// ManifestLoader loads a single manifest by ID, including the lineage Parent
+// tag Repo.CreateSnapshot sets (gokopiafp.ManifestInfo.Parent) — the seam
+// lineageChecker uses to walk a manifest's ancestry one hop at a time.
+type ManifestLoader interface {
+	LoadManifestInfo(ctx context.Context, manifestID string) (ManifestInfo, error)
+}
+
+// maxLineageDepth bounds lineageChecker's ancestry walk. This only runs on
+// the rare path where a tombstoned name reappears upstream, so the cost of a
+// deep walk is acceptable; the cap exists to guarantee termination against a
+// pathological or corrupted tag chain, not because deep legitimate chains are
+// expected.
+const maxLineageDepth = 1000
+
+// lineageChecker answers "does candidate (a manifest ID) descend from target
+// (another manifest ID)?" by walking candidate's own Parent tag chain
+// backward via ld, memoizing lookups within one Rebase call so repeated
+// collisions against the same candidate don't re-pay the walk.
+//
+// "Cannot prove descent" — chain exhausted (reached a manifest with no
+// recorded Parent, e.g. one KopiaBrowser didn't create), an ancestor manifest
+// failed to load (retention already thinned it), or the depth cap was hit —
+// is treated the same as "does not descend": the conservative default
+// prompts/047 requires for a stale second writer's manifest to be blocked
+// rather than silently trusted.
+type lineageChecker struct {
+	ctx   context.Context
+	ld    ManifestLoader
+	cache map[string]string // manifest ID -> its own Parent tag, once resolved
+}
+
+func newLineageChecker(ctx context.Context, ld ManifestLoader) *lineageChecker {
+	return &lineageChecker{ctx: ctx, ld: ld, cache: map[string]string{}}
+}
+
+func (lc *lineageChecker) descendsFrom(candidate, target string) bool {
+	if candidate == "" || target == "" {
+		return false
+	}
+
+	cur := candidate
+
+	for i := 0; i < maxLineageDepth; i++ {
+		if cur == target {
+			return true
+		}
+
+		parent, ok := lc.cache[cur]
+		if !ok {
+			info, err := lc.ld.LoadManifestInfo(lc.ctx, cur)
+			if err != nil {
+				return false
+			}
+
+			parent = info.Parent
+			lc.cache[cur] = parent
+		}
+
+		if parent == "" {
+			return false
+		}
+
+		cur = parent
+	}
+
+	return false
 }
 
 // RebaseResult reports what changed so the caller can notify FileProvider.
@@ -70,7 +140,9 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 	}
 
 	if oldRootDE.ObjectID != newRootDE.ObjectID {
-		if err := rebaseDir(ctx, r, st, store.RootID, newRootJSON, &res); err != nil {
+		lc := newLineageChecker(ctx, r)
+
+		if err := rebaseDir(ctx, r, st, store.RootID, newRootJSON, newManifestID, lc, &res); err != nil {
 			return res, err
 		}
 
@@ -119,7 +191,7 @@ func dedupeSorted(ids []string) []string {
 
 // rebaseDir reconciles the registered children of dirID against the new
 // snapshot's listing of that directory (newDirJSON).
-func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, newDirJSON []byte, res *RebaseResult) error {
+func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, newDirJSON []byte, newManifestID string, lc *lineageChecker, res *RebaseResult) error {
 	newChildren, err := r.ReadDir(ctx, newDirJSON) // kopia read, outside any store lock
 	if err != nil {
 		return err
@@ -228,7 +300,7 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		// whatever children happened to be registered at interruption time silently
 		// stuck incomplete.
 		if ncDE.Type == snapshot.EntryTypeDirectory {
-			if err := rebaseDir(ctx, r, st, rec.ID, nc, res); err != nil {
+			if err := rebaseDir(ctx, r, st, rec.ID, nc, newManifestID, lc, res); err != nil {
 				return err
 			}
 
@@ -252,12 +324,32 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		res.TouchedContainers = append(res.TouchedContainers, dirID)
 	}
 
-	// New external children not registered and not locally tombstoned.
-	tombstoned := st.TombstonesUnder(dirID)
-
+	// New external children not registered — unless a locally-deleted-and-
+	// committed name is reappearing (prompts/047's lineage descent check,
+	// closing the gap [[046-second-writer-resurrects-committed-delete]] found
+	// in the older, purge-on-commit design): trust the reappearance only when
+	// newManifestID's own lineage proves it was built starting from at or
+	// after the delete's own capture manifest — a legitimate downstream
+	// recreation. A manifest that can't prove that (a stale second writer's
+	// commit, built before it ever saw the delete; or the delete is still
+	// only pending locally, never yet uploaded) never gets to silently
+	// resurrect the name — it's kept masked and surfaced as a conflict
+	// instead (delete-wins), matching how a dirty edit/edit conflict is
+	// already surfaced above.
 	for name, nc := range newByName {
-		if seen[name] || tombstoned[name] {
+		if seen[name] {
 			continue
+		}
+
+		if capturedManifest, itemID, tombstoned := st.TombstoneManifestFor(dirID, name); tombstoned {
+			if !lc.descendsFrom(newManifestID, capturedManifest) {
+				res.Conflicts = append(res.Conflicts, itemID)
+				continue
+			}
+
+			if err := st.ClearTombstone(dirID, name); err != nil {
+				return err
+			}
 		}
 
 		id, rerr := st.Register(dirID, nc)

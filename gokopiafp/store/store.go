@@ -51,10 +51,11 @@ const metaBaseManifestTime = "baseManifestTime"
 // index stays transactionally consistent with the records; modified persists
 // the small "changes the base snapshot" set so open never scans items.
 var (
-	bucketItems    = []byte("items")
-	bucketChildren = []byte("children")
-	bucketModified = []byte("modified")
-	bucketMeta     = []byte("meta")
+	bucketItems      = []byte("items")
+	bucketChildren   = []byte("children")
+	bucketModified   = []byte("modified")
+	bucketMeta       = []byte("meta")
+	bucketTombstones = []byte("tombstones")
 )
 
 // Record is the stored state of one item. Base placement (BaseParentID plus
@@ -69,11 +70,19 @@ type Record struct {
 	BaseParentID string          `json:"baseParent,omitempty"`
 	Dirty        bool            `json:"dirty,omitempty"`
 	Tombstone    bool            `json:"tombstone,omitempty"`
-	ContentFile  string          `json:"contentFile,omitempty"` // basename in delta dir
-	Size         int64           `json:"size,omitempty"`
-	Mode         uint32          `json:"mode,omitempty"`
-	ModTime      time.Time       `json:"modTime,omitempty"`
-	Generation   uint64          `json:"gen,omitempty"`
+	// TombstoneManifest is the manifest ID of the commit that first captured
+	// this deletion (empty while the delete is still pending upload). Once
+	// set, the record no longer counts as Modified — it's already reflected
+	// in the repository — but stays around, indexed in bucketTombstones, so
+	// rebaseDir's lineage descent check can still tell a legitimate downstream
+	// recreation of this name apart from a stale second writer's manifest that
+	// never saw the delete (prompts/047-single-writer-actor-and-poll-confirmed-tombstone-purge.md).
+	TombstoneManifest string    `json:"tombstoneManifest,omitempty"`
+	ContentFile       string    `json:"contentFile,omitempty"` // basename in delta dir
+	Size              int64     `json:"size,omitempty"`
+	Mode              uint32    `json:"mode,omitempty"`
+	ModTime           time.Time `json:"modTime,omitempty"`
+	Generation        uint64    `json:"gen,omitempty"`
 
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
@@ -103,9 +112,24 @@ func (rec *Record) baseName() string {
 }
 
 // Modified reports whether this record changes anything relative to the base
-// snapshot (content, existence, or placement).
+// snapshot (content, existence, or placement) and therefore still needs
+// uploading. A tombstone whose deletion has already been captured by a
+// commit (TombstoneManifest set) is excluded here even though it's still
+// Tombstone==true: it's already reflected in the repository, and is kept
+// around only for rebaseDir's lineage descent check, not for re-upload — this
+// is what keeps DirtyCount/BuildOverlay's dirty-ancestor walk from treating a
+// permanently-retained tombstone as perpetually dirty. Checked before the
+// Base==nil case below: Delete's tombstone reuses an existing base-backed
+// record (Base already set), but Rename's masking tombstone at the vacated
+// base placement is a freshly synthesized record that never gets a Base at
+// all (Store.Rename) — putting the Tombstone check first is what lets EITHER
+// kind stop counting as modified once confirmed, not just Delete's.
 func (rec *Record) Modified() bool {
-	if rec.Dirty || rec.Tombstone || rec.Base == nil {
+	if rec.Tombstone {
+		return rec.TombstoneManifest == ""
+	}
+
+	if rec.Dirty || rec.Base == nil {
 		return true
 	}
 
@@ -142,6 +166,19 @@ var ErrAlreadyExists = errors.New("already exists")
 // blindly retrying the identical request will never succeed on its own.
 var ErrHasChildren = errors.New("has local children")
 
+// ErrParentNotFound indicates a create/rename target's parentID doesn't
+// resolve to any record this store knows about — notably including a caller
+// passing a historical (.snapshots/<ts>/…, "snap:…") item ID as a create
+// target, which is always permanently invalid since that tree is read-only
+// and outside the store entirely. Distinguished so callers can map it to
+// NSFileProviderError.noSuchItem instead of the generic/transient default:
+// found live 2026-08-16 driving a rapid, unthrottled retry loop (some
+// process repeatedly retrying item.create against a stale .snapshots-rooted
+// parent ID) that was reported as .serverUnreachable and is suspected of
+// contributing to a reconciliation storm, the same shape as the 2026-08-11
+// "pi-game-boy" incident (runbook.md §2).
+var ErrParentNotFound = errors.New("unknown parent")
+
 // Store is the metadata/delta store for one domain.
 type Store struct {
 	db       *bolt.DB
@@ -152,9 +189,10 @@ type Store struct {
 	qcond *sync.Cond
 
 	// pending-write overlay: shadows bbolt until drained, then swept
-	pendingRecords  map[string]pendingRecord
-	pendingChildren map[string]pendingChild // key: parentID␀name
-	pendingMetaKeys map[string]pendingMeta
+	pendingRecords    map[string]pendingRecord
+	pendingChildren   map[string]pendingChild // key: parentID␀name
+	pendingTombstones map[string]pendingChild // key: parentID␀name (base placement) — see bucketTombstones
+	pendingMetaKeys   map[string]pendingMeta
 
 	modified map[string]bool   // itemIDs whose record.Modified() is true
 	meta     map[string]string // cached whole (a handful of keys)
@@ -184,14 +222,15 @@ func Open(dir string, rec *stats.Recorder) (*Store, error) {
 	}
 
 	s := &Store{
-		db:              db,
-		deltaDir:        deltaDir,
-		rec:             rec,
-		pendingRecords:  map[string]pendingRecord{},
-		pendingChildren: map[string]pendingChild{},
-		pendingMetaKeys: map[string]pendingMeta{},
-		modified:        map[string]bool{},
-		meta:            map[string]string{},
+		db:                db,
+		deltaDir:          deltaDir,
+		rec:               rec,
+		pendingRecords:    map[string]pendingRecord{},
+		pendingChildren:   map[string]pendingChild{},
+		pendingTombstones: map[string]pendingChild{},
+		pendingMetaKeys:   map[string]pendingMeta{},
+		modified:          map[string]bool{},
+		meta:              map[string]string{},
 	}
 	s.qcond = sync.NewCond(&s.mu)
 
@@ -216,7 +255,7 @@ func Open(dir string, rec *stats.Recorder) (*Store, error) {
 // items bucket, whose size is unbounded.
 func (s *Store) load() error {
 	err := s.db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketItems, bucketChildren, bucketModified, bucketMeta} {
+		for _, b := range [][]byte{bucketItems, bucketChildren, bucketModified, bucketMeta, bucketTombstones} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return errors.Wrapf(err, "creating bucket %s", b)
 			}
@@ -316,6 +355,63 @@ func (s *Store) childIDLocked(parentID, name string) (string, bool) {
 	return id, true
 }
 
+// tombstoneIDLocked/tombstonesUnderLocked mirror childIDLocked/childrenOfLocked
+// exactly, against bucketTombstones/pendingTombstones instead.
+func (s *Store) tombstoneIDLocked(parentID, name string) (string, bool) {
+	if p, ok := s.pendingTombstones[childKey(parentID, name)]; ok {
+		if p.removed {
+			return "", false
+		}
+
+		return p.itemID, true
+	}
+
+	var id string
+
+	err := s.db.View(func(tx *bolt.Tx) error {
+		if v := tx.Bucket(bucketTombstones).Get([]byte(childKey(parentID, name))); v != nil {
+			id = string(v)
+		}
+
+		return nil
+	})
+	if err != nil || id == "" {
+		return "", false
+	}
+
+	return id, true
+}
+
+func (s *Store) tombstonesUnderLocked(parentID string) map[string]string {
+	out := map[string]string{}
+	prefix := []byte(parentID + "\x00")
+
+	s.db.View(func(tx *bolt.Tx) error { //nolint:errcheck
+		c := tx.Bucket(bucketTombstones).Cursor()
+
+		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+			out[string(k[len(prefix):])] = string(v)
+		}
+
+		return nil
+	})
+
+	for key, p := range s.pendingTombstones {
+		pid, name, ok := strings.Cut(key, "\x00")
+		if !ok || pid != parentID {
+			continue
+		}
+
+		if p.removed {
+			delete(out, name)
+		} else {
+			out[name] = p.itemID
+		}
+	}
+
+	return out
+}
+
 // ---------------------------------------------------------------- writes
 
 func (s *Store) putRecordLocked(rec *Record) {
@@ -326,6 +422,10 @@ func (s *Store) putRecordLocked(rec *Record) {
 		s.modified[rec.ID] = true
 	} else {
 		delete(s.modified, rec.ID)
+	}
+
+	if rec.Tombstone {
+		s.setTombstoneLocked(rec.ParentID, rec.Name, rec.ID)
 	}
 
 	s.qcond.Broadcast()
@@ -347,6 +447,24 @@ func (s *Store) setChildLocked(parentID, name, itemID string) {
 func (s *Store) removeChildLocked(parentID, name string) {
 	s.seqCounter++
 	s.pendingChildren[childKey(parentID, name)] = pendingChild{removed: true, seq: s.seqCounter}
+	s.qcond.Broadcast()
+}
+
+// setTombstoneLocked/removeTombstoneLocked maintain bucketTombstones, a
+// permanent (parentID␀name at base placement) -> itemID index — mirrors
+// setChildLocked/removeChildLocked exactly, but unlike bucketChildren this
+// index is not cleared when an item is deleted; it's cleared only by
+// ClearTombstone, once rebaseDir's lineage check confirms the name's
+// reappearance upstream is a legitimate downstream recreation.
+func (s *Store) setTombstoneLocked(parentID, name, itemID string) {
+	s.seqCounter++
+	s.pendingTombstones[childKey(parentID, name)] = pendingChild{itemID: itemID, seq: s.seqCounter}
+	s.qcond.Broadcast()
+}
+
+func (s *Store) removeTombstoneLocked(parentID, name string) {
+	s.seqCounter++
+	s.pendingTombstones[childKey(parentID, name)] = pendingChild{removed: true, seq: s.seqCounter}
 	s.qcond.Broadcast()
 }
 
@@ -375,12 +493,12 @@ func (s *Store) drainLoop() {
 		}
 
 		cutoff := s.seqCounter
-		recs, children, metas := s.snapshotPendingLocked(cutoff)
+		recs, children, tombstones, metas := s.snapshotPendingLocked(cutoff)
 		s.mu.Unlock()
 
 		err := s.db.Update(func(tx *bolt.Tx) error {
-			items, childIdx, modified, meta :=
-				tx.Bucket(bucketItems), tx.Bucket(bucketChildren), tx.Bucket(bucketModified), tx.Bucket(bucketMeta)
+			items, childIdx, modified, meta, tombstoneIdx :=
+				tx.Bucket(bucketItems), tx.Bucket(bucketChildren), tx.Bucket(bucketModified), tx.Bucket(bucketMeta), tx.Bucket(bucketTombstones)
 
 			for id, p := range recs {
 				if p.deleted {
@@ -429,6 +547,20 @@ func (s *Store) drainLoop() {
 				}
 			}
 
+			for key, p := range tombstones {
+				var err error
+
+				if p.removed {
+					err = tombstoneIdx.Delete([]byte(key))
+				} else {
+					err = tombstoneIdx.Put([]byte(key), []byte(p.itemID))
+				}
+
+				if err != nil {
+					return errors.Wrap(err, "updating tombstone index")
+				}
+			}
+
 			for key, value := range metas {
 				if err := meta.Put([]byte(key), []byte(value)); err != nil {
 					return errors.Wrap(err, "putting meta")
@@ -440,7 +572,7 @@ func (s *Store) drainLoop() {
 
 		s.rec.Record(stats.StoreEvent{
 			Op:    "drain",
-			Batch: len(recs) + len(children) + len(metas),
+			Batch: len(recs) + len(children) + len(tombstones) + len(metas),
 			Err:   errString(err),
 		})
 
@@ -465,12 +597,13 @@ func (s *Store) drainLoop() {
 }
 
 func (s *Store) havePendingLocked() bool {
-	return len(s.pendingRecords)+len(s.pendingChildren)+len(s.pendingMetaKeys) > 0
+	return len(s.pendingRecords)+len(s.pendingChildren)+len(s.pendingTombstones)+len(s.pendingMetaKeys) > 0
 }
 
-func (s *Store) snapshotPendingLocked(cutoff uint64) (map[string]pendingRecord, map[string]pendingChild, map[string]string) {
+func (s *Store) snapshotPendingLocked(cutoff uint64) (map[string]pendingRecord, map[string]pendingChild, map[string]pendingChild, map[string]string) {
 	recs := make(map[string]pendingRecord)
 	children := make(map[string]pendingChild)
+	tombstones := make(map[string]pendingChild)
 	metas := make(map[string]string)
 
 	for id, p := range s.pendingRecords {
@@ -490,13 +623,19 @@ func (s *Store) snapshotPendingLocked(cutoff uint64) (map[string]pendingRecord, 
 		}
 	}
 
+	for key, p := range s.pendingTombstones {
+		if p.seq <= cutoff {
+			tombstones[key] = p
+		}
+	}
+
 	for key, p := range s.pendingMetaKeys {
 		if p.seq <= cutoff {
 			metas[key] = s.meta[key]
 		}
 	}
 
-	return recs, children, metas
+	return recs, children, tombstones, metas
 }
 
 func (s *Store) sweepPendingLocked(cutoff uint64) {
@@ -509,6 +648,12 @@ func (s *Store) sweepPendingLocked(cutoff uint64) {
 	for key, p := range s.pendingChildren {
 		if p.seq <= cutoff {
 			delete(s.pendingChildren, key)
+		}
+	}
+
+	for key, p := range s.pendingTombstones {
+		if p.seq <= cutoff {
+			delete(s.pendingTombstones, key)
 		}
 	}
 
@@ -774,7 +919,7 @@ func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
 	defer s.mu.Unlock()
 
 	if _, ok := s.getLocked(parentID); !ok {
-		return "", errors.Errorf("unknown parent %q", parentID)
+		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
 	}
 
 	if id, ok := s.childIDLocked(parentID, de.Name); ok {
@@ -803,7 +948,7 @@ func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.Fil
 
 	if _, ok := s.getLocked(parentID); !ok {
 		s.mu.Unlock()
-		return "", errors.Errorf("unknown parent %q", parentID)
+		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
 	}
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
@@ -851,7 +996,7 @@ func (s *Store) CreateDir(parentID, name string, mode os.FileMode, modTime time.
 	defer s.mu.Unlock()
 
 	if _, ok := s.getLocked(parentID); !ok {
-		return "", errors.Errorf("unknown parent %q", parentID)
+		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
 	}
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
@@ -962,7 +1107,7 @@ func (s *Store) Rename(itemID, newParentID, newName string) error {
 	}
 
 	if _, ok := s.getLocked(newParentID); !ok {
-		return errors.Errorf("unknown parent %q", newParentID)
+		return errors.Wrapf(ErrParentNotFound, "%q", newParentID)
 	}
 
 	if id, exists := s.childIDLocked(newParentID, newName); exists && id != itemID {
@@ -1159,15 +1304,60 @@ func (s *Store) ModifiedRecords() []Record {
 
 // TombstonesUnder lists tombstoned names under a parent.
 func (s *Store) TombstonesUnder(parentID string) map[string]bool {
-	out := map[string]bool{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	for _, rec := range s.ModifiedRecords() {
-		if rec.Tombstone && rec.ParentID == parentID {
-			out[rec.Name] = true
-		}
+	names := s.tombstonesUnderLocked(parentID)
+
+	out := make(map[string]bool, len(names))
+	for name := range names {
+		out[name] = true
 	}
 
 	return out
+}
+
+// TombstoneManifestFor reports the manifest ID that first captured the
+// deletion of parentID/name (empty if the delete is still pending, not yet
+// captured by any commit) and the tombstoned item's own ID, if that name is
+// currently tombstoned there. ok is false if the name isn't tombstoned at
+// all. rebaseDir uses this as the input to its lineage descent check.
+func (s *Store) TombstoneManifestFor(parentID, name string) (manifestID, itemID string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	itemID, ok = s.tombstoneIDLocked(parentID, name)
+	if !ok {
+		return "", "", false
+	}
+
+	rec, ok := s.getLocked(itemID)
+	if !ok {
+		return "", "", false
+	}
+
+	return rec.TombstoneManifest, itemID, true
+}
+
+// ClearTombstone removes the tombstone protecting parentID/name, once
+// rebaseDir's lineage descent check has confirmed the name's reappearance
+// upstream is a legitimate downstream recreation (not a stale second
+// writer). This is the only place a confirmed tombstone is ever actually
+// freed — releasing both the tombstone index entry and the underlying
+// record, so a freshly-registered item can occupy the name going forward.
+func (s *Store) ClearTombstone(parentID, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	itemID, ok := s.tombstoneIDLocked(parentID, name)
+	if !ok {
+		return nil
+	}
+
+	s.removeTombstoneLocked(parentID, name)
+	s.deleteRecordLocked(itemID)
+
+	return nil
 }
 
 // DirtyCount returns the number of records that modify the base snapshot.
@@ -1306,14 +1496,25 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[
 		s.putRecordLocked(&rec)
 	}
 
+	// Every tombstone still in s.modified was excluded from this upload's
+	// overlay this round (overlay.go's TombstonesUnder masking), so this
+	// commit's manifestID is the first (or a later, still-unconfirmed) one to
+	// capture its deletion. Record that instead of deleting the record
+	// outright: prompts/047's lineage descent check (rebaseDir) needs it kept
+	// around, indexed in bucketTombstones, to tell a legitimate downstream
+	// recreation of the name apart from a stale second writer's manifest that
+	// never saw the delete. Modified() excludes a captured tombstone once
+	// TombstoneManifest is set, so this doesn't leave DirtyCount permanently
+	// nonzero.
 	for _, id := range sortedKeys(s.modified) {
 		rec, ok := s.getLocked(id)
 		if !ok {
 			continue
 		}
 
-		if rec.Tombstone {
-			s.deleteRecordLocked(id)
+		if rec.Tombstone && rec.TombstoneManifest == "" {
+			rec.TombstoneManifest = manifestID
+			s.putRecordLocked(&rec)
 		}
 	}
 

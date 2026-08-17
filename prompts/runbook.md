@@ -390,6 +390,24 @@ operations, for instance, really can be transient) — narrowing the default
 further is future work if evidence points at another specific cause the same
 way this one did.
 
+**A third cause found live, 2026-08-16**, the same way: a rapid, unthrottled
+retry loop (`item.create failed: parent="snap:…" … unknown parent`, dozens
+of identical attempts per second against a stale `.snapshots`-rooted parent
+ID) was reported as `op-failed`/`.serverUnreachable` and is suspected of
+contributing to a reconciliation storm on the live domain observed the same
+day (`stream reset: yes`, reconciliation entries growing, `dir.enumerate`
+100% live-repo reads with zero cache hits). `.snapshots/` is permanently
+read-only and outside the store entirely (design.md §4/Q3), so any create or
+rename targeting it can never succeed by retrying. **Fixed**: `Store.Register`/
+`CreateFile`/`CreateDir`/`Rename`'s "unknown parent" rejection now wraps a new
+sentinel, `store.ErrParentNotFound`; `opItemCreate`/`opItemModify` detect it
+and return `not-found` instead of `op-failed`. Swift already mapped
+`not-found` → `NSFileProviderError.noSuchItem` (used elsewhere for missing
+items), so no Swift-side change was needed. Regression test extended:
+`TestWriteIntoHistoryRejected` (`gokopiafp/session/write_test.go`) now also
+covers the rename-into-`.snapshots` case and asserts `not-found`, not
+`op-failed`.
+
 **Believed benign but unverified, flagged rather than changed**:
 `DirectoryEnumerator.enumerateChanges` (`Enumerator.swift`) is a hardcoded
 no-op ("no external-change detection yet (P6)") and has no

@@ -1,7 +1,7 @@
 ---
 id: 047
 title: "Concurrent uploads within a single session can resurrect a committed delete with no external writer; fix by routing all repo writes/polls through one actor goroutine and purging tombstones only once a poll confirms them"
-status: backlog
+status: fixed-pending-live-verification
 priority: high
 type: bug
 created: 2026-08-16
@@ -158,19 +158,32 @@ extra synchronization):
 
 ## Acceptance criteria
 
-- [ ] New race test (above) is committed failing (red) before the fix, on
+- [x] New race test (above) is committed failing (red) before the fix, on
       its own, to document the bug independent of the rest of this issue.
-- [ ] Actor refactor lands; `opSnapshotCreate` and poll/rebase both route
+      **Update (2026-08-16, see Implementation below): it did not go red.**
+      `gokopiafp/session/actor_snapshot_race_test.go`
+      (`TestConcurrentManualSnapshotRacesDebounceFire`) was written first,
+      against pre-actor code, and passed clean (including under `-race`,
+      repeated runs) — Part A and Part B, implemented first, already closed
+      the observable data-loss shape this test targets. Kept as a permanent
+      regression guard rather than discarded; its doc comment records the
+      finding in full.
+- [x] Actor refactor lands; `opSnapshotCreate` and poll/rebase both route
       through the single per-session goroutine; `go test -race ./...` clean.
-- [ ] The new race test goes green.
-- [ ] `TestSecondWriterResurrectsDeleteCommittedByFirstWriter` and
-      `FuzzRebaseDeleteOrdering` (046) also go green — the poll-confirmed
-      purge should fix both the single-session race *and* the original
-      two-real-client scenario, since both stem from the same
-      "purge on write, not on confirmed-read" root cause.
+- [x] The new race test goes green (it was already green — see above).
+- [x] `TestSecondWriterResurrectsDeleteCommittedByFirstWriter` and
+      `FuzzRebaseDeleteOrdering` (046) also go green. **Not via a
+      poll-confirmed purge** — see Implementation below: the actual
+      mechanism is manifest lineage tracking, which the investigation before
+      implementation found a wall-clock recency check structurally cannot
+      provide (a stale second writer's commit has no bound on how late it
+      can arrive).
 - [ ] Live-domain note (carried over from 046): continue treating any
-      delete performed in Finder on the live domain as unverified until
-      this lands and all four tests above are green.
+      delete performed in Finder on the live domain as unverified — this
+      has landed in `gokopiafp` and is green under `go test -race ./...`,
+      but has **not yet been deployed** to the running extension (`make app`
+      + reload; not done this session — see Implementation below) or
+      re-verified live via `actionaudit`.
 
 ## Notes
 
@@ -181,3 +194,128 @@ extra synchronization):
 - Re-verify every file:line citation above against current `main` before
   relying on it — this doc was written from a specific commit
   (`76f00559`) and the code will have moved by the time this is picked up.
+
+## Implementation (2026-08-16)
+
+Landed as three independent fixes, each with its own TDD-first test,
+implemented in this order because investigation before writing code found
+two things this issue's original text didn't anticipate.
+
+**Part A — ancestor `Base` refresh (new finding, not in the original scope).**
+Tracing exactly how a purged tombstone protects an upload found a second,
+independent bug: `commitSnapshotToStore` (`gokopiafp/createsnapshot.go`) only
+refreshed the `Base` of records literally in the modified set, never their
+ancestor directories. A directory never itself directly modified is served
+by `BuildOverlay` as a `cleanDir` (its stored `Base` DirEntry reused
+verbatim, unhashed — `overlay.go`) the moment nothing currently dirty lives
+under it. So: delete a file, commit (correct — the parent directory *is*
+walked dirty this round), then commit anything unrelated elsewhere — the
+parent is no longer dirty, gets served from its stale, never-refreshed
+`Base`, which still contains the deleted child. This reverted the delete in
+the repository's own manifest tree, sequentially, with **no race and no
+second writer involved** — a plain single-session usage pattern. Regression
+test `TestDeleteSurvivesSubsequentUnrelatedCommit`
+(`gokopiafp/createsnapshot_test.go`) confirmed this failed against pre-fix
+code before the fix (extending `commitSnapshotToStore` to refresh every
+ancestor directory up to root via the same `listChildren`/`dirCache`
+resolution the leaf loop already used) was applied.
+
+**Part B — manifest lineage tracking, replacing "purge on commit" (and
+superseding this issue's literal "poll-confirmed purge" framing).** Before
+writing code, working through `FuzzRebaseDeleteOrdering`'s event ordering
+found that a **wall-clock recency check cannot close 046**: a poll can
+confirm our own delete's commit is visible and purge its tombstone, and only
+*afterward* can a second writer's stale-content commit (built before it ever
+saw the delete) arrive with a later timestamp — nothing bounds how late a
+stale writer's commit can land. So instead of a time-based purge, every
+snapshot `Repo.CreateSnapshot` creates is now tagged with the manifest ID
+its store base was built from (`ManifestInfo.Parent`, kopia manifest tag
+`kb.parent`). A tombstone is never purged on commit anymore — it's tagged
+with the manifest that captured it (`Record.TombstoneManifest`) and kept
+(indexed in a new `bucketTombstones`, mirroring the existing `bucketChildren`
+pattern) until `rebaseDir` finds the name reappearing upstream and can prove,
+by walking the reappearing manifest's own lineage chain
+(`Repo.LoadManifestInfo`, bounded-depth walk), that it genuinely descends
+from the delete's capture manifest — a legitimate downstream recreation,
+safe to clear and re-register. A manifest whose lineage can't prove that
+(the common stale-writer case, or an untraceable/CLI-made manifest) is
+blocked; the collision is surfaced as `conflict.detected` rather than a
+silent `Added` (delete-wins, matching 046's own "safer first pass" note).
+Both `TestSecondWriterResurrectsDeleteCommittedByFirstWriter` and all 60
+`FuzzRebaseDeleteOrdering` seeds go green under this design (52/60 previously
+reproduced the bug). A new positive-case test,
+`TestRebaseAllowsLegitimateRecreationProvenByLineage`
+(`gokopiafp/rebase_fake_test.go`), confirms a manifest that *does* genuinely
+descend from the delete is allowed through — without it, "never resurrect a
+deleted name" would be indistinguishable from "a deleted name can never be
+reused again," which isn't the intended policy. Known accepted follow-up:
+confirmed-tombstone bookkeeping now persists indefinitely (no automatic GC
+beyond a lineage-confirmed recreation clearing it); a candidate hardening is
+pinning the capturing manifest via kopia's existing `Manifest.Pins` so
+retention can never thin away a manifest a live tombstone's lineage check
+still needs.
+
+**Part C — single-writer actor, implemented as designed, but not for the
+reason originally believed.** `gokopiafp/session/debounce.go`'s existing
+single-goroutine `run()`/`select` pattern was generalized (kept the
+`debouncer`/`s.deb` names — a rename to `actor`/`sessionActor` was
+considered but would have touched 11 files purely for cosmetics, for a
+recommendation the issue itself only weakly urged) with `acquire()`/
+`release()`: `opSnapshotCreate`, `Session.poll`, and `Session.rebaseToLatest`
+now all take the same single execution slot a debounce-fire holds, so at
+most one of {debounce-fire, manual snapshot, rebase/poll} ever runs at a
+time per session — implemented via the standard Go "nil channel disables
+this select case" idiom, no explicit queue needed. This is what the issue
+asked for and is still valuable (avoids two redundant concurrent uploads,
+serializes poll/rebase against writes as the issue's design explicitly
+wanted), **but the TDD-first reproduction test for it
+(`TestConcurrentManualSnapshotRacesDebounceFire`,
+`gokopiafp/session/actor_snapshot_race_test.go`) did not go red** — written
+and run against pre-actor code, it passed clean, repeatedly, under `-race`.
+Parts A and B, landed first, had already closed the *observable* data-loss
+shape of two overlapping `CreateSnapshot` calls (mid-upload stragglers are
+left dirty for the next round rather than silently dropped, and tombstone
+protection no longer depends on commit ordering at all). The test is kept as
+a permanent regression guard, not evidence the actor fixed a reproducible
+bug — its own doc comment records this finding for whoever reads it next.
+A small, genuinely-new unit-level test suite for the actor's own mutual-
+exclusion mechanics was added directly (`gokopiafp/session/debounce_test.go`:
+`TestActorAcquireExcludesDebounceFire`,
+`TestActorGrantsAreMutuallyExclusive`, `TestActorAcquireErrorsAfterClose`,
+`TestActorNilDebouncerIsANoop`).
+
+**Verification.** `go test -race ./...` is clean across the whole
+`gokopiafp` module. Deployed live 2026-08-16 (`make app` + graceful
+`--reload-domains`; `fileproviderctl dump` confirmed `stream reset: no` on
+both live domains).
+
+**Live verification found a second, real bug** (2026-08-16, post-deploy).
+`gokopiafp/cmd/actionaudit -store` cannot get a lock on the live domain's
+`store.bbolt` while the extension holds it open (`bolt.Open` with a 3s
+`Timeout` never succeeds against an exclusive flock held for the writer's
+entire process lifetime, confirmed via repeated `kvdump`/`actionaudit`
+attempts) — it degrades gracefully to raw `parentID/name` output instead of
+resolved paths, which floods the report with findings that are really just
+unresolved-path noise, not genuine anomalies. Manually correlating the raw
+IDs against the log and the diff for every manifest created since the
+deploy confirmed all of them were legitimate, fully-explained actions
+(including a live re-run of 046's own original incident — `alice`,
+`carol`, `random-contacts` deleted again and, this time, correctly staying
+deleted across the following unrelated commit — and a large rename+reparent
+reorganization). But that same correlation surfaced a real bug: a
+rename-created masking tombstone (`Store.Rename`'s synthesized `ts :=
+&Record{..., Tombstone: true}`, which — unlike `Delete`'s tombstone — never
+gets a `Base`) kept reappearing in "modified going into upload" across six
+consecutive commits over 17+ minutes. Root cause: `Record.Modified()`
+checked `Dirty || Base == nil` *before* the `Tombstone`/`TombstoneManifest`
+check, so a Base-less rename-tombstone could never leave `s.modified` once
+confirmed. Fixed by checking `Tombstone` first
+(`gokopiafp/store/store.go`). **Not a correctness/data-loss bug** —
+`TombstoneManifest` and the `bucketTombstones` lineage-protection index were
+set correctly regardless; this only affected `DirtyCount()`/repeated
+re-inclusion in every future commit's ancestor-dirty walk (efficiency and
+log noise, not resurrection risk). Regression test:
+`TestRenameTombstoneStopsCountingAsModifiedOnceCommitted`
+(`gokopiafp/store/store_test.go`), confirmed red against the pre-fix
+ordering before restoring the fix. `go test -race ./...` clean again after
+this fix; not yet redeployed as of this writing.

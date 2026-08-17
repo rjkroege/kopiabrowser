@@ -1,11 +1,11 @@
 ---
 id: 046
 title: "A genuinely-newer manifest from a second writer whose own copy predates a committed delete silently resurrects it"
-status: backlog
+status: fixed-pending-live-verification
 priority: high
 type: bug
 created: 2026-08-15
-updated: 2026-08-15
+updated: 2026-08-16
 tags: [rebase, tombstone, delete, resurrection, data-loss]
 ---
 
@@ -69,7 +69,22 @@ resurrection mechanism is specifically about *committed* deletes meeting a
 second writer's stale-content manifest, not about local dirty state in
 general.
 
-## Task — not started
+## Task — fixed via [[047-single-writer-actor-and-poll-confirmed-tombstone-purge]] (2026-08-16)
+
+Implemented as manifest lineage tracking, not the time-based purge either
+this doc or 047's original text sketched (see 047's Implementation section
+for why a wall-clock check structurally can't close this). Every snapshot is
+now tagged with the manifest its store base was built from; a tombstone is
+kept (never purged on commit) until a reappearing name's manifest can prove,
+by walking that lineage chain, that it genuinely descends from the delete's
+own capture — otherwise it's blocked and surfaced as `conflict.detected`
+(delete-wins), matching this doc's own "safer first pass" suggestion below.
+`TestSecondWriterResurrectsDeleteCommittedByFirstWriter` and all 60
+`FuzzRebaseDeleteOrdering` seeds are green (previously 52/60 reproduced the
+bug). Not yet deployed to the live extension — see 047's Implementation
+section; continue treating live deletes as unverified until that lands.
+
+## Task — original (not started, kept for history)
 
 Candidate fix directions (not yet designed in depth — needs its own pass,
 same as 034 got):

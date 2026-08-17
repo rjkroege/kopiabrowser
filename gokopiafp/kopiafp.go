@@ -36,9 +36,21 @@ type ManifestInfo struct {
 	Source      string    `json:"source"`
 	StartTime   time.Time `json:"startTime"`
 	Description string    `json:"description,omitempty"`
+	// Parent is the manifest ID this snapshot's store base was built from
+	// (tagLineageParent, set by Repo.CreateSnapshot), empty for a manifest
+	// KopiaBrowser didn't create (e.g. CLI-made) or that predates this
+	// tagging. Used by rebaseDir's lineage descent check
+	// (prompts/047-single-writer-actor-and-poll-confirmed-tombstone-purge.md)
+	// to tell a legitimate downstream recreation of a deleted name apart from
+	// a stale second writer's manifest that never saw the delete.
+	Parent string `json:"parent,omitempty"`
 	// RootEntry is the snapshot root as placeholder-compatible DirEntry JSON.
 	RootEntry []byte `json:"rootEntry"`
 }
+
+// tagLineageParent is the manifest.Tags key Repo.CreateSnapshot sets to the
+// store's baseManifest at the moment it started the upload (see ManifestInfo.Parent).
+const tagLineageParent = "kb.parent"
 
 // OpenRepository opens the kopia repository described by the config file,
 // establishing the separate read and upload handles (perf-improvement #3).
@@ -144,6 +156,7 @@ func (r *Repo) ListSnapshotManifests(ctx context.Context, source string) ([]Mani
 			Source:      m.Source.String(),
 			StartTime:   m.StartTime.ToTime(),
 			Description: m.Description,
+			Parent:      m.Tags[tagLineageParent],
 			RootEntry:   rootJSON,
 		})
 	}
@@ -160,6 +173,30 @@ func (r *Repo) ManifestRoot(ctx context.Context, manifestID string) ([]byte, err
 	}
 
 	return EncodeDirEntry(m.RootEntry)
+}
+
+// LoadManifestInfo loads a single manifest by ID, including its lineage
+// Parent tag — used to walk a manifest's ancestry one hop at a time (rebaseDir's
+// lineage descent check) without needing it present in any particular listing.
+func (r *Repo) LoadManifestInfo(ctx context.Context, manifestID string) (ManifestInfo, error) {
+	m, err := snapshot.LoadSnapshot(ctx, r.read, manifest.ID(manifestID))
+	if err != nil {
+		return ManifestInfo{}, errors.Wrapf(err, "loading manifest %q", manifestID)
+	}
+
+	rootJSON, err := EncodeDirEntry(m.RootEntry)
+	if err != nil {
+		return ManifestInfo{}, err
+	}
+
+	return ManifestInfo{
+		ID:          string(m.ID),
+		Source:      m.Source.String(),
+		StartTime:   m.StartTime.ToTime(),
+		Description: m.Description,
+		Parent:      m.Tags[tagLineageParent],
+		RootEntry:   rootJSON,
+	}, nil
 }
 
 // LatestSnapshot returns the most recent manifest for the source.

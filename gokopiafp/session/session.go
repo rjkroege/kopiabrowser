@@ -73,6 +73,7 @@ type repoBackend interface {
 	ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error)
 	ReadFile(ctx context.Context, deJSON []byte, offset int64, buf []byte) (int, error)
 	ManifestRoot(ctx context.Context, manifestID string) ([]byte, error)
+	LoadManifestInfo(ctx context.Context, manifestID string) (gokopiafp.ManifestInfo, error)
 	ListSnapshotManifests(ctx context.Context, source string) ([]gokopiafp.ManifestInfo, error)
 	LatestSnapshot(ctx context.Context, source string) (gokopiafp.ManifestInfo, error)
 	Refresh(ctx context.Context) error

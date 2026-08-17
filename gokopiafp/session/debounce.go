@@ -9,10 +9,25 @@ package session
 // interaction — a mutation, a close request, an in-flight snapshot finishing —
 // arrives as a message on a channel and is handled inside that goroutine's
 // select loop, so nothing needs a mutex.
+//
+// prompts/047-single-writer-actor-and-poll-confirmed-tombstone-purge.md
+// generalizes this beyond debounce scheduling: acquire/release hand out the
+// same single execution slot (running, below) to a manual "snapshot now"
+// (opSnapshotCreate) and to poll/rebase (Session.poll/rebaseToLatest), so at
+// most one of {debounce-fire, manual snapshot, rebase/poll} ever runs at a
+// time per session — the fix for two concurrent CreateSnapshot calls (the
+// debounce timer firing while a manual "Snapshot Now" is also in flight, or
+// vice versa) each reading an overlapping-but-different dirty-state snapshot
+// and racing to commit. Unlike a debounce-fire (which run() executes itself,
+// asynchronously, reporting completion via fireDone), acquire/release don't
+// run anything themselves — the caller does its own work after acquiring the
+// slot and releases it when done; run() only ever grants one at a time.
 
 import (
 	"context"
 	"time"
+
+	"github.com/pkg/errors"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
@@ -21,6 +36,10 @@ const (
 	defaultQuietPeriod = 30 * time.Second
 	defaultMaxLatency  = 5 * time.Minute
 )
+
+// errActorClosed is returned by acquire when the session is closing and will
+// never grant the execution slot again.
+var errActorClosed = errors.New("session actor closed")
 
 type debouncer struct {
 	quiet      time.Duration
@@ -32,6 +51,12 @@ type debouncer struct {
 	fireDone   chan struct{}
 	done       chan struct{} // closed by run() right before it returns
 
+	// grantCh/releaseCh implement acquire/release (see package comment
+	// above). grantCh carries a reply channel that run() closes to signal
+	// the grant; releaseCh carries no data.
+	grantCh   chan chan struct{}
+	releaseCh chan struct{}
+
 	// The fields below are touched only inside run() (and the helpers it
 	// calls, arm/startFire) — never from another goroutine — so they need no
 	// lock.
@@ -39,13 +64,7 @@ type debouncer struct {
 	timerC     <-chan time.Time // nil while no timer is armed
 	firstDirty time.Time
 	running    bool
-	// pending records that a snapshot became due (a debounce timer fired)
-	// while one was already in flight. A snapshot upload can take minutes
-	// over a slow network; mutations made during that window must not be
-	// lost. It is coalesced into a single follow-up snapshot when the
-	// in-flight one finishes, no matter how many timers fired meanwhile.
-	pending bool
-	closing bool
+	closing    bool
 }
 
 func newDebouncer(quiet, maxLatency time.Duration, fire func(string)) *debouncer {
@@ -57,6 +76,8 @@ func newDebouncer(quiet, maxLatency time.Duration, fire func(string)) *debouncer
 		closeCh:    make(chan struct{}),
 		fireDone:   make(chan struct{}),
 		done:       make(chan struct{}),
+		grantCh:    make(chan chan struct{}),
+		releaseCh:  make(chan struct{}),
 	}
 
 	go d.run()
@@ -64,12 +85,29 @@ func newDebouncer(quiet, maxLatency time.Duration, fire func(string)) *debouncer
 	return d
 }
 
-// run is the debouncer: it owns every piece of debounce state and processes
-// schedule/close requests and timer/fire-completion events one at a time.
+// run is the debouncer/actor: it owns every piece of debounce and
+// execution-slot state and processes schedule/grant/release/close requests
+// and timer/fire-completion events one at a time.
 func (d *debouncer) run() {
 	defer close(d.done)
 
 	for {
+		// grantCh/timerC are only listened to while the execution slot is
+		// free and the actor isn't closing — the standard Go "nil channel
+		// disables this select case" idiom. A caller blocked sending to
+		// grantCh while busy simply waits until a release (or fireDone)
+		// makes it free again; the debounce timer firing while busy is
+		// handled the same way — its already-fired value just sits unread on
+		// d.timerC until the next iteration where it's listened to again.
+		var grantCh chan chan struct{}
+
+		var timerC <-chan time.Time
+
+		if !d.running && !d.closing {
+			grantCh = d.grantCh
+			timerC = d.timerC
+		}
+
 		select {
 		case <-d.scheduleCh:
 			if d.closing {
@@ -78,36 +116,28 @@ func (d *debouncer) run() {
 
 			d.arm()
 
-		case <-d.timerC:
+		case <-timerC:
 			d.timerC = nil
-
-			if d.running {
-				d.pending = true
-				continue
-			}
-
 			d.startFire("debounce")
 
-		case <-d.fireDone:
+		case reply := <-grantCh:
+			d.running = true
+			close(reply)
+
+		case <-d.releaseCh:
 			d.running = false
+			d.afterSlotFreed()
 
 			if d.closing {
-				// A snapshot became due while this one ran, or a burst was
-				// scheduled but never fired: capture it before exiting.
-				if !d.firstDirty.IsZero() || d.pending {
-					d.fire("shutdown")
-				}
-
 				return
 			}
 
-			// A snapshot became due while this one ran: re-arm so the
-			// coalesced follow-up captures those mutations. doSnapshot no-ops
-			// when the store is already clean, so a spurious re-arm is
-			// harmless.
-			if d.pending {
-				d.pending = false
-				d.arm()
+		case <-d.fireDone:
+			d.running = false
+			d.afterSlotFreed()
+
+			if d.closing {
+				return
 			}
 
 		case <-d.closeCh:
@@ -119,15 +149,34 @@ func (d *debouncer) run() {
 			}
 
 			if d.running {
-				continue // finish up once fireDone arrives
+				continue // finish up once fireDone/releaseCh arrives
 			}
 
-			if !d.firstDirty.IsZero() || d.pending {
+			if !d.firstDirty.IsZero() {
 				d.fire("shutdown")
 			}
 
 			return
 		}
+	}
+}
+
+// afterSlotFreed runs whenever the execution slot becomes free (a
+// debounce-fire completed, or a manual/rebase caller released it) and the
+// actor is closing: captures anything still dirty before run() returns.
+// (When not closing, nothing to do here: a debounce timer that became due
+// while the slot was held is picked up automatically — its already-fired
+// value just sits unread on d.timerC, which the top of the loop starts
+// listening to again the moment the slot frees up. Called only from run().
+func (d *debouncer) afterSlotFreed() {
+	if !d.closing {
+		return
+	}
+
+	// A snapshot became due while the slot was held (see above), or a burst
+	// was scheduled but never fired: capture it before exiting.
+	if !d.firstDirty.IsZero() {
+		d.fire("shutdown")
 	}
 }
 
@@ -164,7 +213,6 @@ func (d *debouncer) arm() {
 // only from run().
 func (d *debouncer) startFire(trigger string) {
 	d.running = true
-	d.pending = false
 	d.firstDirty = time.Time{}
 
 	go func() {
@@ -193,6 +241,43 @@ func (d *debouncer) flushAndClose() {
 	}
 
 	<-d.done
+}
+
+// acquire blocks until the caller holds the actor's single execution slot —
+// exclusive of a debounce-fire and of any other acquire()'d caller — or
+// returns errActorClosed if the session is closing and will never grant it.
+// Callers MUST call release() exactly once after a nil return, and must not
+// call CreateSnapshot/rebase/poll against the session without holding it
+// (prompts/047-single-writer-actor-and-poll-confirmed-tombstone-purge.md). A
+// nil receiver (a Session constructed directly by a test, bypassing
+// repo.open) is a no-op: nothing to gate.
+func (d *debouncer) acquire() error {
+	if d == nil {
+		return nil
+	}
+
+	reply := make(chan struct{})
+
+	select {
+	case d.grantCh <- reply:
+		<-reply // run() closes reply immediately after accepting the send
+		return nil
+	case <-d.done:
+		return errActorClosed
+	}
+}
+
+// release hands the execution slot back. No-op on a nil receiver or an
+// already-closed actor, matching acquire.
+func (d *debouncer) release() {
+	if d == nil {
+		return
+	}
+
+	select {
+	case d.releaseCh <- struct{}{}:
+	case <-d.done:
+	}
 }
 
 // doSnapshot is the debouncer's fire callback: it snapshots the dirty tree,

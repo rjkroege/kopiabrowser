@@ -32,16 +32,36 @@ import (
 // whose ObjectID didn't change was pruned rather than recursed into (design's
 // "O(changed subtree)" claim).
 type fakeDirReader struct {
-	children map[string][][]byte
-	reads    map[string]int
+	children  map[string][][]byte
+	reads     map[string]int
+	manifests map[string]string // manifest ID -> Parent tag, for the lineage descent check
 }
 
 func newFakeDirReader() *fakeDirReader {
-	return &fakeDirReader{children: map[string][][]byte{}, reads: map[string]int{}}
+	return &fakeDirReader{children: map[string][][]byte{}, reads: map[string]int{}, manifests: map[string]string{}}
 }
 
 func (f *fakeDirReader) set(objID string, children ...[]byte) {
 	f.children[objID] = children
+}
+
+// setManifestParent registers manifestID's lineage Parent tag, mirroring what
+// Repo.CreateSnapshot sets in production — needed only by tests that exercise
+// lineageChecker's descent walk. A manifest ID never registered here is
+// treated as untraceable (LoadManifestInfo errors, same as an unrecognized
+// ReadDir object below), which lineageChecker already treats as "cannot
+// prove descent" — the safe default for tests that don't care about lineage.
+func (f *fakeDirReader) setManifestParent(manifestID, parent string) {
+	f.manifests[manifestID] = parent
+}
+
+func (f *fakeDirReader) LoadManifestInfo(_ context.Context, manifestID string) (ManifestInfo, error) {
+	parent, ok := f.manifests[manifestID]
+	if !ok {
+		return ManifestInfo{}, errors.Errorf("fakeDirReader: unregistered manifest %q", manifestID)
+	}
+
+	return ManifestInfo{ID: manifestID, Parent: parent}, nil
 }
 
 func (f *fakeDirReader) ReadDir(_ context.Context, dirEntryJSON []byte) ([][]byte, error) {
@@ -217,20 +237,21 @@ func TestRebaseTombstoneNotResurrected(t *testing.T) {
 	}
 }
 
-// TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit demonstrates the
-// mechanism behind
-// prompts/034-rebase-resurrects-deleted-item-after-upload-commit.md: unlike
-// TestRebaseTombstoneNotResurrected (tombstone still present in the store),
-// once our OWN upload has committed the deletion — which, via
-// store.CommitSnapshot, purges the tombstone the moment it's captured — the
-// tombstone's protection is gone. Rebase itself has no notion of manifest
-// recency: fed a manifest that is actually OLDER than the store's current
-// base (e.g. one a lagging, separately-refreshed read handle still reports
-// as "latest"), it treats the still-present name as a legitimate new
-// external child and resurrects it. This is why the guard belongs one layer
-// up, in session.rebaseToLatest (TestRebaseToLatestDoesNotResurrectAcrossStaleReadHandle),
-// not in this primitive.
-func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
+// TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit
+// answers prompts/034/046/047's history at the raw Rebase-primitive level.
+// This test used to be named TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit
+// and demonstrated the pre-047 bug directly: store.CommitSnapshot purged
+// a.txt's tombstone the instant it was captured, so a later Rebase fed a
+// stale/unrelated manifest that still listed a.txt had no record it was ever
+// deleted and silently resurrected it. Since prompts/047's Part B
+// (store.CommitSnapshot no longer purges a captured tombstone — it stays,
+// tagged with the manifest that captured it, until rebaseDir's lineage
+// descent check proves a reappearance is a legitimate downstream recreation),
+// the same setup must now NOT resurrect a.txt: "manifest-1-stale" below is
+// never registered with the fake's lineage bookkeeping, so it cannot be
+// proven to descend from "manifest-2" (the capture manifest) — the
+// conservative default blocks it.
+func TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit(t *testing.T) {
 	ctx := context.Background()
 	st := newFakeStore(t, "1111111111")
 
@@ -244,9 +265,8 @@ func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
 	}
 
 	// Our own upload commits the deletion: root's base advances to the
-	// post-delete tree (3333333333) and, because a.txt's tombstone is in the
-	// modified set, CommitSnapshot purges it — exactly what
-	// gokopiafp/createsnapshot.go's real commit path does.
+	// post-delete tree (3333333333); a.txt's tombstone is in the modified set
+	// so CommitSnapshot tags it with this manifest's ID instead of purging it.
 	updates := map[string]json.RawMessage{
 		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
 	}
@@ -254,8 +274,8 @@ func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
-	if _, ok := st.Get(id); ok {
-		t.Fatal("test setup invalid: tombstone record should be purged by CommitSnapshot")
+	if manifestID, _, ok := st.TombstoneManifestFor(store.RootID, "a.txt"); !ok || manifestID != "manifest-2" {
+		t.Fatalf("test setup invalid: TombstoneManifestFor = (%q, %v), want (\"manifest-2\", true) — the tombstone must survive its own capturing commit", manifestID, ok)
 	}
 
 	// A stale read handle still reports the pre-delete manifest (root
@@ -264,18 +284,82 @@ func TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit(t *testing.T) {
 	r := newFakeDirReader()
 	r.set("1111111111", entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
 
+	// "manifest-1-stale" is deliberately never registered via
+	// r.setManifestParent: its lineage is untraceable, so it cannot be proven
+	// to descend from "manifest-2" — the conservative default.
 	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-1-stale", time.Now())
+	if err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if _, resolved := st.ChildID(store.RootID, "a.txt"); resolved {
+		t.Error("a.txt was resurrected by Rebase even though its capturing manifest could not be proven ancestral to the stale one fed in")
+	}
+
+	if len(res.Added) != 0 {
+		t.Errorf("res.Added = %v, want none", res.Added)
+	}
+
+	if !contains(res.Conflicts, id) {
+		t.Errorf("expected a.txt's tombstoned item %q to be reported as a conflict, got res.Conflicts = %v", id, res.Conflicts)
+	}
+}
+
+// TestRebaseAllowsLegitimateRecreationProvenByLineage is
+// TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit's
+// positive counterpart: a manifest whose own lineage genuinely descends from
+// the tombstone's capturing commit (i.e. some client actually synced past our
+// delete before recreating the same name) must be allowed through as a real
+// recreation, not permanently blocked. Without this case, "never resurrect a
+// deleted name" would be indistinguishable from "a deleted name can never be
+// reused again," which is not the intended policy.
+func TestRebaseAllowsLegitimateRecreationProvenByLineage(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.Delete(id, false); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	// Our own upload commits the deletion (manifest-2, built from manifest-1).
+	updates := map[string]json.RawMessage{
+		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
+	}
+	if err := st.CommitSnapshot(updates, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	// A downstream manifest (manifest-4) recreates a.txt with fresh content —
+	// but its lineage genuinely descends from manifest-2 (the delete's own
+	// capture): manifest-4's Parent is manifest-3, whose own Parent is
+	// manifest-2. Some client synced past our delete (manifest-2) before
+	// recreating the name.
+	r := newFakeDirReader()
+	r.set("4444444444", entryJSON("a.txt", snapshot.EntryTypeFile, "9999999999"))
+	r.setManifestParent("manifest-4", "manifest-3")
+	r.setManifestParent("manifest-3", "manifest-2")
+
+	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "4444444444"), "manifest-4", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
 
 	newID, resolved := st.ChildID(store.RootID, "a.txt")
 	if !resolved {
-		t.Fatal("expected case not reproduced: Rebase did not resurrect a.txt when fed a stale, older manifest — the hypothesized mechanism does not hold as described")
+		t.Fatal("a.txt was not re-registered even though the recreating manifest's lineage genuinely descends from the delete's own capture")
 	}
 
 	if !contains(res.Added, newID) {
 		t.Errorf("a.txt resolved but wasn't reported in res.Added: %+v", res)
+	}
+
+	if _, _, ok := st.TombstoneManifestFor(store.RootID, "a.txt"); ok {
+		t.Error("tombstone bookkeeping for a.txt should have been cleared by the proven-legitimate recreation")
 	}
 }
 

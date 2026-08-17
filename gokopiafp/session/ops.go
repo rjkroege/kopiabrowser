@@ -265,6 +265,15 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 		a.Trigger = "manual"
 	}
 
+	// Take the actor's single execution slot before touching the repo, so a
+	// concurrent debounce-fire (or another manual snapshot.create call) can
+	// never race this one's CreateSnapshot — prompts/047's single-writer
+	// requirement.
+	if err := s.deb.acquire(); err != nil {
+		return errResponse(CodeOpFailed, "snapshot.create: %v", err)
+	}
+	defer s.deb.release()
+
 	affected := s.dirtyItemIDs()
 
 	res, err := s.repo.CreateSnapshot(ctx, s.st, s.source, a.Trigger, s.rec)
@@ -553,6 +562,17 @@ func (s *Session) opItemCreate(args json.RawMessage) []byte {
 			return errResponse(CodeAlreadyExists, "creating item: %v", err)
 		}
 
+		if errors.Is(err, store.ErrParentNotFound) {
+			// Permanent, not transient: a parentID that doesn't resolve (e.g. a
+			// stale .snapshots-rooted ID passed as a create target — that tree is
+			// read-only and outside the store entirely) will never start
+			// resolving by retrying. Reported as op-failed/.serverUnreachable
+			// this drove an unthrottled retry loop live (2026-08-16), suspected
+			// of contributing to a reconciliation storm — the same shape as the
+			// 2026-08-11 "pi-game-boy" incident (runbook.md §2).
+			return errResponse(CodeNotFound, "creating item: %v", err)
+		}
+
 		return errResponse(CodeOpFailed, "creating item: %v", err)
 	}
 
@@ -609,6 +629,11 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 
 			if errors.Is(err, store.ErrAlreadyExists) {
 				return errResponse(CodeAlreadyExists, "renaming: %v", err)
+			}
+
+			if errors.Is(err, store.ErrParentNotFound) {
+				// See opItemCreate's identical check: permanent, not transient.
+				return errResponse(CodeNotFound, "renaming: %v", err)
 			}
 
 			return errResponse(CodeOpFailed, "renaming: %v", err)

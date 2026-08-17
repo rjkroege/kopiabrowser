@@ -99,12 +99,30 @@ func TestWriteIntoHistoryRejected(t *testing.T) {
 	handle := openSession(t, m, false)
 
 	// creating under the `.snapshots` container must fail (it is synthetic and
-	// not in the store)
+	// not in the store) — permanently (CodeNotFound), not as a transient
+	// op-failed: a stale/historical parentID will never start resolving by
+	// retrying, and reporting it as transient drove a real live retry-storm
+	// (2026-08-16, store.ErrParentNotFound's doc comment).
 	tmp := writeTemp(t, "x")
 	callExpectError(t, m, map[string]any{
 		"op": "item.create", "handle": handle,
 		"args": map[string]any{"parentID": SnapshotsID, "name": "x.txt", "type": "f", "contentPath": tmp},
-	}, CodeOpFailed)
+	}, CodeNotFound)
+
+	// same for renaming/reparenting an existing item into `.snapshots` —
+	// opItemModify's rename path hits the identical store.ErrParentNotFound.
+	root := enumerate(t, m, handle, "root")
+	var anyID string
+	for _, it := range root {
+		anyID = it.ID
+		break
+	}
+	if anyID != "" {
+		callExpectError(t, m, map[string]any{
+			"op": "item.modify", "handle": handle,
+			"args": map[string]any{"itemID": anyID, "newParentID": SnapshotsID},
+		}, CodeNotFound)
+	}
 
 	// modifying a historical item id must fail
 	folders := enumerate(t, m, handle, SnapshotsID)

@@ -77,6 +77,12 @@ func (f *fakeReader) ReadDir(_ context.Context, dirEntryJSON []byte) ([][]byte, 
 	return f.children[de.ObjectID.String()], nil
 }
 
+// LoadManifestInfo satisfies gokopiafp.DirReader (the lineage descent check
+// rebase.go now depends on); actionaudit's own logic never exercises it.
+func (f *fakeReader) LoadManifestInfo(_ context.Context, manifestID string) (gokopiafp.ManifestInfo, error) {
+	return gokopiafp.ManifestInfo{}, fmt.Errorf("fakeReader: LoadManifestInfo not modeled")
+}
+
 func entryJSON(name string, typ snapshot.EntryType, objID string) []byte {
 	return []byte(fmt.Sprintf(`{"name":%q,"type":%q,"obj":%q}`, name, typ, objID))
 }

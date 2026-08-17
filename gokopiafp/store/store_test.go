@@ -169,6 +169,75 @@ func TestRenameMasksBaseLocation(t *testing.T) {
 	}
 }
 
+// TestRenameTombstoneStopsCountingAsModifiedOnceCommitted answers a bug found
+// live 2026-08-16 while verifying prompts/047: Rename's masking tombstone
+// (Store.Rename, "ts := &Record{..., Tombstone: true}") is a freshly
+// synthesized record that never gets a Base — unlike Delete's tombstone,
+// which reuses an existing base-backed record. Modified() originally checked
+// `rec.Dirty || rec.Base == nil` before the Tombstone/TombstoneManifest
+// check, so a rename-masking tombstone's Base==nil short-circuited Modified()
+// to always true, regardless of TombstoneManifest — it could never leave
+// s.modified once confirmed, unlike a delete-created tombstone. Live impact:
+// the same rename-tombstone kept reappearing in "modified going into upload"
+// across six consecutive commits over 17+ minutes, and DirtyCount() could
+// never reach 0 again for a domain with any historical rename. (Lineage
+// protection itself — TombstoneManifest, bucketTombstones — was unaffected;
+// this was purely a Modified()/DirtyCount() bug.)
+func TestRenameTombstoneStopsCountingAsModifiedOnceCommitted(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	id, err := s.Register(RootID, []byte(`{"name":"a.txt","type":"f","obj":"kaaaa"}`))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := s.Rename(id, RootID, "b.txt"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	manifestID, _, ok := s.TombstoneManifestFor(RootID, "a.txt")
+	if !ok || manifestID != "" {
+		t.Fatalf("TombstoneManifestFor before commit = (%q, %v), want (\"\", true) — pending, not yet captured", manifestID, ok)
+	}
+
+	if got := s.DirtyCount(); got != 2 { // the renamed record itself, plus its masking tombstone
+		t.Fatalf("DirtyCount before commit = %d, want 2", got)
+	}
+
+	// Simulate a completed snapshot: only the renamed record itself gets a
+	// fresh base (mirrors what commitSnapshotToStore actually does — a
+	// tombstone is never added to updates).
+	base := json.RawMessage(`{"name":"b.txt","type":"f","obj":"kaaaa"}`)
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	manifestID, _, ok = s.TombstoneManifestFor(RootID, "a.txt")
+	if !ok || manifestID != "manifest-2" {
+		t.Fatalf("TombstoneManifestFor after commit = (%q, %v), want (\"manifest-2\", true)", manifestID, ok)
+	}
+
+	if got := s.DirtyCount(); got != 0 {
+		t.Fatalf("DirtyCount after commit = %d, want 0 — the confirmed rename-tombstone must stop counting as modified", got)
+	}
+
+	// Lineage protection itself must survive: still masked, even though it no
+	// longer counts as "modified" for upload/DirtyCount purposes.
+	if ts := s.TombstonesUnder(RootID); !ts["a.txt"] {
+		t.Error("a.txt no longer tombstoned after commit — lineage protection lost")
+	}
+
+	// A second, unrelated commit must not re-log this tombstone as modified.
+	if err := s.CommitSnapshot(map[string]json.RawMessage{}, map[string]uint64{}, "manifest-3", time.Now()); err != nil {
+		t.Fatalf("second CommitSnapshot: %v", err)
+	}
+
+	if got := s.DirtyCount(); got != 0 {
+		t.Fatalf("DirtyCount after a second, unrelated commit = %d, want 0 (still)", got)
+	}
+}
+
 func TestDeleteSemantics(t *testing.T) {
 	s := hydrated(t, t.TempDir())
 	defer s.Close() //nolint:errcheck

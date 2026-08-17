@@ -297,6 +297,120 @@ func TestRenameCleanFileKeepsObjectID(t *testing.T) {
 	}
 }
 
+// TestDeleteSurvivesSubsequentUnrelatedCommit answers prompts/047's Part A
+// finding: commitSnapshotToStore only refreshes the Base of records literally
+// in the modified set, never their ancestor directories. A directory that is
+// never itself directly modified is served by BuildOverlay as a cleanDir
+// (its stored Base DirEntry reused verbatim, unhashed) the moment nothing
+// currently dirty lives under it — so once a delete's own tombstone leaves
+// the modified set (today: purged unconditionally on commit), any LATER,
+// wholly unrelated commit reuses the ancestor's stale, never-refreshed Base,
+// which still contains the deleted child. This resurrects the delete in the
+// repository's own manifest tree with no race and no second writer at all —
+// purely sequential, single-session use. Confirmed to fail against pre-fix
+// code (see prompts/047's Part A) before the commitSnapshotToStore ancestor
+// refresh was added.
+func TestDeleteSurvivesSubsequentUnrelatedCommit(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+
+	// Delete a file whose parent directory ("docs/notes") is not touched by
+	// anything else in either commit below.
+	delID := registerPath(t, ctx, r, st, latest.RootEntry, "docs/notes/meeting-02.md")
+	if err := st.Delete(delID, false); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	src := uniqueSource(t)
+
+	first, err := r.CreateSnapshot(ctx, st, src, "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot (delete): %v", err)
+	}
+
+	if _, ok := flatten(t, ctx, r, first.Manifest.RootEntry)["docs/notes/meeting-02.md"]; ok {
+		t.Fatal("meeting-02.md still present in the delete's own manifest")
+	}
+
+	// Second, wholly unrelated commit: edit a file elsewhere in the tree.
+	// Nothing under docs/ or docs/notes/ is touched.
+	editID := registerPath(t, ctx, r, st, latest.RootEntry, "media/photo-01.jpg")
+	if err := st.UpdateContent(editID, strings.NewReader("unrelated edit"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	second, err := r.CreateSnapshot(ctx, st, src, "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot (unrelated edit): %v", err)
+	}
+
+	if _, ok := flatten(t, ctx, r, second.Manifest.RootEntry)["docs/notes/meeting-02.md"]; ok {
+		t.Error("BUG: meeting-02.md resurfaced in the repository's own manifest tree after a later, wholly unrelated commit — no second writer or race involved")
+	}
+}
+
+// TestManifestLineageTagRoundTrips is a focused check, ahead of the rest of
+// prompts/047's Part B, that snapshot.Manifest.Tags actually persists through
+// SaveSnapshot/LoadSnapshot (unlike e.g. RetentionReasons, which is explicitly
+// json:"-") — the lineage descent check rebaseDir needs depends entirely on
+// this round-tripping correctly.
+func TestManifestLineageTagRoundTrips(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+	src := uniqueSource(t)
+
+	// First snapshot: base is whatever Hydrate recorded (latest.ID).
+	first, err := r.CreateSnapshot(ctx, st, src, "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot (first): %v", err)
+	}
+
+	infos, err := r.ListSnapshotManifests(ctx, src)
+	if err != nil {
+		t.Fatalf("ListSnapshotManifests: %v", err)
+	}
+
+	if len(infos) != 1 || infos[0].ID != first.Manifest.ID {
+		t.Fatalf("infos = %+v, want exactly the first manifest", infos)
+	}
+
+	if infos[0].Parent != latest.ID {
+		t.Errorf("first manifest Parent = %q, want %q (the store's base at commit time)", infos[0].Parent, latest.ID)
+	}
+
+	// Second snapshot: base should now be the first manifest's own ID.
+	editID := registerPath(t, ctx, r, st, latest.RootEntry, "media/photo-01.jpg")
+	if err := st.UpdateContent(editID, strings.NewReader("second edit"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent: %v", err)
+	}
+
+	second, err := r.CreateSnapshot(ctx, st, src, "test", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot (second): %v", err)
+	}
+
+	loaded, err := r.LoadManifestInfo(ctx, second.Manifest.ID)
+	if err != nil {
+		t.Fatalf("LoadManifestInfo: %v", err)
+	}
+
+	if loaded.Parent != first.Manifest.ID {
+		t.Errorf("second manifest Parent = %q, want %q (the first manifest's own ID)", loaded.Parent, first.Manifest.ID)
+	}
+}
+
 func TestDeleteAndCreate(t *testing.T) {
 	ctx, r := openTestRepo(t)
 
