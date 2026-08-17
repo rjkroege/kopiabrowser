@@ -149,6 +149,7 @@ public struct FFIItem: Codable {
     public let dirty: Bool?
     public let uploading: Bool?
     public let version: String
+    public let underGit: Bool?
 }
 
 public struct RepoOpenArgs: Encodable {

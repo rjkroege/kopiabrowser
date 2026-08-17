@@ -32,6 +32,16 @@ final class Item: NSObject, NSFileProviderItemProtocol {
         case "s":
             return .symbolicLink
         default:
+            // prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md tactic 2:
+            // git-annex's hashed key names preserve the original extension, so
+            // without this a git-annex object under a `.git` tree gets the same
+            // rich, specific UTType as a real media file, inviting whatever
+            // deeper content analysis Spotlight does for that type. Deliberately
+            // generic here regardless of the file's own extension.
+            if ffi.underGit == true {
+                return .data
+            }
+
             let ext = (ffi.name as NSString).pathExtension
             if !ext.isEmpty, let ut = UTType(filenameExtension: ext) {
                 return ut

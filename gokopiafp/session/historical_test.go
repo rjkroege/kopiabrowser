@@ -157,6 +157,36 @@ func TestHistoricalItemOpSurface(t *testing.T) {
 	}
 }
 
+// TestSnapshotsExposesNeverIndexSentinel answers prompts/049's tactic 1: a
+// synthetic, always-present, zero-byte `.metadata_never_index` file inside
+// `.snapshots`, on the classic (if unverified-on-current-macOS) theory that
+// its presence tells Spotlight's indexer to skip the directory's contents.
+func TestSnapshotsExposesNeverIndexSentinel(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	folders := enumerate(t, m, handle, SnapshotsID)
+
+	sentinel, ok := folders[neverIndexSentinelName]
+	if !ok {
+		t.Fatalf(".snapshots enumeration missing %q: %+v", neverIndexSentinelName, folders)
+	}
+
+	if sentinel.ID != neverIndexSentinelID || sentinel.Parent != SnapshotsID || sentinel.Type != "f" {
+		t.Errorf("sentinel item = %+v", sentinel)
+	}
+
+	got := itemGet(t, m, handle, neverIndexSentinelID)
+	if got.ID != neverIndexSentinelID || got.Type != "f" || got.Name != neverIndexSentinelName {
+		t.Errorf("item.get(sentinel) = %+v", got)
+	}
+
+	buf := make([]byte, 16)
+	if n := m.Read(handle, neverIndexSentinelID, 0, buf); n != 0 {
+		t.Errorf("Read(sentinel) = %d, want 0 (always empty)", n)
+	}
+}
+
 // ------------------------------------------------------------- readHistorical
 
 // TestReadHistoricalErrorPaths covers readHistorical's error returns that are

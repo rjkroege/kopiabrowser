@@ -33,6 +33,16 @@ const (
 	SnapshotsName = ".snapshots"
 
 	snapPrefix = "snap:"
+
+	// neverIndexSentinelID/Name: a synthetic, always-present, zero-byte file
+	// inside `.snapshots` (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md)
+	// — the classic macOS convention for asking Spotlight's indexer to skip a
+	// directory's contents. Experimental: this convention is reported
+	// unreliable on recent macOS (see 049's own Context/Task) — the point of
+	// deploying it is to check live whether it does anything here, not an
+	// assumption that it works.
+	neverIndexSentinelID   = SnapshotsID + "/.metadata_never_index"
+	neverIndexSentinelName = ".metadata_never_index"
 )
 
 // encodeHistID builds the reversible ID for (manifestID, slash-path).
@@ -62,7 +72,7 @@ func decodeHistID(id string) (manifestID, path string, ok bool) {
 }
 
 func isHistoricalID(id string) bool {
-	return id == SnapshotsID || strings.HasPrefix(id, snapPrefix)
+	return id == SnapshotsID || id == neverIndexSentinelID || strings.HasPrefix(id, snapPrefix)
 }
 
 // histCache memoizes manifest root DirEntries and timestamp folder names for a
@@ -141,6 +151,19 @@ func (s *Session) snapshotFolders(ctx context.Context) ([]Item, error) {
 	return items, nil
 }
 
+// neverIndexSentinelItem is the synthetic, always-present, zero-byte
+// `.metadata_never_index` file inside `.snapshots` — see neverIndexSentinelID's
+// doc comment.
+func neverIndexSentinelItem() Item {
+	return Item{
+		ID:      neverIndexSentinelID,
+		Parent:  SnapshotsID,
+		Name:    neverIndexSentinelName,
+		Type:    string(snapshot.EntryTypeFile),
+		Version: "neverindex",
+	}
+}
+
 func shortID(id string) string {
 	if len(id) > 8 {
 		return id[:8]
@@ -203,20 +226,38 @@ func (s *Session) histItem(manifestID, path string, de *snapshot.DirEntry) Item 
 	}
 
 	return Item{
-		ID:      encodeHistID(manifestID, joined),
-		Parent:  parent,
-		Name:    de.Name,
-		Type:    string(de.Type),
-		Size:    de.FileSize,
-		ModTime: de.ModTime.ToTime(),
-		Version: de.ObjectID.String(),
+		ID:       encodeHistID(manifestID, joined),
+		Parent:   parent,
+		Name:     de.Name,
+		Type:     string(de.Type),
+		Size:     de.FileSize,
+		ModTime:  de.ModTime.ToTime(),
+		Version:  de.ObjectID.String(),
+		UnderGit: underGitPath(path),
 	}
+}
+
+// underGitPath reports whether a slash-separated path (the ancestor portion,
+// not including the leaf's own name) passes through a ".git" component.
+func underGitPath(path string) bool {
+	for _, elem := range strings.Split(path, "/") {
+		if elem == ".git" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // enumerateHistorical lists the children of a historical container item.
 func (s *Session) enumerateHistorical(ctx context.Context, itemID string) ([]Item, error) {
 	if itemID == SnapshotsID {
-		return s.snapshotFolders(ctx)
+		folders, err := s.snapshotFolders(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		return append(folders, neverIndexSentinelItem()), nil
 	}
 
 	manifestID, path, ok := decodeHistID(itemID)
@@ -252,6 +293,10 @@ func (s *Session) enumerateHistorical(ctx context.Context, itemID string) ([]Ite
 
 // historicalItem returns the FFI item for a historical container/leaf ID.
 func (s *Session) historicalItem(ctx context.Context, itemID string) (Item, error) {
+	if itemID == neverIndexSentinelID {
+		return neverIndexSentinelItem(), nil
+	}
+
 	if itemID == SnapshotsID {
 		return Item{
 			ID:      SnapshotsID,
@@ -328,6 +373,10 @@ func (s *Session) resolveHistEntry(ctx context.Context, manifestID, path string)
 
 // readHistorical fills buf from a historical file's content.
 func (s *Session) readHistorical(ctx context.Context, itemID string, offset int64, buf []byte) int64 {
+	if itemID == neverIndexSentinelID {
+		return 0 // always empty
+	}
+
 	manifestID, path, ok := decodeHistID(itemID)
 	if !ok {
 		return ReadErrNotFound
@@ -753,7 +802,7 @@ func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error)
 			continue
 		}
 
-		out.Added = append(out.Added, s.markUploading(itemFromRecord(rec)))
+		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(rec)))
 	}
 
 	// Mutable-top items a rebase forgot (removed by another client) are reported

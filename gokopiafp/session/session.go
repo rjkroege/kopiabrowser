@@ -132,6 +132,20 @@ type Session struct {
 	// durable in the delta area and re-snapshotted on the next open.
 	snapCtx    context.Context
 	snapCancel context.CancelFunc
+
+	// gitAncestorCache memoizes, per live-tree directory item ID, whether that
+	// directory (or one of its ancestors) is named ".git" — underGitLive
+	// (ops.go), prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md's
+	// tactic 2 extended to the live tree. Guarded by its own mutex: unlike
+	// writes/poll/rebase (serialized by the actor, debounce.go),
+	// dir.enumerate/item.get can run concurrently across OS threads
+	// (Extension.swift's concurrent DispatchQueue). Best-effort: a rename
+	// that moves something into or out of a `.git` directory doesn't
+	// invalidate already-cached entries, so a stale answer is possible after
+	// such a rename — acceptable for a content-type *hint*, not a
+	// correctness-sensitive value.
+	muGitCache       sync.Mutex
+	gitAncestorCache map[string]bool
 }
 
 // snapshotContext returns the session-scoped snapshot context, falling back to
@@ -709,7 +723,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	return okResponse(map[string]any{
 		"handle":       handle,
-		"root":         itemFromRecord(root),
+		"root":         s.itemFromRecordLive(root),
 		"baseManifest": st.GetMeta("baseManifest"),
 		"readOnly":     a.ReadOnly,
 	})

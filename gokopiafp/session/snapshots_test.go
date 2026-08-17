@@ -25,8 +25,28 @@ func TestSnapshotsHistoryTree(t *testing.T) {
 		t.Fatalf(".snapshots item wrong: %+v", snap)
 	}
 
-	// .snapshots lists one folder per manifest (the fixture has 3)
-	folders := enumerate(t, m, handle, SnapshotsID)
+	// .snapshots lists one folder per manifest (the fixture has 3), plus the
+	// synthetic .metadata_never_index sentinel
+	// (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md) — checked
+	// separately in TestSnapshotsExposesNeverIndexSentinel, excluded here so
+	// this test's per-folder assertions below don't need to special-case it.
+	all := enumerate(t, m, handle, SnapshotsID)
+
+	sentinel, ok := all[neverIndexSentinelName]
+	if !ok || sentinel.Type != "f" {
+		t.Fatalf(".snapshots missing the .metadata_never_index sentinel: %+v", all)
+	}
+
+	folders := make(map[string]Item, len(all)-1)
+
+	for name, it := range all {
+		if name == neverIndexSentinelName {
+			continue
+		}
+
+		folders[name] = it
+	}
+
 	if len(folders) != 3 {
 		t.Fatalf(".snapshots has %d folders, want 3", len(folders))
 	}
@@ -176,7 +196,6 @@ func TestSnapshotChangeFeedReportedSet(t *testing.T) {
 // helpers -----------------------------------------------------------------
 
 func contextForTest() context.Context { return context.Background() }
-
 
 func enumerateByID(t *testing.T, m *Manager, handle uint64, itemID string) map[string]Item {
 	t.Helper()

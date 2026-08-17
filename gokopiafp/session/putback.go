@@ -79,7 +79,7 @@ func (s *Session) opPutBack(ctx context.Context, args json.RawMessage) []byte {
 		if id, found, ferr := s.resolveOrFaultChild(ctx, destParent, de.Name); ferr == nil && found {
 			if rec, ok := s.st.Get(id); ok && !rec.Dirty && rec.Base != nil {
 				if bde, e := gokopiafp.DecodeDirEntry(rec.Base); e == nil && bde.ObjectID.String() == de.ObjectID.String() {
-					return okResponse(map[string]any{"item": itemFromRecord(rec)})
+					return okResponse(map[string]any{"item": s.itemFromRecordLive(rec)})
 				}
 			}
 		}
@@ -110,7 +110,7 @@ func (s *Session) opPutBack(ctx context.Context, args json.RawMessage) []byte {
 
 	rec, _ := s.st.Get(id)
 
-	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(rec)})
 }
 
 // tipDirForPath resolves a slash path in the mutable top to a directory item ID,

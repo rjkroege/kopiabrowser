@@ -35,6 +35,18 @@ type Item struct {
 	// Version backs NSFileProviderItemVersion.contentVersion: the kopia
 	// object ID for clean items, "local:<generation>" for dirty ones.
 	Version string `json:"version"`
+	// UnderGit is true for a historical (.snapshots/) item whose path passes
+	// through a `.git` directory component (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md
+	// tactic 2). Item.swift uses it to force a generic content type instead
+	// of resolving one from the filename extension — git-annex's hashed key
+	// names preserve the original extension, so without this a git-annex
+	// object gets the same rich, specific UTType as a real media file,
+	// inviting whatever deeper content analysis Spotlight does for that
+	// type. Computed for the historical tree via a cheap path-string check
+	// (snapshots.go's underGitPath) and for the live tree via a memoized
+	// store ancestor walk (underGitLive, below) — itemFromRecordLive is the
+	// live-tree equivalent of histItem/snapshotFolders already setting it.
+	UnderGit bool `json:"underGit,omitempty"`
 }
 
 func itemFromRecord(rec store.Record) Item {
@@ -58,6 +70,51 @@ func itemFromRecord(rec store.Record) Item {
 	}
 
 	return it
+}
+
+// itemFromRecordLive is itemFromRecord plus UnderGit (prompts/049 tactic 2,
+// live-tree case). Production dir.enumerate/item.get call sites use this
+// instead of the bare itemFromRecord so Spotlight-visible live-tree items
+// get the same generic-content-type treatment already applied to the
+// historical tree.
+func (s *Session) itemFromRecordLive(rec store.Record) Item {
+	it := itemFromRecord(rec)
+	it.UnderGit = s.underGitLive(rec.ParentID)
+
+	return it
+}
+
+// underGitLive reports whether parentID (a live-tree directory item's ID, or
+// "root") is, or descends from, a directory literally named ".git" — see
+// Session.gitAncestorCache's doc comment for the memoization/staleness
+// tradeoff.
+func (s *Session) underGitLive(parentID string) bool {
+	if parentID == "" || parentID == store.RootID {
+		return false
+	}
+
+	s.muGitCache.Lock()
+	if v, ok := s.gitAncestorCache[parentID]; ok {
+		s.muGitCache.Unlock()
+		return v
+	}
+	s.muGitCache.Unlock()
+
+	rec, ok := s.st.Get(parentID)
+	if !ok {
+		return false
+	}
+
+	under := rec.Name == ".git" || s.underGitLive(rec.ParentID)
+
+	s.muGitCache.Lock()
+	if s.gitAncestorCache == nil {
+		s.gitAncestorCache = map[string]bool{}
+	}
+	s.gitAncestorCache[parentID] = under
+	s.muGitCache.Unlock()
+
+	return under
 }
 
 // itemFromDirEntry shapes a freshly registered base child.
@@ -325,7 +382,7 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 
 	s.rec.Record(stats.OpEvent{Op: "item.get"})
 
-	return okResponse(map[string]any{"item": s.markUploading(itemFromRecord(rec))})
+	return okResponse(map[string]any{"item": s.markUploading(s.itemFromRecordLive(rec))})
 }
 
 // opContentEnsure backs content.ensure (prompts/018-prefetch-cache.md): materialize
@@ -413,7 +470,7 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	byName := map[string]Item{}
 
 	for _, kid := range s.st.ChildrenOf(a.ItemID) {
-		byName[kid.Name] = s.markUploading(itemFromRecord(kid))
+		byName[kid.Name] = s.markUploading(s.itemFromRecordLive(kid))
 	}
 
 	if rec.Base != nil {
@@ -582,7 +639,7 @@ func (s *Session) opItemCreate(args json.RawMessage) []byte {
 
 	rec, _ := s.st.Get(id)
 
-	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(rec)})
 }
 
 func (s *Session) opItemModify(args json.RawMessage) []byte {
@@ -670,7 +727,7 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 
 	rec, _ = s.st.Get(a.ItemID)
 
-	return okResponse(map[string]any{"item": itemFromRecord(rec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(rec)})
 }
 
 func (s *Session) opItemDelete(args json.RawMessage) []byte {
