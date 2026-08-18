@@ -138,6 +138,32 @@ func TestWriteIntoHistoryRejected(t *testing.T) {
 	}, CodeOpFailed)
 }
 
+// TestContentPathIsDirectoryPermanentlyFails covers a live-observed failure
+// mode (2026-08-17): fileproviderd's own wharf/propagate staging handed the
+// extension a contentPath that resolved (through a symlink, for a
+// git-annex-backed source) to a directory rather than file content —
+// EISDIR reading it. Reporting that as transient (CodeOpFailed) drove an
+// unthrottled retry loop live, the same shape as store.ErrParentNotFound's
+// documented incident. Both item.create and item.modify's content-write
+// path must classify this as permanent (CodeNotFound), not retry-worthy.
+func TestContentPathIsDirectoryPermanentlyFails(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	root := enumerate(t, m, handle, "root")
+
+	dirAsContent := t.TempDir() // a directory, not a file — triggers EISDIR
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "bogus.txt", "type": "f", "contentPath": dirAsContent},
+	}, CodeNotFound)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": root["README.txt"].ID, "contentPath": dirAsContent},
+	}, CodeNotFound)
+}
+
 func TestConflictDetectedOnExternalAdvance(t *testing.T) {
 	m := NewManager()
 

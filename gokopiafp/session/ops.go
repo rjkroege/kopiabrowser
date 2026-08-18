@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kopia/kopia/repo"
@@ -375,6 +376,13 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 		return okResponse(map[string]any{"item": item})
 	}
 
+	if parentID, ok := isNeverIndexSentinelID(a.ItemID); ok {
+		// A live `.git` directory's synthetic `.metadata_never_index` child
+		// (prompts/053) — no store record, so intercept before the normal
+		// lookup below.
+		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
+	}
+
 	rec, ok := s.st.Get(a.ItemID)
 	if !ok || rec.Tombstone {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
@@ -531,6 +539,15 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 
+	// Every live `.git` directory gets a synthetic `.metadata_never_index`
+	// child too (prompts/053) — generalizes the `.snapshots`-only tactic
+	// from 049 after live investigation found the live tree's own
+	// git-annex object store, not `.snapshots`, dominates Spotlight/
+	// reconciliation traffic.
+	if rec.Name == ".git" {
+		items = append(items, neverIndexSentinelItemFor(a.ItemID))
+	}
+
 	// The domain root also exposes the read-only `.snapshots` history tree
 	// (design Q3). It is synthetic — never registered in the store — so it can
 	// never enter a snapshot upload.
@@ -630,6 +647,20 @@ func (s *Session) opItemCreate(args json.RawMessage) []byte {
 			return errResponse(CodeNotFound, "creating item: %v", err)
 		}
 
+		if errors.Is(err, syscall.EISDIR) {
+			// Permanent, same shape as ErrParentNotFound above: seen live
+			// (2026-08-17) retrying every ~20-30s for 13+ minutes straight,
+			// never succeeding, for names the user reports only ever deleting.
+			// fileproviderd's own wharf/propagate staging handed us a
+			// content path that resolves (through a symlink, for a
+			// git-annex-backed source) to a directory rather than file
+			// content — a structural mismatch in the path the OS gave us,
+			// not something our own retry will change. Reporting this as
+			// op-failed/.serverUnreachable fed the same unthrottled-retry
+			// storm shape as the ErrParentNotFound case.
+			return errResponse(CodeNotFound, "creating item: %v", err)
+		}
+
 		return errResponse(CodeOpFailed, "creating item: %v", err)
 	}
 
@@ -717,6 +748,14 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 
 		if uerr != nil {
 			log.Printf("[%s] item.modify content failed: id=%q path=%q: %v", tag, a.ItemID, a.ContentPath, uerr)
+
+			if errors.Is(uerr, syscall.EISDIR) {
+				// See the matching opItemCreate check above: a content path
+				// that resolves to a directory is a permanent, structural
+				// mismatch, not a transient failure — don't feed a retry storm.
+				return errResponse(CodeNotFound, "updating content: %v", uerr)
+			}
+
 			return errResponse(CodeOpFailed, "updating content: %v", uerr)
 		}
 

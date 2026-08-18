@@ -548,6 +548,10 @@ func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) i
 		return s.readHistorical(context.Background(), itemID, offset, buf)
 	}
 
+	if _, ok := isNeverIndexSentinelID(itemID); ok {
+		return 0 // synthetic zero-byte sentinel, live `.git` directory
+	}
+
 	rec, ok := s.st.Get(itemID)
 	if !ok || rec.Tombstone {
 		return ReadErrNotFound

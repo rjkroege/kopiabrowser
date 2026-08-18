@@ -34,15 +34,26 @@ const (
 
 	snapPrefix = "snap:"
 
-	// neverIndexSentinelID/Name: a synthetic, always-present, zero-byte file
-	// inside `.snapshots` (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md)
-	// — the classic macOS convention for asking Spotlight's indexer to skip a
-	// directory's contents. Experimental: this convention is reported
-	// unreliable on recent macOS (see 049's own Context/Task) — the point of
-	// deploying it is to check live whether it does anything here, not an
-	// assumption that it works.
-	neverIndexSentinelID   = SnapshotsID + "/.metadata_never_index"
+	// neverIndexSentinelName/neverIndexSuffix: a synthetic, always-present,
+	// zero-byte `.metadata_never_index` file — the classic macOS convention
+	// for asking Spotlight's indexer to skip a directory's contents.
+	// Originally scoped to `.snapshots` alone
+	// (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md);
+	// generalized (prompts/053) to any directory literally named `.git`,
+	// live or historical, after live investigation (2026-08-17) found the
+	// dominant Spotlight/reconciliation traffic came from git-annex's
+	// hashed object store under `.git/annex/objects/` in the *live* tree,
+	// not `.snapshots` — which the original tactic never covered.
+	// Experimental: this convention is reported unreliable on recent macOS
+	// (see 049's own Context/Task) — deploying it is to check live whether
+	// it does anything, not an assumption that it works.
 	neverIndexSentinelName = ".metadata_never_index"
+	neverIndexSuffix       = "/" + neverIndexSentinelName
+
+	// neverIndexSentinelID is the `.snapshots`-rooted sentinel's ID, kept as
+	// a named constant since `.snapshots` itself (unlike a `.git` dir) has no
+	// single natural parent-ID variable in scope at every call site.
+	neverIndexSentinelID = SnapshotsID + neverIndexSuffix
 )
 
 // encodeHistID builds the reversible ID for (manifestID, slash-path).
@@ -72,7 +83,11 @@ func decodeHistID(id string) (manifestID, path string, ok bool) {
 }
 
 func isHistoricalID(id string) bool {
-	return id == SnapshotsID || id == neverIndexSentinelID || strings.HasPrefix(id, snapPrefix)
+	if parentID, ok := isNeverIndexSentinelID(id); ok {
+		id = parentID
+	}
+
+	return id == SnapshotsID || strings.HasPrefix(id, snapPrefix)
 }
 
 // histCache memoizes manifest root DirEntries and timestamp folder names for a
@@ -151,17 +166,46 @@ func (s *Session) snapshotFolders(ctx context.Context) ([]Item, error) {
 	return items, nil
 }
 
-// neverIndexSentinelItem is the synthetic, always-present, zero-byte
-// `.metadata_never_index` file inside `.snapshots` — see neverIndexSentinelID's
-// doc comment.
-func neverIndexSentinelItem() Item {
+// neverIndexSentinelIDFor/neverIndexSentinelItemFor generalize the
+// `.metadata_never_index` tactic to any container — see neverIndexSentinelName's
+// doc comment for why every `.git` directory gets one, not just `.snapshots`.
+func neverIndexSentinelIDFor(parentID string) string {
+	return parentID + neverIndexSuffix
+}
+
+func neverIndexSentinelItemFor(parentID string) Item {
 	return Item{
-		ID:      neverIndexSentinelID,
-		Parent:  SnapshotsID,
+		ID:      neverIndexSentinelIDFor(parentID),
+		Parent:  parentID,
 		Name:    neverIndexSentinelName,
 		Type:    string(snapshot.EntryTypeFile),
 		Version: "neverindex",
 	}
+}
+
+// isNeverIndexSentinelID reports whether id is a synthetic
+// `.metadata_never_index` sentinel, returning its (synthetic) parent's ID.
+func isNeverIndexSentinelID(id string) (parentID string, ok bool) {
+	if strings.HasSuffix(id, neverIndexSuffix) {
+		return strings.TrimSuffix(id, neverIndexSuffix), true
+	}
+
+	return "", false
+}
+
+// pathBaseIsGit reports whether a historical slash-path's final component is
+// literally ".git" — i.e. the directory this path names is itself a `.git`
+// directory, not merely somewhere under one (that's underGitPath's job).
+func pathBaseIsGit(path string) bool {
+	if path == "" {
+		return false
+	}
+
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:] == ".git"
+	}
+
+	return path == ".git"
 }
 
 func shortID(id string) string {
@@ -257,7 +301,7 @@ func (s *Session) enumerateHistorical(ctx context.Context, itemID string) ([]Ite
 			return nil, err
 		}
 
-		return append(folders, neverIndexSentinelItem()), nil
+		return append(folders, neverIndexSentinelItemFor(SnapshotsID)), nil
 	}
 
 	manifestID, path, ok := decodeHistID(itemID)
@@ -288,13 +332,17 @@ func (s *Session) enumerateHistorical(ctx context.Context, itemID string) ([]Ite
 
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 
+	if pathBaseIsGit(path) {
+		items = append(items, neverIndexSentinelItemFor(itemID))
+	}
+
 	return items, nil
 }
 
 // historicalItem returns the FFI item for a historical container/leaf ID.
 func (s *Session) historicalItem(ctx context.Context, itemID string) (Item, error) {
-	if itemID == neverIndexSentinelID {
-		return neverIndexSentinelItem(), nil
+	if parentID, ok := isNeverIndexSentinelID(itemID); ok {
+		return neverIndexSentinelItemFor(parentID), nil
 	}
 
 	if itemID == SnapshotsID {
@@ -373,7 +421,7 @@ func (s *Session) resolveHistEntry(ctx context.Context, manifestID, path string)
 
 // readHistorical fills buf from a historical file's content.
 func (s *Session) readHistorical(ctx context.Context, itemID string, offset int64, buf []byte) int64 {
-	if itemID == neverIndexSentinelID {
+	if _, ok := isNeverIndexSentinelID(itemID); ok {
 		return 0 // always empty
 	}
 

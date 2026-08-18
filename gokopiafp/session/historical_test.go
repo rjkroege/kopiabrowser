@@ -187,6 +187,111 @@ func TestSnapshotsExposesNeverIndexSentinel(t *testing.T) {
 	}
 }
 
+// TestGitDirectoryExposesNeverIndexSentinel answers prompts/053: live
+// investigation (2026-08-17) found the *live* tree's own git-annex object
+// store, not `.snapshots`, dominating Spotlight/reconciliation traffic, so
+// the sentinel tactic was generalized from `.snapshots` alone to any
+// directory literally named `.git` — live, and (once captured in a
+// snapshot) the same directory's historical browsing too.
+func TestGitDirectoryExposesNeverIndexSentinel(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle) // unique throwaway source, isolates snapshotFolders below
+
+	dirResp := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": ".git", "type": "d"},
+	})
+
+	var dirOut struct {
+		Item Item `json:"item"`
+	}
+	if err := json.Unmarshal(dirResp, &dirOut); err != nil {
+		t.Fatalf("decode item.create(.git): %v", err)
+	}
+
+	gitID := dirOut.Item.ID
+
+	tmp := writeTemp(t, "content")
+	call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": gitID, "name": "config", "type": "f", "contentPath": tmp},
+	})
+
+	// live: the `.git` directory's own listing includes the sentinel
+	children := enumerateByID(t, m, handle, gitID)
+
+	sentinel, ok := children[neverIndexSentinelName]
+	if !ok {
+		t.Fatalf(".git enumeration missing %q: %+v", neverIndexSentinelName, children)
+	}
+
+	wantID := neverIndexSentinelIDFor(gitID)
+	if sentinel.ID != wantID || sentinel.Parent != gitID || sentinel.Type != "f" {
+		t.Errorf("live sentinel item = %+v", sentinel)
+	}
+
+	got := itemGet(t, m, handle, wantID)
+	if got.ID != wantID || got.Type != "f" || got.Name != neverIndexSentinelName {
+		t.Errorf("item.get(live sentinel) = %+v", got)
+	}
+
+	buf := make([]byte, 16)
+	if n := m.Read(handle, wantID, 0, buf); n != 0 {
+		t.Errorf("Read(live sentinel) = %d, want 0", n)
+	}
+
+	// capture it in a snapshot, then confirm the historical tree also gets a
+	// sentinel for the `.git` folder once it's browsable there.
+	manifestID := forceSnapshot(t, m, handle)
+	if manifestID == "" {
+		t.Fatal("snapshot did not complete")
+	}
+
+	folders := enumerate(t, m, handle, SnapshotsID)
+
+	var histFolderID string
+
+	for _, it := range folders {
+		if it.Version == manifestID {
+			histFolderID = it.ID
+			break
+		}
+	}
+
+	if histFolderID == "" {
+		t.Fatalf("no .snapshots folder for manifest %q: %+v", manifestID, folders)
+	}
+
+	histChildren := enumerateByID(t, m, handle, histFolderID)
+
+	histGit, ok := histChildren[".git"]
+	if !ok {
+		t.Fatalf("snapshot missing .git: %+v", histChildren)
+	}
+
+	histGitChildren := enumerateByID(t, m, handle, histGit.ID)
+
+	histSentinel, ok := histGitChildren[neverIndexSentinelName]
+	if !ok {
+		t.Fatalf("historical .git enumeration missing %q: %+v", neverIndexSentinelName, histGitChildren)
+	}
+
+	wantHistID := neverIndexSentinelIDFor(histGit.ID)
+	if histSentinel.ID != wantHistID || histSentinel.Parent != histGit.ID || histSentinel.Type != "f" {
+		t.Errorf("historical sentinel item = %+v", histSentinel)
+	}
+
+	gotHist := itemGet(t, m, handle, wantHistID)
+	if gotHist.ID != wantHistID || gotHist.Type != "f" || gotHist.Name != neverIndexSentinelName {
+		t.Errorf("item.get(historical sentinel) = %+v", gotHist)
+	}
+
+	if n := m.Read(handle, wantHistID, 0, buf); n != 0 {
+		t.Errorf("Read(historical sentinel) = %d, want 0", n)
+	}
+}
+
 // ------------------------------------------------------------- readHistorical
 
 // TestReadHistoricalErrorPaths covers readHistorical's error returns that are
