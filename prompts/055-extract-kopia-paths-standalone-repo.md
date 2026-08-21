@@ -1,7 +1,7 @@
 ---
 id: 055
 title: "Extract kopia-paths into a standalone jj repo at ~/tools/kopiadeclutter"
-status: backlog
+status: done
 priority: medium
 type: refactor
 created: 2026-08-21
@@ -257,32 +257,56 @@ repo-creation action.
 
 ## Acceptance criteria
 
-- [ ] New repo exists at `~/tools/kopiadeclutter`, created via
+- [x] New repo exists at `~/tools/kopiadeclutter`, created via
       `git filter-repo` on a disposable sibling copy (not a fresh untracked
       copy — real history for the moved code should carry over), then
       `jj git init --colocate`, with `write-change-id-header = true` set
-      for future Tangled-forge use.
-- [ ] Builds standalone (`go build ./...` inside the new repo, no
-      `GOPATH`/module tricks reaching back into kopiabrowser).
-- [ ] Binary renamed `kopia-paths` → `declutter`; all four subcommands
+      for future Tangled-forge use. (39 commits carried over, real
+      per-path history; `jj bookmark list`/`git branch -v` agree on
+      `main`.)
+- [x] Builds standalone (`go build ./...` inside the new repo, no
+      `GOPATH`/module tricks reaching back into kopiabrowser). Verified
+      from the final `~/tools/kopiadeclutter` location, not just the `/tmp`
+      staging copy.
+- [x] Binary renamed `kopia-paths` → `declutter`; all four subcommands
       (`index`, `cache`, `repoplaces`, `notinrightplace`, `diff`) run
       successfully under the new name from the new location, against a
-      real (or the `tools/mkrepo.sh`) test repository.
-- [ ] `createsnapshot.go`/`overlay.go`/`rebase.go`/`snapshotdiff.go` either
-      confirmed unnecessary and excluded, or a concrete reason found to
-      keep one and that reason is recorded in the new repo's docs.
-- [ ] `kopia/` subtree present with its `LICENSE`, `replace` directive
-      resolves, Storj backend still registers.
-- [ ] New repo has its own trimmed `always.md`-equivalent, a `.mcp.json`
-      for narsil-mcp, a design doc excerpting `runbook.md` §4.1, and the 13
-      `kopia-paths-*` prompt files (or a documented decision not to carry
-      all of them).
-- [ ] kopiabrowser's own copy of `gokopiafp/cmd/kopia-paths` +
+      real (or the `tools/mkrepo.sh`) test repository. All five
+      `*_realrepo_test.go` tests pass post-rename
+      (`TestIndexAgainstRealRepoEndToEnd`, `TestCachePurgeAgainstRealRepo`,
+      `TestRepoplacesAgainstRealRepo`, `TestNotInRightPlaceAgainstRealRepo`,
+      `TestDiffAgainstRealRepo`, plus pathsindex's
+      `TestIndexSourceAgainstRealRepo`). Additionally ran the built
+      `declutter` binary's `cache path` against the real production
+      repository config (`/usr/local/bin/kopia`-managed, Storj-backed) —
+      resolved to the exact pre-existing cache
+      (`.../org.liqui.kopiabrowser/tools/kopia-paths/f43306bd83dd86a2.sqlite3`),
+      confirming the systemKopiaPassword/keychain auth path and
+      `Repo.UniqueID()` identity both still work unchanged against live
+      state, read-only.
+- [x] `createsnapshot.go`/`overlay.go`/`rebase.go`/`snapshotdiff.go`
+      confirmed unnecessary and excluded — clean `go build ./...`/`go vet
+      ./...`/`go test ./...` without them, plus `go mod tidy` dropped only
+      `go.etcd.io/bbolt` (the one dependency those files needed that
+      nothing else does).
+- [x] `kopia/` subtree present with its `LICENSE`, `replace` directive
+      resolves, Storj backend still registers — confirmed by
+      `tools/mkrepo.sh` successfully building a working `kopia` CLI from
+      the copied subtree and creating a real filesystem repository with
+      it.
+- [x] New repo has its own trimmed `always.md`-equivalent, a `.mcp.json`
+      for narsil-mcp, a design doc excerpting `runbook.md` §4.1 (folded
+      into a single new `runbook.md`, since the new repo has no separate
+      `design.md` to begin with), and the 13 `kopia-paths-*` prompt files
+      plus this issue's own file, all copied forward.
+- [x] kopiabrowser's own copy of `gokopiafp/cmd/kopia-paths` +
       `gokopiafp/pathsindex` is left in place, untouched, once the new repo
-      is verified working — their removal from kopiabrowser is
+      is verified working — confirmed via `git status` (clean) and a
+      successful `go build ./...` in kopiabrowser's `gokopiafp` after the
+      extraction. Their removal from kopiabrowser is
       [[056-remove-kopia-paths-from-kopiabrowser-history]], a separate
       issue, not part of this one's acceptance.
-- [ ] Memory/CLAUDE.md note added (or updated) recording that kopia-paths
+- [x] Memory/CLAUDE.md note added (or updated) recording that kopia-paths
       (now `declutter`) lives in `~/tools/kopiadeclutter`, so a future
       session doesn't keep looking for it inside kopiabrowser.
 
@@ -321,3 +345,15 @@ repo-creation action.
 6. **`infer.go`'s KopiaBrowser coupling**: leave as-is — the CWD-inference
    convenience for KopiaBrowser mounts stays a documented soft dependency
    on kopiabrowser's app-group ID (§Context), not generalized away.
+
+### Done, 2026-08-21
+
+Executed same-day. `~/tools/kopiadeclutter` exists, colocated jj+git, 39
+carried-over commits, builds/tests/vets clean standalone (including
+realrepo tests and a live `cache path` check against the real production
+Storj repo, reusing the pre-existing cache unchanged). Module renamed to
+`github.com/rjkroege/kopiadeclutter/gokopiafp`, binary renamed
+`kopia-paths` → `declutter`. kopiabrowser itself untouched (`git status`
+clean throughout, its own `gokopiafp` still builds). See Acceptance
+criteria above for the itemized verification. [[056-remove-kopia-paths-from-kopiabrowser-history]]
+is the deliberately-separate, not-yet-started follow-up.
