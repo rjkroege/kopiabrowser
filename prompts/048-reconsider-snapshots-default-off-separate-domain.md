@@ -133,6 +133,28 @@ Four pieces, per the user's own framing of the fix:
 
 ## Notes
 
+- **Status update, 2026-08-21**: the acute reconciliation-storm symptom this
+  issue was originally motivated by is resolved — see
+  [[053-eisdir-contentpath-retry-storm]] and [[049-snapshots-spotlight-mitigation-cheap-tactics]],
+  both confirmed live via a ~74-hour no-recurrence watch (former
+  `open-work.md`, now folded into those two files). This issue itself
+  remains open: the cheap tactics in 049 reduce indexing cost for `.git`
+  trees specifically, they don't remove the underlying exposure (every
+  retained snapshot's entire tree, still fully enumerable, still no
+  FileProvider API to exclude it) — a *different* deep/sparse source in the
+  future would hit the same wall. Downgrade from "actively firing" to
+  "structural defense-in-depth, not urgent."
+- **Alternative proposal, 2026-08-18**:
+  [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] takes
+  the same root-cause diagnosis further — instead of a companion domain
+  scoped to a *picked subset* of manifests (still `.snapshots/<ts>/`-shaped,
+  still multiplies by however many are picked), it deletes the
+  `.snapshots/<ts>/` shape entirely and mounts exactly one manifest per
+  ephemeral read-only domain, created on demand via a "Restore from…"
+  action. Also documents a live, present-tense bug found the same day: a
+  brand-new domain on current `main` cannot materialize `.snapshots` at all
+  (`itemNotFound`, never recovers). If 054 is implemented, this issue should
+  be closed as superseded rather than done alongside it — pick one.
 - This does not change retention-thinning propagation (design.md Q3: kopia
   thinning an old manifest still surfaces as a deletion of that manifest's
   `.snapshots/<ts>` subtree) — only for manifests that were ever *chosen* to

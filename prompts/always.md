@@ -2,6 +2,11 @@
 
 - use narsil-mcp for code understanding. activate .mcp.json if not already done. persist an ongoing list of narsil skills in `prompts/skills-narsil.md`
 
+- when watching `fileproviderd` reconciliation state for a storm/recurrence
+  investigation, persist an ongoing list of techniques (dump-hang
+  workarounds, storm-vs-benign discriminators, long-run watch pattern) in
+  `prompts/skills-reconciliation-monitoring.md`
+
 - open documents for my review and editing using the command `editinacme -nw`
 
 - never interfere with the production kopia repository on this machine. Use

@@ -1,11 +1,11 @@
 ---
 id: 053
 title: "item.create/item.modify retry forever when contentPath resolves to a directory (EISDIR)"
-status: fixed-pending-live-verification
+status: done
 priority: high
 type: bug
 created: 2026-08-17
-updated: 2026-08-17
+updated: 2026-08-21
 tags: [fileproviderd, reconciliation, retry-storm, git-annex]
 ---
 
@@ -92,14 +92,20 @@ through `io.Copy` + `pkgerrors.Wrap` + stdlib `errors.Is` confirmed `true`.
       storm CPU load, reran clean — matches a flake already seen earlier
       this session on unrelated timing-sensitive tests, not caused by this
       change).
-- [ ] Live re-verification: deploy and confirm the specific retry loop for
-      `boca furniture.graffle`/`apartment.graffle`/`Family Financials.numbers`
-      (or any future EISDIR case) stops recurring in
-      `extension-stderr.log`, and that this measurably slows reconciliation
-      queue growth during a comparable Spotlight/heavy-activity window.
-      **Not done as of this writing** — status left as
-      `fixed-pending-live-verification` per project convention (matches
-      046/047's pattern) until confirmed against the live domain.
+- [x] Live re-verification: deployed 2026-08-18 on a freshly re-added domain
+      (`3F087B9B-21C7-4078-A3F8-C3601C79A6D4`) and watched continuously via
+      25-min `fileproviderctl dump` checks through 2026-08-21 (~74 hours,
+      see `prompts/skills-reconciliation-monitoring.md`). No storm
+      recurrence (`stream reset` stayed `no` throughout; reconciliation
+      count settled and held flat at 3097 for the final 48+ hours). Included
+      a real stress test (a bulk-delete script that pegged `fileproviderd`
+      at 81% CPU on genuine SQLite bookkeeping, drained cleanly afterward)
+      and an organic recurrence of this exact bug's trigger condition
+      (`Alfred.alfredpreferences`/`Dash.dashsync` EISDIR, 2026-08-20
+      ~05:22AM) — this time contained to a bounded 16-attempt/~2.5-min
+      backoff cluster instead of runaway growth, confirming the
+      classification fix changes the failure mode as intended. Declared
+      fixed by the user 2026-08-21.
 
 ## Notes
 
@@ -118,3 +124,11 @@ through `io.Copy` + `pkgerrors.Wrap` + stdlib `errors.Is` confirmed `true`.
 - Once deployed, does not retroactively drain an already-queued
   reconciliation backlog — only prevents this specific pattern from adding
   to it going forward.
+- **Resolved 2026-08-21**: closing this issue does not mean this class of
+  bug (a real macOS app-support directory with a file-like dot-extension
+  name) is gone — `Alfred.alfredpreferences`/`Dash.dashsync` will likely
+  keep failing `item.create` forever, by design (they're directories
+  masquerading as files, so recreating them is never wanted). What's fixed
+  is that the failure now backs off and stays bounded instead of
+  compounding into a reconciliation storm. See `open-work.md`'s final
+  summary for the full multi-day verification log.

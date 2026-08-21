@@ -1,11 +1,11 @@
 ---
 id: 049
 title: "Lower-road alternative to 048: try .metadata_never_index + generic content types under .git trees before the full .snapshots redesign"
-status: backlog
+status: done
 priority: medium
 type: research
 created: 2026-08-17
-updated: 2026-08-17
+updated: 2026-08-21
 tags: [snapshots, spotlight, indexing, fileproviderd, reconciliation]
 ---
 
@@ -114,6 +114,17 @@ reconciliation-storm shape itself; it's a narrower, complementary mitigation.
 
 ## Notes
 
+- **Resolved 2026-08-21**: both tactics landed, in commits alongside 053
+  rather than as their own PR (see `open-work.md`'s "Not yet filed as its
+  own issue" note, now stale) — `.metadata_never_index` generalized to
+  every `.git` directory (live and historical), and content-type
+  genericization for `.git`-tree paths extended to the live mutable tree
+  (commit `714f7135`) as well as historical/`.snapshots` paths. Live
+  verification came via the same multi-day, no-storm-recurrence watch
+  documented in [[053-eisdir-contentpath-retry-storm]] and `open-work.md`'s
+  final summary, rather than an isolated tactic-1-vs-tactic-2 before/after
+  comparison — the two landed together and were not independently
+  attributed. Declared fixed by the user 2026-08-21.
 - This is explicitly framed as a *lower-road alternative*, not a
   replacement for 048's investigation of the underlying design gap (no
   FileProvider API exists to exclude content from indexing, confirmed
