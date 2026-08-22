@@ -1,11 +1,11 @@
 ---
 id: 056
 title: "Remove kopia-paths (cmd/kopia-paths + pathsindex) from kopiabrowser, via git filter-repo"
-status: backlog
+status: done
 priority: low
 type: refactor
 created: 2026-08-21
-updated: 2026-08-21
+updated: 2026-08-22
 tags: [kopia-paths, kopiadeclutter, repo-split, git-filter-repo]
 ---
 
@@ -84,20 +84,36 @@ before that happens.
 
 ## Acceptance criteria
 
-- [ ] The user's archival mirror of kopiabrowser is confirmed to exist
-      before any `git filter-repo` run against the real repo.
-- [ ] `gokopiafp/cmd/kopia-paths` and `gokopiafp/pathsindex` are gone from
-      kopiabrowser's history (not just working-tree-deleted).
-- [ ] `gokopiafp/kopiafp.go`/`direntry.go`/`backends*.go`, the `kopia/`
+- [x] The user's archival mirror of kopiabrowser is confirmed to exist
+      before any `git filter-repo` run against the real repo (user
+      confirmed directly, 2026-08-22, before this issue started).
+- [x] `gokopiafp/cmd/kopia-paths` and `gokopiafp/pathsindex` are gone from
+      kopiabrowser's history (not just working-tree-deleted) — removed via
+      `git filter-repo --force --invert-paths` against the real repo
+      (3212 → 3199 commits; the 13 fully-emptied prompt-file commits
+      account for the difference).
+- [x] `gokopiafp/kopiafp.go`/`direntry.go`/`backends*.go`, the `kopia/`
       subtree, and `tools/mkrepo.sh`/`rmrepo.sh`/`README.md` are all
-      untouched and still present — confirm explicitly, since a
-      mis-scoped `filter-repo` invocation is the main failure mode here.
-- [ ] kopiabrowser builds and its full test suite passes post-rewrite.
-- [ ] `runbook.md` §4.1 replaced with a pointer to
-      `~/tools/kopiadeclutter`.
-- [ ] Decision made (and recorded here) on whether the 13
+      untouched and still present — confirmed explicitly post-rewrite.
+- [x] kopiabrowser builds and its full test suite passes post-rewrite.
+      One flake (`TestCreateSnapshotAppliesRetentionPolicy`, a
+      known timing-sensitive test under package-level parallelism, per
+      053's notes) — reran clean 3/3 in isolation and clean on a full
+      package rerun; not a regression from the rewrite.
+- [x] `runbook.md` §4.1 replaced with a pointer to
+      `~/tools/kopiadeclutter` (done as an ordinary commit *before* the
+      `filter-repo` run, per Task, so it's a clean reviewable diff rather
+      than swept up in the path removal).
+- [x] Decision made (and recorded here) on whether the 13
       `kopia-paths-*` prompt files were removed from kopiabrowser or kept
-      as historical record.
+      as historical record: **removed** — the user chose this explicitly
+      when asked, since they're fully preserved in `kopiadeclutter` already.
+      055/056 themselves (the extraction/removal record) were deliberately
+      *not* included in the removal set and remain in kopiabrowser.
+- [x] `git log --follow`/`git blame` spot-checked on unrelated files
+      (`gokopiafp/session/session.go`, `gokopiafp/kopiafp.go`,
+      `prompts/design.md`) — real history and original authorship/dates
+      intact, nothing over-rewritten.
 
 ## Notes
 
