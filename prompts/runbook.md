@@ -572,52 +572,16 @@ go run ./cmd/kvdump -store … -meta
   completed but a crash preceded the (unlocked) unlink — is dropped
   (`result:"cleanup"`) rather than resurrected as a dirty edit.
 
-## 4.1. Content/path index (`kopia-paths`)
+## 4.1. Content/path index (`declutter`, formerly `kopia-paths`)
 
-Standalone tool (`prompts/028-kopia-paths-cli.md`, command surface detailed
-in `prompts/032-kopia-paths-command-reference.md`): a local SQLite index
-over one or more kopia snapshot sources, answering three goals — build/
-refresh the index, "can I be rid of this file" (`notinrightplace`), and
-"where, if anywhere, is this repository path" (`repoplaces`, `diff`). Lives
-at `gokopiafp/cmd/kopia-paths`
-(same convention as `kvdump` above) — **not** `tools/cmd/kopia-paths` as
-first sketched, since a package outside the
-`gokopiafp` module root can't be built with `cd gokopiafp && go build
-./../tools/...`; the doc above is corrected to match. Read-only against the
-repository (`gokopiafp.OpenRepository`, like `kvdump` against the store) and
-never touches `store.bbolt` or `store/prefetch/`.
-
-```sh
-cd gokopiafp   # GOMODCACHE=/Users/rjkroege/.go-mod for all go commands
-
-# build/refresh the index for a repository (incremental after the first run)
-go run ./cmd/kopia-paths index --config "$CONTAINER/kopia/config" --password …
-
-# where the index lives for that repository, and how to drop it
-go run ./cmd/kopia-paths cache path --config "$CONTAINER/kopia/config" --password …
-go run ./cmd/kopia-paths cache purge --config "$CONTAINER/kopia/config" --password …
-
-# queries (read the index only; --cache <path> skips repo access entirely)
-# where, if anywhere, else does this file/directory's content exist (prompts/032, prompts/036)
-go run ./cmd/kopia-paths repoplaces --cache <path> [--domain <src>] [--exact] [--json] PATH...
-
-# is this file/directory NOT already filed under its canonical location (prompts/032, prompts/037)
-go run ./cmd/kopia-paths notinrightplace --cache <path> --canon <path> [--domain <src>] [--exact] [-v] [--json] PATH...
-
-# two-column diff between two repo paths — renamed/added/removed (prompts/032, prompts/038)
-go run ./cmd/kopia-paths diff --cache <path> [--domain <src>] [--exact] [--json] LEFT RIGHT
-```
-
-- Index cache: `~/Library/Caches/org.liqui.kopiabrowser/tools/kopia-paths/<hash>.sqlite3`,
-  keyed on `Repo.UniqueID()` (not the config path — a "switch repository"
-  overwrites the config file in place, per §1, so keying on the config path
-  would silently serve stale results). Purely a rebuildable cache: safe to
-  delete by hand or via `cache purge`/`cache purge --all`.
-- Incremental reindexing reuses the same fact this repo already exploits for
-  `dir.enumerate` above: an unchanged kopia directory ObjectID means its
-  whole subtree is unchanged, so a rerun only walks what changed.
-- Not wired into the extension or the FFI surface — standalone tooling like
-  `kvdump`, run by hand.
+Extracted to its own repo, `~/tools/kopiadeclutter`
+(`prompts/055-extract-kopia-paths-standalone-repo.md`), 2026-08-21 — a
+standalone tool with no wiring into this extension or the FFI surface, so
+it had no real reason to keep living in this monorepo. See that repo's own
+`prompts/runbook.md` §2 for the current command surface (binary renamed
+`declutter`) and `prompts/056-remove-kopia-paths-from-kopiabrowser-history.md`
+for the history-cleanup that removed its code and original design docs
+(`prompts/028`–`042`) from this repo.
 
 ## 5. Statistics log
 
