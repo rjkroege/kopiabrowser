@@ -24,16 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Check out repository
-      uses: actions/checkout@8ade135a41bc03ea155e62e844d188df1ea18608 # v4.1.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
         ref: ${{ github.event.inputs.ref_name || github.ref }}
     - name: Set up Go
-      uses: actions/setup-go@93397bea11091df50f3d7e59dc26a7711a8bcfbe # v4.1.0
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         go-version-file: 'go.mod'
-        check-latest: true
-      id: go
     - name: Install Dependencies
       run: make provider-tests-deps
     - name: B2
@@ -60,4 +58,10 @@ jobs:
         KOPIA_WEBDAV_TEST_URL: ${{ secrets.KOPIA_WEBDAV_TEST_URL }}
         KOPIA_WEBDAV_TEST_USERNAME: ${{ secrets.KOPIA_WEBDAV_TEST_USERNAME }}
         KOPIA_WEBDAV_TEST_PASSWORD: ${{ secrets.KOPIA_WEBDAV_TEST_PASSWORD }}
+      if: ${{ success() || failure() }}
+    - name: Storj
+      run: make provider-tests PROVIDER_TEST_TARGET=storj
+      env:
+        STORJ_ACCESS_GRANT: ${{ secrets.STORJ_ACCESS_GRANT }}
+        STORJ_TEST_BUCKET: ${{ secrets.STORJ_TEST_BUCKET }}
       if: ${{ success() || failure() }}

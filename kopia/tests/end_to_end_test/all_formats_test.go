@@ -24,13 +24,9 @@ func TestAllFormatsSmokeTest(t *testing.T) {
 		MaxFileSize:            100,
 	}, nil)
 
-	for _, encryptionAlgo := range encryption.SupportedAlgorithms(false) {
-		encryptionAlgo := encryptionAlgo
-
+	for _, encryptionAlgo := range encryption.SupportedAlgorithms() {
 		t.Run(encryptionAlgo, func(t *testing.T) {
 			for _, hashAlgo := range hashing.SupportedAlgorithms() {
-
-				hashAlgo := hashAlgo
 				t.Run(hashAlgo, func(t *testing.T) {
 					t.Parallel()
 

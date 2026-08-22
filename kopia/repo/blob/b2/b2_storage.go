@@ -1,3 +1,5 @@
+//go:build !no_extra_providers
+
 // Package b2 implements Storage based on an Backblaze B2 bucket.
 package b2
 
@@ -16,6 +18,7 @@ import (
 	"github.com/kopia/kopia/internal/timestampmeta"
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/retrying"
+	"github.com/kopia/kopia/repo/logging"
 )
 
 const (
@@ -23,6 +26,8 @@ const (
 
 	timeMapKey = "kopia-mtime" // case is important, must be all-lowercase
 )
+
+var log = logging.Module("b2")
 
 type b2Storage struct {
 	Options
@@ -32,7 +37,7 @@ type b2Storage struct {
 	bucket *backblaze.Bucket
 }
 
-func (s *b2Storage) GetBlob(ctx context.Context, id blob.ID, offset, length int64, output blob.OutputBuffer) error {
+func (s *b2Storage) GetBlob(_ context.Context, id blob.ID, offset, length int64, output blob.OutputBuffer) error {
 	fileName := s.getObjectNameString(id)
 
 	if offset < 0 {
@@ -61,7 +66,6 @@ func (s *b2Storage) GetBlob(ctx context.Context, id blob.ID, offset, length int6
 			return nil
 		}
 
-		//nolint:wrapcheck
 		return iocopy.JustCopy(output, r)
 	}
 
@@ -88,7 +92,7 @@ func (s *b2Storage) resolveFileID(fileName string) (string, error) {
 	return "", nil
 }
 
-func (s *b2Storage) GetMetadata(ctx context.Context, id blob.ID) (blob.Metadata, error) {
+func (s *b2Storage) GetMetadata(_ context.Context, id blob.ID) (blob.Metadata, error) {
 	fileName := s.getObjectNameString(id)
 
 	fileID, err := s.resolveFileID(fileName)
@@ -146,7 +150,7 @@ func translateError(err error) error {
 	return err
 }
 
-func (s *b2Storage) PutBlob(ctx context.Context, id blob.ID, data blob.Bytes, opts blob.PutOptions) error {
+func (s *b2Storage) PutBlob(_ context.Context, id blob.ID, data blob.Bytes, opts blob.PutOptions) error {
 	switch {
 	case opts.HasRetentionOptions():
 		return errors.Wrap(blob.ErrUnsupportedPutBlobOption, "blob-retention")
@@ -176,7 +180,7 @@ func (s *b2Storage) PutBlob(ctx context.Context, id blob.ID, data blob.Bytes, op
 	return nil
 }
 
-func (s *b2Storage) DeleteBlob(ctx context.Context, id blob.ID) error {
+func (s *b2Storage) DeleteBlob(_ context.Context, id blob.ID) error {
 	_, err := s.bucket.HideFile(s.getObjectNameString(id))
 	err = translateError(err)
 
@@ -192,7 +196,7 @@ func (s *b2Storage) getObjectNameString(id blob.ID) string {
 	return s.Prefix + string(id)
 }
 
-func (s *b2Storage) ListBlobs(ctx context.Context, prefix blob.ID, callback func(blob.Metadata) error) error {
+func (s *b2Storage) ListBlobs(_ context.Context, prefix blob.ID, callback func(blob.Metadata) error) error {
 	const maxFileQuery = 1000
 
 	fullPrefix := s.getObjectNameString(prefix)
@@ -249,6 +253,8 @@ func (s *b2Storage) String() string {
 
 // New creates new B2-backed storage with specified options.
 func New(ctx context.Context, opt *Options, isCreate bool) (blob.Storage, error) {
+	log(ctx).Warn("The B2 storage provider is deprecated and will be removed in the future, use the S3-compatible storage provider instead")
+
 	_ = isCreate
 
 	if opt.BucketName == "" {

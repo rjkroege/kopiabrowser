@@ -26,6 +26,7 @@ func (e aes256GCMHmacSha256) aeadForContent(contentID []byte) (cipher.AEAD, erro
 	//nolint:forcetypeassert
 	h := e.hmacPool.Get().(hash.Hash)
 	defer e.hmacPool.Put(h)
+
 	h.Reset()
 
 	if _, err := h.Write(contentID); err != nil {
@@ -33,6 +34,7 @@ func (e aes256GCMHmacSha256) aeadForContent(contentID []byte) (cipher.AEAD, erro
 	}
 
 	var hashBuf [32]byte
+
 	key := h.Sum(hashBuf[:0])
 
 	c, err := aes.NewCipher(key)
@@ -67,14 +69,14 @@ func (e aes256GCMHmacSha256) Overhead() int {
 }
 
 func init() {
-	Register("AES256-GCM-HMAC-SHA256", "AES-256-GCM using per-content key generated using HMAC-SHA256", false, func(p Parameters) (Encryptor, error) {
+	Register("AES256-GCM-HMAC-SHA256", "AES-256-GCM using per-content key generated using HMAC-SHA256", func(p Parameters) (Encryptor, error) {
 		keyDerivationSecret, err := deriveKey(p, []byte(purposeEncryptionKey), aes256KeyDerivationSecretSize)
 		if err != nil {
 			return nil, err
 		}
 
 		hmacPool := &sync.Pool{
-			New: func() interface{} {
+			New: func() any {
 				return hmac.New(sha256.New, keyDerivationSecret)
 			},
 		}

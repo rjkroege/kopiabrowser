@@ -6,21 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/pkg/errors"
 
 	"github.com/kopia/kopia/fs"
 )
 
+const separatorStr = string(filepath.Separator)
+
 type filesystemDirectoryIterator struct {
 	dirHandle   *os.File
 	childPrefix string
+	opts        Options
 
 	currentIndex int
 	currentBatch []os.DirEntry
 }
 
-func (it *filesystemDirectoryIterator) Next(ctx context.Context) (fs.Entry, error) {
+func (it *filesystemDirectoryIterator) Next(_ context.Context) (fs.Entry, error) {
 	for {
 		// we're at the end of the current batch, fetch the next batch
 		if it.currentIndex >= len(it.currentBatch) {
@@ -42,7 +46,7 @@ func (it *filesystemDirectoryIterator) Next(ctx context.Context) (fs.Entry, erro
 		n := it.currentIndex
 		it.currentIndex++
 
-		e, err := toDirEntryOrNil(it.currentBatch[n], it.childPrefix)
+		e, err := toDirEntryOrNil(it.currentBatch[n], it.childPrefix, it.opts)
 		if err != nil {
 			// stop iteration
 			return nil, err
@@ -61,20 +65,20 @@ func (it *filesystemDirectoryIterator) Close() {
 	it.dirHandle.Close() //nolint:errcheck
 }
 
-func (fsd *filesystemDirectory) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+func (fsd *filesystemDirectory) Iterate(_ context.Context) (fs.DirectoryIterator, error) {
 	fullPath := fsd.fullPath()
 
-	f, direrr := os.Open(fullPath) //nolint:gosec
-	if direrr != nil {
-		return nil, errors.Wrap(direrr, "unable to read directory")
+	d, err := os.Open(fullPath + trailingSeparator(fsd)) //nolint:gosec
+	if err != nil {
+		return nil, errors.Wrap(err, "unable to read directory")
 	}
 
-	childPrefix := fullPath + string(filepath.Separator)
+	childPrefix := fullPath + separatorStr
 
-	return &filesystemDirectoryIterator{dirHandle: f, childPrefix: childPrefix}, nil
+	return &filesystemDirectoryIterator{dirHandle: d, childPrefix: childPrefix, opts: fsd.opts}, nil
 }
 
-func (fsd *filesystemDirectory) Child(ctx context.Context, name string) (fs.Entry, error) {
+func (fsd *filesystemDirectory) Child(_ context.Context, name string) (fs.Entry, error) {
 	fullPath := fsd.fullPath()
 
 	st, err := os.Lstat(filepath.Join(fullPath, name))
@@ -86,74 +90,119 @@ func (fsd *filesystemDirectory) Child(ctx context.Context, name string) (fs.Entr
 		return nil, errors.Wrap(err, "unable to get child")
 	}
 
-	return entryFromDirEntry(st, fullPath+string(filepath.Separator)), nil
+	return entryFromDirEntry(name, st, fullPath+separatorStr, fsd.opts), nil
 }
 
-func toDirEntryOrNil(dirEntry os.DirEntry, prefix string) (fs.Entry, error) {
-	fi, err := os.Lstat(prefix + dirEntry.Name())
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
+func toDirEntryOrNil(dirEntry os.DirEntry, prefix string, opts Options) (fs.Entry, error) {
+	n := dirEntry.Name()
+
+	switch fi, err := os.Lstat(prefix + n); {
+	case err == nil:
+		return entryFromDirEntry(n, fi, prefix, opts), nil
+	case os.IsNotExist(err):
+		return nil, nil
+	case os.IsPermission(err):
+		// For permission denied errors, return an ErrorEntry instead of failing
+		// the entire directory iteration. This allows the upload process to
+		// handle the error according to the configured error handling policy
+		// and continue processing other entries in the directory.
+		//
+		// This is particularly important for inaccessible mount points such as
+		// FUSE/sshfs mounts owned by another user. If an error is returned here
+		// then a single inaccessible entry causes the entire containing directory
+		// to fail and be omitted from the snapshot, which results in omitting
+		// other accessible entries in the same directory.
+		e := filesystemEntry{
+			name:       TrimShallowSuffix(n),
+			size:       0,
+			mtimeNanos: 0,
+			mode:       dirEntry.Type(),
+			owner:      fs.OwnerInfo{},
+			device:     fs.DeviceInfo{},
+			prefix:     prefix,
+			opts:       opts,
 		}
 
+		return newFilesystemErrorEntry(e, err), nil
+	default:
 		return nil, errors.Wrap(err, "error reading directory")
 	}
-
-	return entryFromDirEntry(fi, prefix), nil
 }
 
-// NewEntry returns fs.Entry for the specified path, the result will be one of supported entry types: fs.File, fs.Directory, fs.Symlink
-// or fs.UnsupportedEntry.
+// NewEntry returns fs.Entry for the specified path with default Options,
+// the result will be one of supported entry types: fs.File, fs.Directory,
+// fs.Symlink or fs.UnsupportedEntry.
 func NewEntry(path string) (fs.Entry, error) {
+	return NewEntryWithOptions(path, Options{})
+}
+
+// NewEntryWithOptions returns fs.Entry for the specified path and configures
+// the returned entry (and any child entries produced by iterating it) with opts.
+func NewEntryWithOptions(path string, opts Options) (fs.Entry, error) {
 	path = filepath.Clean(path)
 
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return nil, errors.Wrap(err, "unable to determine entry type")
+		// Paths such as `\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy01`
+		// cause os.Lstat to fail with "Incorrect function" error unless they
+		// end with a separator. Retry the operation with the separator added.
+		var e syscall.Errno
+		if isWindows &&
+			!strings.HasSuffix(path, separatorStr) &&
+			errors.As(err, &e) && e == 1 {
+			fi, err = os.Lstat(path + separatorStr)
+		}
+
+		if err != nil {
+			return nil, errors.Wrap(err, "unable to determine entry type")
+		}
 	}
 
 	if path == "/" {
-		return entryFromDirEntry(fi, ""), nil
+		return entryFromDirEntry("/", fi, "", opts), nil
 	}
 
-	return entryFromDirEntry(fi, dirPrefix(path)), nil
+	basename, prefix := splitDirPrefix(path)
+
+	return entryFromDirEntry(basename, fi, prefix, opts), nil
 }
 
-func entryFromDirEntry(fi os.FileInfo, prefix string) fs.Entry {
-	isplaceholder := strings.HasSuffix(fi.Name(), ShallowEntrySuffix)
+func entryFromDirEntry(basename string, fi os.FileInfo, prefix string, opts Options) fs.Entry {
+	isplaceholder := strings.HasSuffix(basename, ShallowEntrySuffix)
 	maskedmode := fi.Mode() & os.ModeType
 
 	switch {
 	case maskedmode == os.ModeDir && !isplaceholder:
-		return newFilesystemDirectory(newEntry(fi, prefix))
+		return newFilesystemDirectory(newEntry(basename, fi, prefix, opts))
 
 	case maskedmode == os.ModeDir && isplaceholder:
-		return newShallowFilesystemDirectory(newEntry(fi, prefix))
+		return newShallowFilesystemDirectory(newEntry(basename, fi, prefix, opts))
 
 	case maskedmode == os.ModeSymlink && !isplaceholder:
-		return newFilesystemSymlink(newEntry(fi, prefix))
+		return newFilesystemSymlink(newEntry(basename, fi, prefix, opts))
 
 	case maskedmode == 0 && !isplaceholder:
-		return newFilesystemFile(newEntry(fi, prefix))
+		return newFilesystemFile(newEntry(basename, fi, prefix, opts))
 
 	case maskedmode == 0 && isplaceholder:
-		return newShallowFilesystemFile(newEntry(fi, prefix))
+		return newShallowFilesystemFile(newEntry(basename, fi, prefix, opts))
 
 	default:
-		return newFilesystemErrorEntry(newEntry(fi, prefix), fs.ErrUnknown)
+		return newFilesystemErrorEntry(newEntry(basename, fi, prefix, opts), fs.ErrUnknown)
 	}
 }
 
 var _ os.FileInfo = (*filesystemEntry)(nil)
 
-func newEntry(fi os.FileInfo, prefix string) filesystemEntry {
+func newEntry(basename string, fi os.FileInfo, prefix string, opts Options) filesystemEntry {
 	return filesystemEntry{
-		TrimShallowSuffix(fi.Name()),
-		fi.Size(),
-		fi.ModTime().UnixNano(),
-		fi.Mode(),
-		platformSpecificOwnerInfo(fi),
-		platformSpecificDeviceInfo(fi),
-		prefix,
+		name:       TrimShallowSuffix(basename),
+		size:       fi.Size(),
+		mtimeNanos: fi.ModTime().UnixNano(),
+		mode:       fi.Mode(),
+		owner:      platformSpecificOwnerInfo(fi),
+		device:     platformSpecificDeviceInfo(fi),
+		prefix:     prefix,
+		opts:       opts,
 	}
 }

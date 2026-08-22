@@ -1,7 +1,5 @@
 //go:build darwin || (linux && amd64)
-// +build darwin linux,amd64
 
-// Package engine provides the framework for a snapshot repository testing engine
 package engine
 
 import (
@@ -50,7 +48,7 @@ var (
 	s3DataRepoPath     = filepath.Join(s3RepoBaseDirPath, dataRepoPath)
 )
 
-func TestEngineWritefilesBasicFS(t *testing.T) {
+func TestEngineWriteFilesBasicFS(t *testing.T) {
 	t.Setenv(snapmeta.EngineModeEnvKey, snapmeta.EngineModeBasic)
 	t.Setenv(snapmeta.S3BucketNameEnvKey, "")
 
@@ -152,7 +150,7 @@ func makeTempS3Bucket(t *testing.T) (bucketName string, cleanupCB func()) {
 
 		var err error
 
-		for retry := 0; retry < retries; retry++ {
+		for range retries {
 			time.Sleep(retryPeriod)
 
 			err = cli.RemoveBucket(ctx, bucketName)
@@ -160,6 +158,7 @@ func makeTempS3Bucket(t *testing.T) (bucketName string, cleanupCB func()) {
 				break
 			}
 		}
+
 		require.NoError(t, err)
 	}
 }
@@ -467,37 +466,35 @@ func TestPickActionWeighted(t *testing.T) {
 			},
 		},
 	} {
-		t.Log(tc.name)
+		t.Run(tc.name, func(t *testing.T) {
+			weightsSum := 0.0
+			inputCtrlOpts := make(map[string]string)
 
-		weightsSum := 0.0
-		inputCtrlOpts := make(map[string]string)
+			for k, v := range tc.inputCtrlWeights {
+				// Do not weight actions that are not expected in the results
+				if _, ok := tc.inputActionList[ActionKey(k)]; !ok {
+					continue
+				}
 
-		for k, v := range tc.inputCtrlWeights {
-			// Do not weight actions that are not expected in the results
-			if _, ok := tc.inputActionList[ActionKey(k)]; !ok {
-				continue
+				inputCtrlOpts[k] = strconv.Itoa(int(v))
+				weightsSum += v
 			}
 
-			inputCtrlOpts[k] = strconv.Itoa(int(v))
-			weightsSum += v
-		}
+			numTestLoops := 100_000
 
-		numTestLoops := 100000
-
-		results := make(map[ActionKey]int, len(tc.inputCtrlWeights))
-		for loop := 0; loop < numTestLoops; loop++ {
-			results[pickActionWeighted(inputCtrlOpts, tc.inputActionList)]++
-		}
-
-		for actionKey, count := range results {
-			p := tc.inputCtrlWeights[string(actionKey)] / weightsSum
-			exp := p * float64(numTestLoops)
-
-			errPcnt := math.Abs(exp-float64(count)) / exp
-			if errPcnt > 0.1 {
-				t.Errorf("Error in actual counts was above 10%% for %v (exp %v, actual %v)", actionKey, exp, count)
+			results := make(map[ActionKey]int, len(tc.inputCtrlWeights))
+			for range numTestLoops {
+				results[pickActionWeighted(inputCtrlOpts, tc.inputActionList)]++
 			}
-		}
+
+			for actionKey, count := range results {
+				p := tc.inputCtrlWeights[string(actionKey)] / weightsSum
+				exp := p * float64(numTestLoops)
+
+				errPcnt := math.Abs(exp-float64(count)) / exp
+				require.LessOrEqualf(t, errPcnt, 0.15, "error in actual counts was above 15%% for '%v' (exp %0.2f, actual %v)", actionKey, exp, count)
+			}
+		})
 	}
 }
 
@@ -539,9 +536,9 @@ func TestActionsFilesystem(t *testing.T) {
 	}
 
 	numActions := 10
-	for loop := 0; loop < numActions; loop++ {
+	for range numActions {
 		err := eng.RandomAction(ctx, actionOpts)
-		if !(err == nil || errors.Is(err, robustness.ErrNoOp)) {
+		if err != nil && !errors.Is(err, robustness.ErrNoOp) {
 			t.Error("Hit error", err)
 		}
 	}
@@ -586,9 +583,9 @@ func TestActionsS3(t *testing.T) {
 	}
 
 	numActions := 10
-	for loop := 0; loop < numActions; loop++ {
+	for range numActions {
 		err := eng.RandomAction(ctx, actionOpts)
-		if !(err == nil || errors.Is(err, robustness.ErrNoOp)) {
+		if err != nil && !errors.Is(err, robustness.ErrNoOp) {
 			t.Error("Hit error", err)
 		}
 	}

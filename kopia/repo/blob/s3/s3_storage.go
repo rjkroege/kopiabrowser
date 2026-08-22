@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -73,7 +74,6 @@ func (s *s3Storage) getBlobWithVersion(ctx context.Context, b blob.ID, version s
 			return nil
 		}
 
-		//nolint:wrapcheck
 		return iocopy.JustCopy(output, o)
 	}
 
@@ -302,18 +302,20 @@ func (s *s3Storage) DisplayName() string {
 }
 
 func getCustomTransport(opt *Options) (*http.Transport, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert
+
 	if opt.DoNotVerifyTLS {
 		//nolint:gosec
-		return &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, nil
-	}
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert
+		return transport, nil
+	}
 
 	if len(opt.RootCA) != 0 {
 		rootcas := x509.NewCertPool()
 
 		if ok := rootcas.AppendCertsFromPEM(opt.RootCA); !ok {
-			return nil, errors.Errorf("cannot parse provided CA")
+			return nil, errors.New("cannot parse provided CA")
 		}
 
 		transport.TLSClientConfig.RootCAs = rootcas
@@ -361,7 +363,70 @@ func newStorage(ctx context.Context, opt *Options) (*s3Storage, error) {
 		},
 	)
 
+	hasWebIdentity := opt.WebIdentityToken != "" || opt.WebIdentityTokenFile != ""
+	if opt.RoleARN != "" && hasWebIdentity {
+		var err error
+
+		creds, err = credentials.NewSTSWebIdentity(
+			opt.RoleEndpoint,
+			webIdentityTokenFetcher(opt),
+			func(i *credentials.STSWebIdentity) {
+				i.RoleARN = opt.RoleARN
+			},
+		)
+		if err != nil {
+			return nil, errors.Wrap(err, "getting web identity credentials")
+		}
+	}
+
+	// If a role was specified, use the assume role credential provider
+	if opt.RoleARN != "" && !hasWebIdentity {
+		assumeRoleOpts := credentials.STSAssumeRoleOptions{
+			AccessKey:       opt.AccessKeyID,
+			SecretKey:       opt.SecretAccessKey,
+			RoleSessionName: opt.SessionName,
+			SessionToken:    opt.SessionToken,
+			RoleARN:         opt.RoleARN,
+			DurationSeconds: int(opt.RoleDuration.Seconds()),
+			Location:        opt.RoleRegion,
+		}
+
+		var err error
+
+		creds, err = credentials.NewSTSAssumeRole(
+			opt.RoleEndpoint,
+			assumeRoleOpts,
+		)
+		if err != nil {
+			return nil, errors.Wrap(err, "getting assume role credentials")
+		}
+	}
+
 	return newStorageWithCredentials(ctx, creds, opt)
+}
+
+// webIdentityTokenFetcher returns a function that supplies the OIDC token used
+// for web-identity authentication. When WebIdentityTokenFile is set it is read
+// on each call (taking precedence over the inline WebIdentityToken) so that the
+// refreshing credential provider always sees the current token.
+func webIdentityTokenFetcher(opt *Options) func() (*credentials.WebIdentityToken, error) {
+	return func() (*credentials.WebIdentityToken, error) {
+		token := opt.WebIdentityToken
+
+		if opt.WebIdentityTokenFile != "" {
+			b, err := os.ReadFile(opt.WebIdentityTokenFile)
+			if err != nil {
+				return nil, errors.Wrap(err, "reading web identity token file")
+			}
+
+			token = string(b)
+		}
+
+		return &credentials.WebIdentityToken{
+			Token:  token,
+			Expiry: int(opt.RoleDuration.Seconds()),
+		}, nil
+	}
 }
 
 func newStorageWithCredentials(ctx context.Context, creds *credentials.Credentials, opt *Options) (*s3Storage, error) {
@@ -378,7 +443,6 @@ func newStorageWithCredentials(ctx context.Context, creds *credentials.Credentia
 	var err error
 
 	minioOpts.Transport, err = getCustomTransport(opt)
-
 	if err != nil {
 		return nil, err
 	}

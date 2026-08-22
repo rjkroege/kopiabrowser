@@ -27,6 +27,7 @@ import (
 	"github.com/kopia/kopia/internal/tlsutil"
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/retrying"
+	"github.com/kopia/kopia/repo/jsonencoding"
 )
 
 const (
@@ -54,6 +55,8 @@ const (
 	testSTSAccessKeyIDEnv     = "KOPIA_S3_TEST_STS_ACCESS_KEY_ID"
 	testSTSSecretAccessKeyEnv = "KOPIA_S3_TEST_STS_SECRET_ACCESS_KEY"
 	testSessionTokenEnv       = "KOPIA_S3_TEST_SESSION_TOKEN"
+	// path to an OIDC token file, needs to be set to execute TestS3StorageWebIdentity.
+	testWebIdentityTokenFileEnv = "KOPIA_S3_TEST_WEB_IDENTITY_TOKEN_FILE"
 
 	expiredBadSSL       = "https://expired.badssl.com/"
 	selfSignedBadSSL    = "https://self-signed.badssl.com/"
@@ -72,7 +75,7 @@ var providerCreds = map[string]string{
 func startDockerMinioOrSkip(t *testing.T, minioConfigDir string) string {
 	t.Helper()
 
-	testutil.TestSkipOnCIUnlessLinuxAMD64(t)
+	testutil.SkipTestOnCIUnlessLinuxAMD64(t)
 
 	containerID := testutil.RunContainerAndKillOnCloseOrSkip(t,
 		"run", "--rm", "-p", "0:9000",
@@ -119,7 +122,7 @@ func getProviderOptions(tb testing.TB, envName string) *Options {
 	}
 
 	if o.Prefix != "" {
-		tb.Fatalf("options providd in '%v' must not specify a prefix", envName)
+		tb.Fatalf("options provided in '%v' must not specify a prefix", envName)
 	}
 
 	return &o
@@ -165,8 +168,6 @@ func TestS3StorageProviders(t *testing.T) {
 	t.Parallel()
 
 	for k, env := range providerCreds {
-		env := env
-
 		t.Run(k, func(t *testing.T) {
 			opt := getProviderOptions(t, env)
 
@@ -292,7 +293,7 @@ func TestTokenExpiration(t *testing.T) {
 	creds, customProvider := customCredentialsAndProvider(awsAccessKeyID, awsSecretAccessKeyID, role, region)
 
 	// Verify that the credentials can be used to get a new value
-	val, err := creds.Get()
+	val, err := creds.GetWithContext(nil)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -342,6 +343,113 @@ func TestTokenExpiration(t *testing.T) {
 	verifyBlobNotFoundForGetBlob(ctx, t, rst)
 }
 
+func TestWebIdentityTokenFetcher(t *testing.T) {
+	t.Parallel()
+
+	const (
+		inlineToken = "inline-token-value"
+		fileToken   = "file-token-value"
+	)
+
+	dir := testutil.TempDirectory(t)
+	tokenFile := filepath.Join(dir, "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(fileToken), 0o600))
+
+	t.Run("inline token", func(t *testing.T) {
+		fetch := webIdentityTokenFetcher(&Options{
+			WebIdentityToken: inlineToken,
+			RoleDuration:     jsonencoding.Duration{Duration: 15 * time.Minute},
+		})
+
+		tok, err := fetch()
+		require.NoError(t, err)
+		require.Equal(t, inlineToken, tok.Token)
+		require.Equal(t, int((15 * time.Minute).Seconds()), tok.Expiry)
+	})
+
+	t.Run("token file is read", func(t *testing.T) {
+		fetch := webIdentityTokenFetcher(&Options{
+			WebIdentityTokenFile: tokenFile,
+		})
+
+		tok, err := fetch()
+		require.NoError(t, err)
+		require.Equal(t, fileToken, tok.Token)
+	})
+
+	t.Run("token file takes precedence over inline token", func(t *testing.T) {
+		fetch := webIdentityTokenFetcher(&Options{
+			WebIdentityToken:     inlineToken,
+			WebIdentityTokenFile: tokenFile,
+		})
+
+		tok, err := fetch()
+		require.NoError(t, err)
+		require.Equal(t, fileToken, tok.Token)
+	})
+
+	t.Run("missing token file returns error", func(t *testing.T) {
+		fetch := webIdentityTokenFetcher(&Options{
+			WebIdentityTokenFile: filepath.Join(dir, "does-not-exist"),
+		})
+
+		_, err := fetch()
+		require.Error(t, err)
+	})
+}
+
+// TestS3StorageWebIdentity exercises the web-identity (OIDC) credential path
+// end-to-end against real AWS STS. It requires a role and a valid OIDC token
+// file; both the WebIdentityTokenFile and the inline WebIdentityToken variants
+// are covered.
+func TestS3StorageWebIdentity(t *testing.T) {
+	t.Parallel()
+
+	tokenFile := getEnvOrSkip(t, testWebIdentityTokenFileEnv)
+	roleARN := getEnvOrSkip(t, testRoleEnv)
+	bucket := getEnvOrSkip(t, testBucketEnv)
+	region := getEnvOrSkip(t, testRegionEnv)
+	endpoint := getEnv(testEndpointEnv, awsEndpoint)
+
+	// Web-identity credentials are temporary and typically lack permission to
+	// create buckets, so provision the bucket up front using static keys, the
+	// same way TestS3StorageAWSSTS does.
+	getOrCreateBucket(t, &Options{
+		Endpoint:        endpoint,
+		AccessKeyID:     getEnv(testAccessKeyIDEnv, ""),
+		SecretAccessKey: getEnv(testSecretAccessKeyEnv, ""),
+		BucketName:      bucket,
+		Region:          region,
+	})
+
+	t.Run("token file", func(t *testing.T) {
+		testStorage(t, &Options{
+			Endpoint:             endpoint,
+			BucketName:           bucket,
+			Region:               region,
+			RoleARN:              roleARN,
+			RoleEndpoint:         awsStsEndpointUSWest2,
+			WebIdentityTokenFile: tokenFile,
+			RoleDuration:         jsonencoding.Duration{Duration: 15 * time.Minute},
+		}, false, blob.PutOptions{})
+	})
+
+	t.Run("inline token", func(t *testing.T) {
+		token, err := os.ReadFile(tokenFile)
+		require.NoError(t, err)
+
+		testStorage(t, &Options{
+			Endpoint:         endpoint,
+			BucketName:       bucket,
+			Region:           region,
+			RoleARN:          roleARN,
+			RoleEndpoint:     awsStsEndpointUSWest2,
+			WebIdentityToken: string(token),
+			RoleDuration:     jsonencoding.Duration{Duration: 15 * time.Minute},
+		}, false, blob.PutOptions{})
+	})
+}
+
 func TestS3StorageMinio(t *testing.T) {
 	t.Parallel()
 	testutil.ProviderTest(t)
@@ -359,6 +467,27 @@ func TestS3StorageMinio(t *testing.T) {
 
 	createBucket(t, options)
 	testStorage(t, options, true, blob.PutOptions{})
+}
+
+func TestS3StorageCustomCredentials(t *testing.T) {
+	t.Parallel()
+
+	// skip the test if AWS creds are not provided
+	getEnv(testAccessKeyIDEnv, "")
+	getEnv(testSecretAccessKeyEnv, "")
+
+	options := &Options{
+		Endpoint:     getEnv(testEndpointEnv, awsEndpoint),
+		BucketName:   getEnvOrSkip(t, testBucketEnv),
+		RoleARN:      getEnvOrSkip(t, testRoleEnv),
+		RoleRegion:   getEnvOrSkip(t, testRegionEnv),
+		SessionName:  "test-assume-role",
+		RoleEndpoint: awsStsEndpointUSWest2,
+		RoleDuration: jsonencoding.Duration{Duration: time.Minute * 15},
+	}
+
+	getOrCreateBucket(t, options)
+	testStorage(t, options, false, blob.PutOptions{})
 }
 
 func TestS3StorageMinioSelfSignedCert(t *testing.T) {
@@ -484,8 +613,8 @@ func TestS3StorageMinioSTS(t *testing.T) {
 		DoNotUseTLS:     true,
 	})
 
-	require.NotEqual(t, kopiaCreds.AccessKeyID, minioRootAccessKeyID)
-	require.NotEqual(t, kopiaCreds.SecretAccessKey, minioRootSecretAccessKey)
+	require.NotEqual(t, minioRootAccessKeyID, kopiaCreds.AccessKeyID)
+	require.NotEqual(t, minioRootSecretAccessKey, kopiaCreds.SecretAccessKey)
 	require.NotEmpty(t, kopiaCreds.SessionToken)
 
 	testStorage(t, &Options{
@@ -517,10 +646,9 @@ func TestNeedMD5AWS(t *testing.T) {
 	getOrMakeBucket(t, cli, options, true)
 
 	// ensure it is a bucket with object locking enabled
-	want := "Enabled"
-	if got, _, _, _, _ := cli.GetObjectLockConfig(ctx, options.BucketName); got != want {
-		t.Fatalf("object locking is not enabled: got '%s', want '%s'", got, want)
-	}
+	got, _, _, _, _ := cli.GetObjectLockConfig(ctx, options.BucketName) //nolint:dogsled
+
+	require.Equal(t, "Enabled", got, "object locking is not enabled")
 
 	// ensure a locking configuration is in place
 	lockingMode := minio.Governance
@@ -535,7 +663,7 @@ func TestNeedMD5AWS(t *testing.T) {
 	require.NoError(t, err, "could not create storage")
 
 	t.Cleanup(func() {
-		blobtesting.CleanupOldData(ctx, t, s, 0)
+		blobtesting.CleanupOldData(testlogging.ContextForCleanup(t), t, s, 0)
 	})
 
 	err = s.PutBlob(ctx, blob.ID("test-put-blob-0"), gather.FromSlice([]byte("xxyasdf243z")), blob.PutOptions{})
@@ -547,7 +675,7 @@ func TestNeedMD5AWS(t *testing.T) {
 func testStorage(t *testing.T, options *Options, runValidationTest bool, opts blob.PutOptions) {
 	ctx := testlogging.Context(t)
 
-	require.Equal(t, "", options.Prefix)
+	require.Empty(t, options.Prefix)
 
 	st0, err := New(ctx, options, false)
 
@@ -566,8 +694,12 @@ func testStorage(t *testing.T, options *Options, runValidationTest bool, opts bl
 	cancel()
 	require.NoError(t, err)
 
-	defer st.Close(ctx)
-	defer blobtesting.CleanupOldData(ctx, t, st, 0)
+	t.Cleanup(func() {
+		ctx := testlogging.ContextForCleanup(t)
+
+		blobtesting.CleanupOldData(ctx, t, st, 0)
+		st.Close(ctx)
+	})
 
 	blobtesting.VerifyStorage(ctx, t, st, opts)
 	blobtesting.AssertConnectionInfoRoundTrips(ctx, t, st)
@@ -581,15 +713,19 @@ func testStorage(t *testing.T, options *Options, runValidationTest bool, opts bl
 func testPutBlobWithInvalidRetention(t *testing.T, options Options, opts blob.PutOptions) {
 	ctx := testlogging.Context(t)
 
-	require.Equal(t, "", options.Prefix)
+	require.Empty(t, options.Prefix)
 	options.Prefix = uuid.NewString()
 
 	// non-retrying storage
 	st, err := newStorage(ctx, &options)
 	require.NoError(t, err)
 
-	defer st.Close(ctx)
-	defer blobtesting.CleanupOldData(ctx, t, st, 0)
+	t.Cleanup(func() {
+		ctx := testlogging.ContextForCleanup(t)
+
+		blobtesting.CleanupOldData(ctx, t, st, 0)
+		st.Close(ctx)
+	})
 
 	// Now attempt to add a block and expect to fail
 	require.Error(t,
@@ -648,7 +784,6 @@ func createClient(tb testing.TB, opt *Options) *minio.Client {
 	var err error
 
 	transport, err = getCustomTransport(opt)
-
 	if err != nil {
 		tb.Fatalf("unable to get proper transport: %v", err)
 	}
@@ -757,7 +892,7 @@ func createMinioSessionToken(t *testing.T, minioEndpoint, kopiaUserName, kopiaUs
 	require.NoError(t, err, "during STSAssumeRole:", minioEndpoint)
 	require.NotNil(t, roleCreds)
 
-	credsValue, err := roleCreds.Get()
+	credsValue, err := roleCreds.GetWithContext(nil)
 	require.NoError(t, err)
 
 	return credsValue
@@ -790,6 +925,14 @@ const expiredSessionToken = "IQoJb3JpZ2luX2VjEBMaCXVzLXdlc3QtMiJIM" +
 	"82CdcwRB+t7K1LEmRErltbteGtM="
 
 func (cp *customProvider) Retrieve() (credentials.Value, error) {
+	return cp.RetrieveWithCredContext(nil)
+}
+
+func (cp *customProvider) IsExpired() bool {
+	return cp.forceExpired.Load()
+}
+
+func (cp *customProvider) RetrieveWithCredContext(cc *credentials.CredContext) (credentials.Value, error) {
 	if cp.forceExpired.Load() {
 		return credentials.Value{
 			AccessKeyID:     "ASIAQREAKNKDBR4F5F2I",
@@ -799,11 +942,7 @@ func (cp *customProvider) Retrieve() (credentials.Value, error) {
 		}, nil
 	}
 
-	return cp.stsProvider.Retrieve()
-}
-
-func (cp *customProvider) IsExpired() bool {
-	return cp.forceExpired.Load()
+	return cp.stsProvider.RetrieveWithCredContext(cc)
 }
 
 // customCredentialsAndProvider creates a custom provider and returns credentials

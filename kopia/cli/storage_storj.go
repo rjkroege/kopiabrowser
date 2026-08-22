@@ -1,3 +1,5 @@
+//go:build !no_extra_providers
+
 package cli
 
 import (
@@ -23,5 +25,12 @@ func (c *storageStorjFlags) Setup(svc StorageProviderServices, cmd *kingpin.CmdC
 func (c *storageStorjFlags) Connect(ctx context.Context, isCreate bool, formatVersion int) (blob.Storage, error) {
 	//nolint:wrapcheck
 	return storj.New(ctx, &c.options, isCreate)
+}
 
+func init() {
+	mustRegisterStorageProvider(
+		"storj",
+		"a Storj storage",
+		func() StorageFlags { return &storageStorjFlags{} },
+	)
 }

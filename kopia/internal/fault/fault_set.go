@@ -73,7 +73,7 @@ func (s *Set) VerifyAllFaultsExercised(t *testing.T) {
 }
 
 // GetNextFault returns the error message to return on next fault.
-func (s *Set) GetNextFault(ctx context.Context, method Method, args ...interface{}) (bool, error) {
+func (s *Set) GetNextFault(ctx context.Context, method Method, args ...any) (bool, error) {
 	// Lock set for map accesses.  Call counters will be updated for the fault-set, and the fault for the fault-set method
 	// will be gotten.
 	s.mu.Lock()
@@ -95,7 +95,7 @@ func (s *Set) GetNextFault(ctx context.Context, method Method, args ...interface
 	// Count down repeat count in fault.
 	if f.repeatCount > 0 {
 		f.repeatCount--
-		log(ctx).Debugf("will repeat %v more times the fault for %v %v", f.repeatCount, method, args)
+		log(ctx).Debugw("fault will repeat", "remainingRepeats", f.repeatCount, "method", method, "args", args)
 	} else {
 		// `repeatCount` == 0.  Remove the fault if there are faults remaining in the queue ...
 		if remaining := faults[1:]; len(remaining) > 0 {
@@ -115,7 +115,7 @@ func (s *Set) GetNextFault(ctx context.Context, method Method, args ...interface
 
 	if delay > 0 {
 		// sleep for a while
-		log(ctx).Debugf("sleeping for %v in %v %v", delay, method, args)
+		log(ctx).Debugw("sleeping before fault", "delay", delay, "method", method, "args", args)
 		time.Sleep(delay)
 	}
 
@@ -134,7 +134,7 @@ func (s *Set) GetNextFault(ctx context.Context, method Method, args ...interface
 
 	if errCb != nil {
 		err := errCb()
-		log(ctx).Debugf("returning %v for %v %v", err, method, args)
+		log(ctx).Debugw("returning fault", "err", err, "method", method, "args", args)
 
 		return true, err
 	}

@@ -2,12 +2,12 @@
 package encryption
 
 import (
+	"crypto/hkdf"
 	"crypto/sha256"
-	"io"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/pkg/errors"
-	"golang.org/x/crypto/hkdf"
 
 	"github.com/kopia/kopia/internal/gather"
 )
@@ -57,34 +57,20 @@ const DefaultAlgorithm = "AES256-GCM-HMAC-SHA256"
 
 // SupportedAlgorithms returns the names of the supported encryption
 // methods.
-func SupportedAlgorithms(includeDeprecated bool) []string {
-	var result []string
-
-	for k, e := range encryptors {
-		if e.deprecated && !includeDeprecated {
-			continue
-		}
-
-		result = append(result, k)
-	}
-
-	sort.Strings(result)
-
-	return result
+func SupportedAlgorithms() []string {
+	return slices.Sorted(maps.Keys(encryptors))
 }
 
 // Register registers new encryption algorithm.
-func Register(name, description string, deprecated bool, newEncryptor EncryptorFactory) {
+func Register(name, description string, newEncryptor EncryptorFactory) {
 	encryptors[name] = &encryptorInfo{
 		description,
-		deprecated,
 		newEncryptor,
 	}
 }
 
 type encryptorInfo struct {
 	description  string
-	deprecated   bool
 	newEncryptor EncryptorFactory
 }
 
@@ -94,12 +80,13 @@ var encryptors = map[string]*encryptorInfo{}
 // deriveKey uses HKDF to derive a key of a given length and a given purpose from parameters.
 func deriveKey(p Parameters, purpose []byte, length int) ([]byte, error) {
 	if length < minDerivedKeyLength {
-		return nil, errors.Errorf("derived key must be at least 32 bytes, was %v", length)
+		return nil, errors.Errorf("derived key must be at least %d bytes, was %v", minDerivedKeyLength, length)
 	}
 
-	key := make([]byte, length)
-	k := hkdf.New(sha256.New, p.GetMasterKey(), purpose, nil)
-	io.ReadFull(k, key) //nolint:errcheck
+	derivedKey, err := hkdf.Key(sha256.New, p.GetMasterKey(), purpose, "", length)
+	if err != nil {
+		return nil, errors.Wrap(err, "unable to derive key")
+	}
 
-	return key, nil
+	return derivedKey, nil
 }

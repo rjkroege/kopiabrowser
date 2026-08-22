@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/blob/logging"
 	"github.com/kopia/kopia/repo/blob/readonly"
+	"github.com/kopia/kopia/repo/maintenancestats"
 )
 
 type fakeIndex struct {
@@ -80,7 +82,7 @@ func (te *epochManagerTestEnv) interruptedCompaction(ctx context.Context, _ []bl
 	te.st.PutBlob(ctx, blob.ID(fmt.Sprintf("%v%016x-s%v-c3", prefix, sess, rand.Int63())), gather.FromSlice([]byte("dummy")), blob.PutOptions{})
 	te.st.PutBlob(ctx, blob.ID(fmt.Sprintf("%v%016x-s%v-c3", prefix, sess, rand.Int63())), gather.FromSlice([]byte("dummy")), blob.PutOptions{})
 
-	return errors.Errorf("failed for some reason")
+	return errors.New("failed for some reason")
 }
 
 func newTestEnv(t *testing.T) *epochManagerTestEnv {
@@ -88,12 +90,10 @@ func newTestEnv(t *testing.T) *epochManagerTestEnv {
 
 	data := blobtesting.DataMap{}
 	ft := faketime.NewClockTimeWithOffset(0)
-	st := blobtesting.NewMapStorage(data, nil, ft.NowFunc())
-	unloggedst := st
-	fs := blobtesting.NewFaultyStorage(st)
-	st = fs
-	st = logging.NewWrapper(st, testlogging.NewTestLogger(t), "[STORAGE] ")
-	te := &epochManagerTestEnv{unloggedst: unloggedst, st: st, ft: ft}
+	ms := blobtesting.NewMapStorage(data, nil, ft.NowFunc())
+	fs := blobtesting.NewFaultyStorage(ms)
+	st := logging.NewWrapper(fs, testlogging.NewTestLogger(t), nil, "[STORAGE] ")
+	te := &epochManagerTestEnv{unloggedst: ms, st: st, ft: ft}
 	m := NewManager(te.st, parameterProvider{&Parameters{
 		Enabled:                 true,
 		EpochRefreshFrequency:   20 * time.Minute,
@@ -104,7 +104,7 @@ func newTestEnv(t *testing.T) *epochManagerTestEnv {
 		EpochAdvanceOnCountThreshold:          15,
 		EpochAdvanceOnTotalSizeBytesThreshold: 20 << 20,
 		DeleteParallelism:                     1,
-	}}, te.compact, testlogging.NewTestLogger(t), te.ft.NowFunc())
+	}}, te.compact, nil, te.ft.NowFunc())
 	te.mgr = m
 	te.faultyStorage = fs
 	te.data = data
@@ -126,6 +126,267 @@ func (te *epochManagerTestEnv) another() *epochManagerTestEnv {
 	te2.mgr = NewManager(te2.st, te.mgr.paramProvider, te2.compact, te.mgr.log, te.mgr.timeFunc)
 
 	return te2
+}
+
+func makeSeq(base, start, end int) []int {
+	s := make([]int, 0, end-start+1)
+	for i := start; i <= end; i++ {
+		s = append(s, base+i)
+	}
+
+	return s
+}
+
+func makeIndexBlob(
+	ctx context.Context,
+	tb testing.TB,
+	te *epochManagerTestEnv,
+	prefix blob.ID,
+	ndx *fakeIndex,
+) {
+	tb.Helper()
+
+	blobID := blob.ID(fmt.Sprintf("%v%016x-s0-c1", prefix, rand.Int63()))
+	err := te.st.PutBlob(ctx, blobID, gather.FromSlice(ndx.Bytes()), blob.PutOptions{})
+
+	require.NoError(tb, err)
+}
+
+func makeUncompactedIndexBlobsForEpochs(
+	ctx context.Context,
+	tb testing.TB,
+	te *epochManagerTestEnv,
+	startEpoch int,
+	endEpoch int,
+	idxDataOffset int,
+) {
+	tb.Helper()
+
+	for n := startEpoch; n <= endEpoch; n++ {
+		makeIndexBlob(
+			ctx,
+			tb,
+			te,
+			UncompactedEpochBlobPrefix(n),
+			newFakeIndexWithEntries(idxDataOffset+n),
+		)
+	}
+}
+
+func makeSingleEpochCompactedIndexBlobsForEpochs(
+	ctx context.Context,
+	tb testing.TB,
+	te *epochManagerTestEnv,
+	startEpoch int,
+	endEpoch int,
+	idxDataOffset int, //nolint:unparam
+) {
+	tb.Helper()
+
+	for n := startEpoch; n <= endEpoch; n++ {
+		makeIndexBlob(
+			ctx,
+			tb,
+			te,
+			compactedEpochBlobPrefix(n),
+			newFakeIndexWithEntries(idxDataOffset+n),
+		)
+	}
+}
+
+func makeRangeCheckpointIndexBlob(
+	ctx context.Context,
+	tb testing.TB,
+	te *epochManagerTestEnv,
+	minEpoch int, //nolint:unparam // kept for generality
+	maxEpoch int,
+	idxDataOffset int, //nolint:unparam // kept for generality
+) {
+	tb.Helper()
+
+	makeIndexBlob(
+		ctx,
+		tb,
+		te,
+		rangeCheckpointBlobPrefix(minEpoch, maxEpoch),
+		newFakeIndexWithEntries(makeSeq(idxDataOffset, minEpoch, maxEpoch)...),
+	)
+}
+
+// mustMakeWriteEpoch advances the epoch marker so that after the next
+// Refresh, WriteEpoch equals epoch.
+func mustMakeWriteEpoch(
+	ctx context.Context,
+	tb testing.TB,
+	te *epochManagerTestEnv,
+	epoch int,
+) {
+	tb.Helper()
+
+	cs := CurrentSnapshot{
+		// advanceEpochMarker creates a blob for epoch N+1, so subtract 1 here to
+		// get the desired result.
+		WriteEpoch: epoch - 1,
+	}
+
+	err := te.mgr.advanceEpochMarker(ctx, cs)
+	require.NoError(tb, err, "creating write epoch marker")
+}
+
+func TestGetCompleteIndexSet_CoversAllEpochs(t *testing.T) {
+	// Each test in the table creates a set of index blobs of different compaction
+	// levels for different epochs. The data in each index blob is represented as
+	// a list of integers. The integers are specifically chosen to allow
+	// associating an integer with the index blob and epoch it was sourced from.
+	//
+	// The following base offsets are used for the different types of index blobs:
+	//   * range checkpoint: offset 400
+	//   * single epoch compaction: offset 100
+	//   * settled uncompacted epoch: offset 200
+	//   * unsettled uncompacted epoch: offset 300
+	//
+	// For the integers within each index blob, the lower-order numbers represent
+	// the epoch the entry corresponds to. For example, a range checkpoint for
+	// epochs 2-4 would have entries 402, 403, and 404. As single epoch
+	// compactions and uncompacted blobs only represent a single epoch, epoch blob
+	// of those types will only ever contain a single number, but sets of blobs
+	// for continuous epochs may span a range of integers.
+	//
+	// As there's a strong mapping of integers to type of blob and epoch, test
+	// failures that report the missing integers can be mapped back to the type of
+	// blob(s) that's missing and the epochs covered by the missing blob(s).
+	table := []struct {
+		name        string
+		initStorage func(
+			ctx context.Context,
+			tb testing.TB,
+			te *epochManagerTestEnv,
+		)
+		wantEntries []int
+	}{
+		{
+			name: "OnlyRangeCheckpoint_CoversAllSettled",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 2, 400)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 300)
+				mustMakeWriteEpoch(ctx, tb, te, 4)
+			},
+			wantEntries: slices.Concat(
+				makeSeq(400, 0, 2),
+				makeSeq(300, 3, 4),
+			),
+		},
+		{
+			name: "OnlySingleEpochCompactions_CoverAllSettled",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 2, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 300)
+				mustMakeWriteEpoch(ctx, tb, te, 4)
+			},
+			wantEntries: slices.Concat(
+				makeSeq(100, 0, 2),
+				makeSeq(300, 3, 4),
+			),
+		},
+		{
+			name: "OnlySingleEpochCompactions_GapsFilledByUncompacted",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 0, 100)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 2, 2, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 1, 1, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 3, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 4, 5, 300)
+				mustMakeWriteEpoch(ctx, tb, te, 5)
+			},
+			wantEntries: []int{
+				100, 102,
+				201, 203,
+				304, 305,
+			},
+		},
+		{
+			name: "RangeAndSingleEpochCompactions_NoGaps",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 2, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 6, 300)
+				mustMakeWriteEpoch(ctx, tb, te, 6)
+			},
+			wantEntries: slices.Concat(
+				makeSeq(400, 0, 2),
+				makeSeq(100, 3, 4),
+				makeSeq(300, 5, 6),
+			),
+		},
+		{
+			name: "RangeAndSingleEpochCompactions_GapsFilledByUncompacted",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 2, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 3, 3, 100)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 5, 5, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 4, 4, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 6, 7, 300)
+				mustMakeWriteEpoch(ctx, tb, te, 7)
+			},
+			wantEntries: []int{
+				400, 401, 402,
+				103, 105,
+				204,
+				306, 307,
+			},
+		},
+		{
+			name: "NoCompactions_OnlyUncompacted",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 0, 2, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 300)
+				mustMakeWriteEpoch(ctx, tb, te, 4)
+			},
+			wantEntries: slices.Concat(
+				makeSeq(200, 0, 2),
+				makeSeq(300, 3, 4),
+			),
+		},
+	}
+
+	for _, test := range table {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := testlogging.Context(t)
+			te := newTestEnv(t)
+
+			test.initStorage(ctx, t, te)
+
+			require.NoError(t, te.mgr.Refresh(ctx), "refreshing epoch manager")
+
+			blobs, _, err := te.mgr.GetCompleteIndexSet(ctx, LatestEpoch)
+			require.NoError(t, err, "getting index set")
+
+			gotIndex, err := te.getMergedIndexContents(
+				ctx,
+				blob.IDsFromMetadata(blobs),
+			)
+			require.NoError(t, err, "getting range compacted blobs")
+
+			assert.ElementsMatch(
+				t,
+				test.wantEntries,
+				gotIndex.Entries,
+				"range checkpoint entries",
+			)
+		})
+	}
 }
 
 func TestIndexEpochManager_Regular(t *testing.T) {
@@ -154,7 +415,6 @@ func TestIndexEpochManager_Parallel(t *testing.T) {
 	endTimeReal := clock.Now().Add(30 * time.Second)
 
 	for worker := 1; worker <= 5; worker++ {
-		worker := worker
 		te2 := te.another()
 		indexNum := 1e6 * worker
 
@@ -292,7 +552,7 @@ func TestIndexEpochManager_CompactionAlwaysFails(t *testing.T) {
 
 	// set up test environment in which compactions never succeed for whatever reason.
 	te.mgr.compact = func(ctx context.Context, blobIDs []blob.ID, outputPrefix blob.ID) error {
-		return nil
+		return errors.New("testing compaction error")
 	}
 
 	verifySequentialWrites(t, te)
@@ -322,7 +582,7 @@ func TestIndexEpochManager_DeletionFailing(t *testing.T) {
 
 	te.faultyStorage.
 		AddFault(blobtesting.MethodDeleteBlob).
-		ErrorInstead(errors.Errorf("something bad happened")).
+		ErrorInstead(errors.New("something bad happened")).
 		Repeat(200)
 
 	// set up test environment in which compactions never succeed for whatever reason.
@@ -350,15 +610,15 @@ func TestIndexEpochManager_NoCompactionInReadOnly(t *testing.T) {
 		return nil
 	}
 
-	p, err := te.mgr.getParameters()
+	p, err := te.mgr.getParameters(ctx)
 	require.NoError(t, err)
 
 	// Write data to the index such that the next time it's opened it should
 	// attempt to compact things and advance the epoch. We want to write exactly
 	// the number of blobs that will cause it to advance so we can keep track of
 	// which epoch we're on and everything.
-	for j := 0; j < 10; j++ {
-		for i := 0; i < p.GetEpochAdvanceOnCountThreshold(); i++ {
+	for range 10 {
+		for i := range p.GetEpochAdvanceOnCountThreshold() {
 			// Advance the time so that the difference in times for writes will force
 			// new epochs.
 			te.ft.Advance(48 * time.Hour)
@@ -382,7 +642,7 @@ func TestIndexEpochManager_NoCompactionInReadOnly(t *testing.T) {
 	te2 := &epochManagerTestEnv{
 		data:          te.data,
 		unloggedst:    st,
-		st:            logging.NewWrapper(fs, testlogging.NewTestLogger(t), "[OTHER STORAGE] "),
+		st:            logging.NewWrapper(fs, testlogging.NewTestLogger(t), nil, "[OTHER STORAGE] "),
 		ft:            te.ft,
 		faultyStorage: fs,
 	}
@@ -392,27 +652,105 @@ func TestIndexEpochManager_NoCompactionInReadOnly(t *testing.T) {
 
 	// Use assert.Eventually here so we'll exit the test early instead of getting
 	// stuck until the timeout.
-	var (
-		loadedDone bool
-		loadedErr  error
-	)
+	loadedDone := &atomic.Bool{}
+
+	var loadedErr atomic.Value
 
 	go func() {
-		defer func() {
-			loadedDone = true
-		}()
+		if err := te2.mgr.Refresh(ctx); err != nil {
+			loadedErr.Store(err)
+		}
 
-		loadedErr = te2.mgr.Refresh(ctx)
 		te2.mgr.backgroundWork.Wait()
+		loadedDone.Store(true)
 	}()
 
-	if !assert.Eventually(t, func() bool { return loadedDone }, time.Second*5, time.Second) {
-		// Return early so we don't report some odd failure on the error check below
-		// when we just never managed to initialize the epoch manager.
-		return
+	require.Eventually(t, loadedDone.Load, time.Second*2, time.Second)
+
+	assert.Nil(t, loadedErr.Load(), "refreshing read-only index")
+}
+
+func TestNoEpochAdvanceOnIndexRead(t *testing.T) {
+	const epochs = 3
+
+	t.Parallel()
+
+	ctx := testlogging.Context(t)
+	te := newTestEnv(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	count := p.GetEpochAdvanceOnCountThreshold()
+	minDuration := p.MinEpochDuration
+
+	cs, err := te.mgr.Current(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, cs.WriteEpoch, "write epoch mismatch")
+
+	// Write enough index blobs such that the next time the manager loads
+	// indexes it should attempt to advance the epoch.
+	// Write exactly the number of index blobs that will cause it to advance so
+	// we can keep track of which one is the current epoch.
+	for range epochs {
+		for i := range count - 1 {
+			te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(i))
+		}
+
+		te.ft.Advance(3*minDuration + time.Second)
+		te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(count-1))
+		// this could advance the epoch on write
+		te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(count-1))
 	}
 
-	assert.NoError(t, loadedErr, "refreshing read-only index")
+	te.mgr.Invalidate()
+	_, err = te.mgr.Current(ctx)
+	require.NoError(t, err)
+
+	te.mgr.Flush() // wait for background work
+
+	// get written lastWriteEpoch markers if any
+	var (
+		lastWriteEpoch int
+		epochMarkers   []blob.ID
+		deletedMarker  blob.ID
+	)
+
+	te.st.ListBlobs(ctx, EpochMarkerIndexBlobPrefix, func(bm blob.Metadata) error {
+		epochMarkers = append(epochMarkers, bm.BlobID)
+
+		return nil
+	})
+
+	t.Log("epoch marker blobs:", epochMarkers)
+
+	if emLen := len(epochMarkers); emLen > 0 {
+		var ok bool // to prevent shadowing 'lastWriteEpoch' below
+
+		deletedMarker = epochMarkers[emLen-1]
+		lastWriteEpoch, ok = epochNumberFromBlobID(deletedMarker)
+
+		require.True(t, ok, "could not parse epoch from marker blob")
+	}
+
+	require.Equal(t, 0, lastWriteEpoch, "epoch should NOT have advanced")
+
+	// reload indexes
+	te.mgr.Invalidate()
+
+	cs, err = te.mgr.Current(ctx)
+	require.NoError(t, err)
+
+	// wait for any background work, there shouldn't be any
+	te.mgr.backgroundWork.Wait()
+
+	require.Equal(t, 0, cs.WriteEpoch, "epoch should NOT have advanced")
+
+	te.st.ListBlobs(ctx, EpochMarkerIndexBlobPrefix, func(bm blob.Metadata) error {
+		t.Fatal("deleted epoch marker should NOT be found in the store:", deletedMarker)
+
+		return nil
+	})
 }
 
 func TestRefreshRetriesIfTakingTooLong(t *testing.T) {
@@ -434,13 +772,13 @@ func TestGetCompleteIndexSetRetriesIfTookTooLong(t *testing.T) {
 
 	ctx := testlogging.Context(t)
 
-	// advance by 3 epochs to ensure GetCompleteIndexSet will be trying to list some blobs
+	// advance by 3 epochs to ensure GetCompleteIndexSet will be trying to list
 	// some blobs that were not fetched during Refresh().
-	te.mgr.ForceAdvanceEpoch(ctx)
+	te.mgr.forceAdvanceEpoch(ctx)
 	te.ft.Advance(1 * time.Hour)
-	te.mgr.ForceAdvanceEpoch(ctx)
+	te.mgr.forceAdvanceEpoch(ctx)
 	te.ft.Advance(1 * time.Hour)
-	te.mgr.ForceAdvanceEpoch(ctx)
+	te.mgr.forceAdvanceEpoch(ctx)
 	te.ft.Advance(1 * time.Hour)
 
 	// load committed state
@@ -495,7 +833,7 @@ func TestSlowWrite_MovesToNextEpoch(t *testing.T) {
 	te.faultyStorage.AddFaults(blobtesting.MethodPutBlob,
 		fault.New().Before(func() {
 			te.ft.Advance(1 * time.Hour)
-			te.mgr.ForceAdvanceEpoch(ctx)
+			te.mgr.forceAdvanceEpoch(ctx)
 		}),
 		fault.New().Before(func() { te.ft.Advance(1 * time.Hour) }))
 
@@ -522,8 +860,8 @@ func TestSlowWrite_MovesToNextEpochTwice(t *testing.T) {
 			te.ft.Advance(24 * time.Hour)
 		}),
 		fault.New().Before(func() {
-			te.mgr.ForceAdvanceEpoch(ctx)
-			te.mgr.ForceAdvanceEpoch(ctx)
+			te.mgr.forceAdvanceEpoch(ctx)
+			te.mgr.forceAdvanceEpoch(ctx)
 		}))
 
 	_, err := te.writeIndexFiles(ctx,
@@ -536,6 +874,145 @@ func TestSlowWrite_MovesToNextEpochTwice(t *testing.T) {
 	require.Contains(t, err.Error(), "slow index write")
 }
 
+func TestMaybeAdvanceEpoch_Empty(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	// this should be a no-op
+	stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+
+	require.NoError(t, err)
+	require.EqualValues(t, 0, stats.CurrentEpoch)
+	require.False(t, stats.WasAdvanced)
+
+	// check current epoch again
+	te.verifyCurrentWriteEpoch(t, 0)
+}
+
+func TestMaybeAdvanceEpoch(t *testing.T) {
+	t.Parallel()
+
+	ctx := testlogging.Context(t)
+	te := newTestEnv(t)
+
+	// Disable automatic epoch advancement and compaction to build up state
+	te.mgr.compact = func(context.Context, []blob.ID, blob.ID) error {
+		return nil
+	}
+
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+	// Create sufficient indexes blobs and move clock forward to advance epoch.
+	for i := range idxCount {
+		te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(i))
+	}
+
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	// Advance the time so that the difference in times for writes will force
+	// new epochs.
+	te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+
+	err = te.mgr.Refresh(ctx)
+	require.NoError(t, err)
+
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	// one more to go over the threshold
+	te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(idxCount))
+	err = te.mgr.Refresh(ctx)
+
+	require.NoError(t, err)
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stats.CurrentEpoch)
+	require.True(t, stats.WasAdvanced)
+
+	err = te.mgr.Refresh(ctx) // force state refresh
+
+	require.NoError(t, err)
+	te.verifyCurrentWriteEpoch(t, 1)
+}
+
+type faultyParamsProvider struct {
+	err error
+}
+
+func (p faultyParamsProvider) GetParameters(ctx context.Context) (*Parameters, error) {
+	return nil, p.err
+}
+
+func TestMaybeAdvanceEpoch_GetParametersError(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	paramsError := errors.New("no parameters error")
+	te.mgr.paramProvider = faultyParamsProvider{err: paramsError}
+
+	stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, paramsError)
+	require.Nil(t, stats)
+}
+
+func TestMaybeAdvanceEpoch_Error(t *testing.T) {
+	t.Parallel()
+
+	ctx := testlogging.Context(t)
+	te := newTestEnv(t)
+
+	// Disable automatic epoch advancement and compaction to build up state
+	te.mgr.compact = func(context.Context, []blob.ID, blob.ID) error {
+		return nil
+	}
+
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+	// Create sufficient indexes blobs and move clock forward to advance epoch.
+	for i := range idxCount {
+		te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(i))
+	}
+
+	// Advance the time so that the difference in times for writes will force
+	// new epochs.
+	te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+
+	// one more to go over the threshold
+	te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(idxCount))
+	err = te.mgr.Refresh(ctx)
+
+	require.NoError(t, err)
+	te.verifyCurrentWriteEpoch(t, 0)
+
+	berr := errors.New("advance epoch put blob error")
+	te.faultyStorage.AddFaults(blobtesting.MethodPutBlob,
+		fault.New().ErrorInstead(berr))
+
+	stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, berr)
+	require.Nil(t, stats)
+}
+
 func TestForceAdvanceEpoch(t *testing.T) {
 	te := newTestEnv(t)
 
@@ -544,13 +1021,13 @@ func TestForceAdvanceEpoch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, cs.WriteEpoch)
 
-	require.NoError(t, te.mgr.ForceAdvanceEpoch(ctx))
+	require.NoError(t, te.mgr.forceAdvanceEpoch(ctx))
 
 	cs, err = te.mgr.Current(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, cs.WriteEpoch)
 
-	require.NoError(t, te.mgr.ForceAdvanceEpoch(ctx))
+	require.NoError(t, te.mgr.forceAdvanceEpoch(ctx))
 
 	cs, err = te.mgr.Current(ctx)
 	require.NoError(t, err)
@@ -564,7 +1041,7 @@ func TestInvalid_WriteIndex(t *testing.T) {
 	defer cancel()
 
 	// on first write, advance time enough to lose current context and go to the next epoch.
-	te.faultyStorage.AddFault(blobtesting.MethodListBlobs).Repeat(100).Before(cancel).ErrorInstead(errors.Errorf("canceled"))
+	te.faultyStorage.AddFault(blobtesting.MethodListBlobs).Repeat(100).Before(cancel).ErrorInstead(errors.New("canceled"))
 
 	_, err := te.writeIndexFiles(ctx,
 		newFakeIndexWithEntries(1),
@@ -581,14 +1058,14 @@ func TestInvalid_ForceAdvanceEpoch(t *testing.T) {
 	ctx, cancel := context.WithCancel(testlogging.Context(t))
 	defer cancel()
 
-	err := te.mgr.ForceAdvanceEpoch(ctx)
+	err := te.mgr.forceAdvanceEpoch(ctx)
 	require.ErrorIs(t, err, ctx.Err())
 
 	ctx = testlogging.Context(t)
-	someError := errors.Errorf("failed")
+	someError := errors.New("failed")
 	te.faultyStorage.AddFault(blobtesting.MethodPutBlob).ErrorInstead(someError)
 
-	err = te.mgr.ForceAdvanceEpoch(ctx)
+	err = te.mgr.forceAdvanceEpoch(ctx)
 	require.ErrorIs(t, err, someError)
 }
 
@@ -598,8 +1075,9 @@ func TestInvalid_Cleanup(t *testing.T) {
 	ctx, cancel := context.WithCancel(testlogging.Context(t))
 	cancel()
 
-	err := te.mgr.CleanupSupersededIndexes(ctx)
+	stats, err := te.mgr.CleanupSupersededIndexes(ctx)
 	require.ErrorIs(t, err, ctx.Err())
+	require.Nil(t, stats)
 }
 
 //nolint:thelper
@@ -625,6 +1103,17 @@ func verifySequentialWrites(t *testing.T, te *epochManagerTestEnv) {
 		te.ft.Advance(dt)
 
 		if indexNum%7 == 0 {
+			// Simulate maintenance running trying to update the write epoch and
+			// running compaction. Don't check for errors except on refresh as some
+			// tests inject errors into various functions.
+			require.NoError(t, te.mgr.Refresh(ctx))
+
+			te.mgr.MaybeCompactSingleEpoch(ctx)
+			te.mgr.MaybeAdvanceWriteEpoch(ctx)
+			te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+			te.mgr.CleanupMarkers(ctx)
+			te.mgr.CleanupSupersededIndexes(ctx)
+
 			require.NoError(t, te.mgr.Refresh(ctx))
 		}
 
@@ -635,8 +1124,14 @@ func verifySequentialWrites(t *testing.T, te *epochManagerTestEnv) {
 
 		if indexNum%13 == 0 {
 			ts := te.ft.NowFunc()().Truncate(time.Second)
-			require.NoError(t, te.mgr.AdvanceDeletionWatermark(ctx, ts))
-			require.NoError(t, te.mgr.AdvanceDeletionWatermark(ctx, ts.Add(-time.Second)))
+			advanced, err := te.mgr.AdvanceDeletionWatermark(ctx, ts)
+			require.NoError(t, err)
+			require.True(t, advanced)
+
+			advanced, err = te.mgr.AdvanceDeletionWatermark(ctx, ts.Add(-time.Second))
+			require.NoError(t, err)
+			require.False(t, advanced)
+
 			lastDeletionWatermark = ts
 		}
 	}
@@ -654,7 +1149,7 @@ func verifySequentialWrites(t *testing.T, te *epochManagerTestEnv) {
 func TestIndexEpochManager_Disabled(t *testing.T) {
 	te := newTestEnv(t)
 
-	te.mgr.paramProvider.(parameterProvider).Parameters.Enabled = false
+	testutil.EnsureType[parameterProvider](t, te.mgr.paramProvider).Enabled = false
 
 	_, err := te.mgr.Current(testlogging.Context(t))
 	require.Error(t, err)
@@ -670,6 +1165,624 @@ func TestIndexEpochManager_RefreshContextCanceled(t *testing.T) {
 
 	_, err := te.mgr.Current(ctx)
 	require.ErrorIs(t, err, ctx.Err())
+}
+
+func TestMaybeCompactSingleEpoch_Empty(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	// this should be a no-op
+	stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+
+	require.NoError(t, err)
+	require.Nil(t, stats)
+}
+
+func TestMaybeCompactSingleEpoch_GetParametersError(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	paramsError := errors.New("no parameters error")
+	te.mgr.paramProvider = faultyParamsProvider{err: paramsError}
+
+	stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, paramsError)
+	require.Nil(t, stats)
+}
+
+func TestMaybeCompactSingleEpoch_CompactionError(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+	// Create sufficient indexes blobs and move clock forward to advance epoch.
+	for j := range 4 {
+		for i := range idxCount {
+			if i == idxCount-1 {
+				// Advance the time so that the difference in times for writes will force
+				// new epochs.
+				te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+			}
+
+			te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(i))
+		}
+
+		stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, j+1, stats.CurrentEpoch)
+		require.True(t, stats.WasAdvanced)
+
+		err = te.mgr.Refresh(ctx) // force state refresh
+
+		require.NoError(t, err)
+	}
+
+	compactionError := errors.New("test compaction error")
+	te.mgr.compact = func(context.Context, []blob.ID, blob.ID) error {
+		return compactionError
+	}
+
+	stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, compactionError)
+	require.Nil(t, stats)
+}
+
+func TestMaybeCompactSingleEpoch(t *testing.T) {
+	const epochsToWrite = 5
+
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+
+	var k int
+
+	// Create sufficient indexes blobs and move clock forward to advance current epoch
+	for j := range epochsToWrite {
+		for i := range idxCount {
+			if i == idxCount-1 {
+				// Advance the time so that the difference in times for writes will force
+				// new epochs.
+				te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+			}
+
+			te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(k))
+
+			k++
+		}
+
+		te.verifyCurrentWriteEpoch(t, j)
+
+		stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, j+1, stats.CurrentEpoch)
+		require.True(t, stats.WasAdvanced)
+
+		err = te.mgr.Refresh(ctx) // force state refresh
+
+		require.NoError(t, err)
+		te.verifyCurrentWriteEpoch(t, j+1)
+	}
+
+	cs, err := te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+
+	// no epochs have been compacted, so the compacted set should be empty and
+	// the uncompacted epoch set should have all the epochs
+	require.Empty(t, cs.LongestRangeCheckpointSets)
+	require.Empty(t, cs.SingleEpochCompactionSets)
+
+	// perform single-epoch compaction for settled epochs
+	newestEpochToCompact := cs.lastSettledEpochNumber() + 1
+	for j := range newestEpochToCompact {
+		stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, idxCount, stats.SupersededIndexBlobCount)
+		require.EqualValues(t, j, stats.Epoch)
+
+		err = te.mgr.Refresh(ctx) // force state refresh
+		require.NoError(t, err)
+
+		cs, err = te.mgr.Current(ctx)
+		require.NoError(t, err)
+
+		require.Len(t, cs.SingleEpochCompactionSets, j+1)
+	}
+
+	require.Len(t, cs.SingleEpochCompactionSets, newestEpochToCompact)
+
+	// no more epochs should be compacted at this point
+	stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+	require.NoError(t, err)
+	require.Nil(t, stats)
+
+	err = te.mgr.Refresh(ctx)
+	require.NoError(t, err)
+
+	cs, err = te.mgr.Current(ctx)
+	require.NoError(t, err)
+
+	require.Len(t, cs.SingleEpochCompactionSets, newestEpochToCompact)
+}
+
+// TestMaybeCompactSingleEpoch_SelectsCorrectEpoch checks that, across healthy
+// and inconsistent on-disk layouts, MaybeCompactSingleEpoch picks the oldest
+// settled epoch not already covered by another compacted set, never re-compacts
+// one that is, and runs the compactor exactly once (or not at all for no-ops).
+//
+// Each case models a complete repository, seeding blobs with the same offset
+// convention as TestGetCompleteIndexSet_CoversAllEpochs: range checkpoint 400,
+// single-epoch compaction 100, settled uncompacted 200, unsettled uncompacted
+// 300. Unsettled epochs (writeEpoch-1, writeEpoch) don't affect selection but
+// are seeded for realism; the no-blobs case is the deliberate exception.
+func TestMaybeCompactSingleEpoch_SelectsCorrectEpoch(t *testing.T) {
+	table := []struct {
+		name        string
+		initStorage func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv)
+		// wantEpoch is the epoch expected to be compacted. wantCompaction=false
+		// means no epoch is eligible and MaybeCompactSingleEpoch returns (nil, nil).
+		wantEpoch      int
+		wantCompaction bool
+	}{
+		// --- healthy layouts ---
+		{
+			name: "NoCompactions_PicksOldestSettled",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 0, 4, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 6, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 6)                         // settled <= 4
+			},
+			wantEpoch:      0,
+			wantCompaction: true,
+		},
+		{
+			name: "ContiguousSingleCompactions_PicksNext",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 2, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 6, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 6)                         // settled <= 4
+			},
+			wantEpoch:      3,
+			wantCompaction: true,
+		},
+		{
+			name: "RangeOnly_PicksAfterRange",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 2, 400)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 6, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 6)                         // settled <= 4
+			},
+			wantEpoch:      3,
+			wantCompaction: true,
+		},
+		{
+			name: "GapInSingleCompactions_FillsGap",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 0, 100)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 2, 2, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 1, 1, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 6, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 6)                         // settled <= 4
+			},
+			wantEpoch:      1,
+			wantCompaction: true,
+		},
+		{
+			name: "AllSettledCompacted_NoEligibleEpoch",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 2, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 3, 4, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 4)                         // settled <= 2, all compacted
+			},
+			wantCompaction: false,
+		},
+		// --- inconsistent layouts ---
+		{
+			// A single-epoch compaction exists for the
+			// epoch right after the range (8 = range.hi+1). The next epoch to
+			// compact must skip past it to 9, not re-compact 8.
+			name: "StaleSingleAtRangeBoundary_DoesNotRecompact",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 7, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 8, 8, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 9, 9, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 10, 11, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 11)                          // settled <= 9
+			},
+			wantEpoch:      9,
+			wantCompaction: true,
+		},
+		{
+			// Range checkpoint plus single-epoch compactions for the epoch after
+			// the range (8) and the next one (9). Selection must walk that run
+			// and land on the first truly-uncompacted epoch (10), not re-compact 8.
+			name: "StaleSingleRunAfterRange_SkipsToNextUncompacted",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 7, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 8, 9, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 10, 10, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 11, 12, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 12)                          // settled <= 10
+			},
+			wantEpoch:      10,
+			wantCompaction: true,
+		},
+		{
+			// The shape in which the bug was originally found: a range checkpoint
+			// spans past a gap in the single-epoch compactions, and a single-epoch
+			// compaction also exists right at the range boundary (4 = range.hi+1).
+			// The gap (2, 3) is covered by the range, so selection must skip the
+			// boundary compaction and land on the first uncompacted epoch (5).
+			name: "RangeSpansGapInSingle_PicksAfterBoundarySingle",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 3, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 1, 100)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 4, 4, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 5, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 6, 7, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 7)                         // settled <= 5
+			},
+			wantEpoch:      5,
+			wantCompaction: true,
+		},
+		{
+			// A gap in the single-epoch compactions lies past the end of the
+			// range: range covers 0-3, single compactions are 0-4 and 6-7, so
+			// epoch 5 is the gap. Selection must stop at 5 rather than jumping to
+			// the 6-7 run.
+			name: "GapInSinglePastRange_PicksGap",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 3, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 4, 100)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 6, 7, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 5, 5, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 8, 9, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 9)                         // settled <= 7
+			},
+			wantEpoch:      5,
+			wantCompaction: true,
+		},
+		{
+			// Redundant single-epoch compactions overlap a range that already
+			// covers them, plus a contiguous run after the range. Selection must
+			// walk the run and land on the first truly-uncompacted epoch.
+			name: "RedundantSingleCompactionsOverlapRange_PicksAfterRun",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeRangeCheckpointIndexBlob(ctx, tb, te, 0, 7, 400)
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 9, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 10, 10, 200)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 11, 12, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 12)                          // settled <= 10
+			},
+			wantEpoch:      10,
+			wantCompaction: true,
+		},
+		{
+			// Partial cleanup: epoch 0 is single-compacted but its superseded
+			// uncompacted blobs were never deleted. The leftover blobs must not
+			// cause epoch 0 to be re-compacted; selection moves on to epoch 1.
+			name: "LeftoverUncompactedOnCompactedEpoch_SkipsToNext",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				makeSingleEpochCompactedIndexBlobsForEpochs(ctx, tb, te, 0, 0, 100)
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 0, 3, 200) // includes stale epoch-0 blobs
+				makeUncompactedIndexBlobsForEpochs(ctx, tb, te, 4, 5, 300) // unsettled
+				mustMakeWriteEpoch(ctx, tb, te, 5)                         // settled <= 3
+			},
+			wantEpoch:      1,
+			wantCompaction: true,
+		},
+		{
+			// Degenerate edge state: a non-zero write epoch but no index blobs of
+			// any kind. The oldest uncompacted epoch (0) is settled but has no
+			// uncompacted blobs, so the empty-blobs path makes this a no-op.
+			name: "NonZeroWriteEpoch_NoBlobs_NoOp",
+			initStorage: func(ctx context.Context, tb testing.TB, te *epochManagerTestEnv) {
+				tb.Helper()
+				mustMakeWriteEpoch(ctx, tb, te, 3) // settled <= 1
+			},
+			wantCompaction: false,
+		},
+	}
+
+	for _, test := range table {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := testlogging.Context(t)
+			te := newTestEnv(t)
+
+			test.initStorage(ctx, t, te)
+
+			require.NoError(t, te.mgr.Refresh(ctx), "refreshing epoch manager")
+
+			// Count compaction invocations so no-op cases can assert the
+			// compactor is never called and positive cases that it runs once.
+			var compactions int
+
+			inner := te.mgr.compact
+			te.mgr.compact = func(ctx context.Context, ids []blob.ID, prefix blob.ID) error {
+				compactions++
+				return inner(ctx, ids, prefix)
+			}
+
+			stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+			require.NoError(t, err)
+
+			if !test.wantCompaction {
+				require.Nil(t, stats, "expected no epoch to be compacted")
+				require.Zero(t, compactions, "expected the compactor not to be invoked")
+
+				return
+			}
+
+			require.NotNil(t, stats, "expected an epoch to be compacted")
+			require.EqualValues(t, test.wantEpoch, stats.Epoch)
+			require.Equal(t, 1, compactions, "expected exactly one compaction")
+		})
+	}
+}
+
+func TestMaybeGenerateRangeCheckpoint_Empty(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	// this should be a no-op
+	stats, err := te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+
+	require.NoError(t, err)
+	require.Nil(t, stats)
+}
+
+func TestMaybeGenerateRangeCheckpoint_GetParametersError(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	paramsError := errors.New("no parameters error")
+	te.mgr.paramProvider = faultyParamsProvider{err: paramsError}
+
+	stats, err := te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, paramsError)
+	require.Nil(t, stats)
+}
+
+func TestMaybeGenerateRangeCheckpoint_FailToReadState(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	ctx, cancel := context.WithCancel(ctx)
+
+	cancel()
+
+	stats, err := te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+
+	require.Error(t, err)
+	require.Nil(t, stats)
+}
+
+func TestMaybeGenerateRangeCheckpoint_CompactionError(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	epochsToWrite := p.FullCheckpointFrequency + 3
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+
+	var k int
+
+	// Create sufficient indexes blobs and move clock forward to advance epoch.
+	for j := range epochsToWrite {
+		for i := range idxCount {
+			if i == idxCount-1 {
+				// Advance the time so that the difference in times for writes will force
+				// new epochs.
+				te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+			}
+
+			te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(k))
+
+			k++
+		}
+
+		stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, j+1, stats.CurrentEpoch)
+		require.True(t, stats.WasAdvanced)
+
+		err = te.mgr.Refresh(ctx)
+		require.NoError(t, err)
+	}
+
+	cs, err := te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+
+	compactionError := errors.New("test compaction error")
+	te.mgr.compact = func(context.Context, []blob.ID, blob.ID) error {
+		return compactionError
+	}
+
+	stats, err := te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, compactionError)
+	require.Nil(t, stats)
+}
+
+func TestMaybeGenerateRangeCheckpoint_FromUncompactedEpochs(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	var k int
+
+	epochsToWrite := p.FullCheckpointFrequency + 3
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+	// Create sufficient indexes blobs and move clock forward to advance epoch.
+	for j := range epochsToWrite {
+		for i := range idxCount {
+			if i == idxCount-1 {
+				// Advance the time so that the difference in times for writes will force
+				// new epochs.
+				te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+			}
+
+			te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(k))
+		}
+
+		stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, j+1, stats.CurrentEpoch)
+		require.True(t, stats.WasAdvanced)
+
+		err = te.mgr.Refresh(ctx)
+		require.NoError(t, err)
+	}
+
+	cs, err := te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+	require.Empty(t, cs.LongestRangeCheckpointSets)
+
+	stats, err := te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, stats.RangeMinEpoch)
+	require.EqualValues(t, 8, stats.RangeMaxEpoch)
+
+	err = te.mgr.Refresh(ctx)
+	require.NoError(t, err)
+
+	cs, err = te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+	require.Len(t, cs.LongestRangeCheckpointSets, 1)
+}
+
+func TestMaybeGenerateRangeCheckpoint_FromCompactedEpochs(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	var k int
+
+	epochsToWrite := p.FullCheckpointFrequency + 3
+	idxCount := p.GetEpochAdvanceOnCountThreshold()
+	// Create sufficient indexes blobs and move clock forward to advance epoch.
+	for j := range epochsToWrite {
+		for i := range idxCount {
+			if i == idxCount-1 {
+				// Advance the time so that the difference in times for writes will force
+				// new epochs.
+				te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+			}
+
+			te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(k))
+		}
+
+		stats, err := te.mgr.MaybeAdvanceWriteEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, j+1, stats.CurrentEpoch)
+		require.True(t, stats.WasAdvanced)
+
+		err = te.mgr.Refresh(ctx)
+		require.NoError(t, err)
+	}
+
+	cs, err := te.mgr.Current(ctx)
+	require.NoError(t, err)
+
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+
+	// perform single-epoch compaction for settled epochs
+	newestEpochToCompact := cs.lastSettledEpochNumber() + 1
+	for j := range newestEpochToCompact {
+		stats, err := te.mgr.MaybeCompactSingleEpoch(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, idxCount, stats.SupersededIndexBlobCount)
+		require.EqualValues(t, j, stats.Epoch)
+
+		err = te.mgr.Refresh(ctx) // force state refresh
+		require.NoError(t, err)
+
+		cs, err = te.mgr.Current(ctx)
+		require.NoError(t, err)
+
+		require.Len(t, cs.SingleEpochCompactionSets, j+1)
+	}
+
+	cs, err = te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+	require.Empty(t, cs.LongestRangeCheckpointSets)
+
+	stats, err := te.mgr.MaybeGenerateRangeCheckpoint(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, stats.RangeMinEpoch)
+	require.EqualValues(t, 8, stats.RangeMaxEpoch)
+
+	err = te.mgr.Refresh(ctx)
+	require.NoError(t, err)
+
+	cs, err = te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, epochsToWrite, cs.WriteEpoch)
+	require.Len(t, cs.LongestRangeCheckpointSets, 1)
 }
 
 func TestValidateParameters(t *testing.T) {
@@ -702,7 +1815,7 @@ func TestValidateParameters(t *testing.T) {
 				MinEpochDuration:        1 * time.Hour,
 				EpochRefreshFrequency:   10 * time.Minute,
 				FullCheckpointFrequency: -1,
-			}, "invalid epoch checkpoint frequency",
+			}, "invalid epoch range compaction period",
 		},
 		{
 			Parameters{
@@ -746,8 +1859,125 @@ func TestValidateParameters(t *testing.T) {
 	}
 }
 
-func randomTime(min, max time.Duration) time.Duration {
-	return time.Duration(float64(max-min)*rand.Float64() + float64(min))
+func TestCleanupMarkers_Empty(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	// this should be a no-op
+	stats, err := te.mgr.CleanupMarkers(ctx)
+
+	require.NoError(t, err)
+	require.Nil(t, stats)
+}
+
+func TestCleanupMarkers_GetParametersError(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	paramsError := errors.New("no parameters error")
+	te.mgr.paramProvider = faultyParamsProvider{err: paramsError}
+
+	stats, err := te.mgr.CleanupMarkers(ctx)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, paramsError)
+	require.Nil(t, stats)
+}
+
+func TestCleanupMarkers_FailToReadState(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx, cancel := context.WithCancel(testlogging.Context(t))
+
+	te.ft.Advance(1 * time.Hour) // force state refresh in CleanupMarkers
+
+	cancel()
+
+	stats, err := te.mgr.CleanupMarkers(ctx)
+
+	require.Error(t, err)
+	require.Nil(t, stats)
+}
+
+func TestCleanupMarkers_AvoidCleaningUpSingleEpochMarker(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	te.mgr.forceAdvanceEpoch(ctx)
+	te.ft.Advance(1 * time.Hour)
+
+	require.NoError(t, te.mgr.Refresh(ctx))
+
+	cs, err := te.mgr.Current(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, cs.WriteEpoch)
+
+	stats, err := te.mgr.CleanupMarkers(ctx)
+
+	require.NoError(t, err)
+	require.Nil(t, stats)
+
+	require.NoError(t, te.mgr.Refresh(ctx))
+
+	// is the epoch marker preserved?
+	te.verifyCurrentWriteEpoch(t, 1)
+
+	cs, err = te.mgr.Current(ctx)
+	require.NoError(t, err)
+	require.Len(t, cs.EpochMarkerBlobs, 1)
+}
+
+func TestCleanupMarkers_CleanUpManyMarkers(t *testing.T) {
+	t.Parallel()
+
+	te := newTestEnv(t)
+	ctx := testlogging.Context(t)
+
+	p, err := te.mgr.getParameters(ctx)
+	require.NoError(t, err)
+
+	const epochsToAdvance = 5
+
+	te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(0))
+
+	for i := range epochsToAdvance {
+		te.ft.Advance(p.MinEpochDuration + 1*time.Hour)
+		te.mgr.forceAdvanceEpoch(ctx)
+		te.mustWriteIndexFiles(ctx, t, newFakeIndexWithEntries(i+1))
+	}
+
+	require.NoError(t, te.mgr.Refresh(ctx))
+	te.verifyCurrentWriteEpoch(t, epochsToAdvance)
+
+	cs, err := te.mgr.Current(ctx)
+	require.NoError(t, err)
+	require.Len(t, cs.EpochMarkerBlobs, epochsToAdvance)
+
+	stats, err := te.mgr.CleanupMarkers(ctx)
+	require.NoError(t, err)
+	require.Equal(t, &maintenancestats.CleanupMarkersStats{
+		DeletedEpochMarkerBlobCount: 3,
+		DeletedWatermarkBlobCount:   0,
+	}, stats)
+
+	// is the epoch marker preserved?
+	require.NoError(t, te.mgr.Refresh(ctx))
+	te.verifyCurrentWriteEpoch(t, epochsToAdvance)
+
+	cs, err = te.mgr.Current(ctx)
+	require.NoError(t, err)
+	require.Len(t, cs.EpochMarkerBlobs, 2) // at least 2 epoch markers are kept
+}
+
+func randomTime(minTime, maxTime time.Duration) time.Duration {
+	return time.Duration(float64(maxTime-minTime)*rand.Float64() + float64(minTime))
 }
 
 func (te *epochManagerTestEnv) verifyCompleteIndexSet(ctx context.Context, t *testing.T, maxEpoch int, want *fakeIndex, wantDeletionWatermark time.Time) {
@@ -813,6 +2043,47 @@ type parameterProvider struct {
 	*Parameters
 }
 
-func (p parameterProvider) GetParameters() (*Parameters, error) {
+func (p parameterProvider) GetParameters(ctx context.Context) (*Parameters, error) {
 	return p.Parameters, nil
+}
+
+// forceAdvanceEpoch advances current epoch unconditionally.
+func (e *Manager) forceAdvanceEpoch(ctx context.Context) error {
+	cs, err := e.committedState(ctx, 0)
+	if err != nil {
+		return err
+	}
+
+	e.Invalidate()
+
+	if err := e.advanceEpochMarker(ctx, cs); err != nil {
+		return errors.Wrap(err, "error advancing epoch")
+	}
+
+	return nil
+}
+
+func (te *epochManagerTestEnv) verifyCurrentWriteEpoch(t *testing.T, expectedEpoch int) {
+	t.Helper()
+
+	// load current epoch directly from index blobs in the backend storage
+	cs := CurrentSnapshot{
+		WriteEpoch:                0,
+		EpochStartTime:            map[int]time.Time{},
+		UncompactedEpochSets:      map[int][]blob.Metadata{},
+		SingleEpochCompactionSets: map[int][]blob.Metadata{},
+	}
+
+	ctx := testlogging.Context(t)
+	err := te.mgr.loadWriteEpoch(ctx, &cs)
+
+	require.NoError(t, err)
+	require.Equal(t, expectedEpoch, cs.WriteEpoch)
+
+	// check current epoch via the epoch manager, this may or may not cause
+	// a refresh from storage.
+	cs, err = te.mgr.Current(ctx)
+
+	require.NoError(t, err)
+	require.Equal(t, expectedEpoch, cs.WriteEpoch)
 }
