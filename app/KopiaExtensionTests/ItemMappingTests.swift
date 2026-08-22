@@ -14,9 +14,10 @@ final class ItemMappingTests: XCTestCase {
     private func ffi(id: String = "i1", parent: String = "root", name: String = "file.txt",
                      type: String = "f", size: Int64 = 10,
                      modTime: Date = Date(timeIntervalSince1970: 1_000_000),
-                     dirty: Bool? = nil, uploading: Bool? = nil, version: String = "v1") -> FFIItem {
+                     dirty: Bool? = nil, uploading: Bool? = nil, version: String = "v1",
+                     underGit: Bool? = nil) -> FFIItem {
         FFIItem(id: id, parent: parent, name: name, type: type, size: size, modTime: modTime,
-                dirty: dirty, uploading: uploading, version: version)
+                dirty: dirty, uploading: uploading, version: version, underGit: underGit)
     }
 
     // MARK: contentType
