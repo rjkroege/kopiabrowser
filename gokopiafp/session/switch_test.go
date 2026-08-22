@@ -24,7 +24,7 @@ import (
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
-	"github.com/kopia/kopia/snapshot/snapshotfs"
+	"github.com/kopia/kopia/snapshot/upload"
 )
 
 // buildRepo creates a fresh filesystem-backed kopia repository holding one
@@ -107,7 +107,7 @@ func buildRepo(t *testing.T, files map[string]string) (configPath, source, passw
 				return err
 			}
 
-			man, err := snapshotfs.NewUploader(w).Upload(ctx, ent, policyTree, si)
+			man, err := upload.NewUploader(w).Upload(ctx, ent, policyTree, si)
 			if err != nil {
 				return err
 			}

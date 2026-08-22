@@ -283,6 +283,15 @@ func (l *cleanSymlink) Readlink(ctx context.Context) (string, error) {
 	return sym.Readlink(ctx) //nolint:wrapcheck
 }
 
+func (l *cleanSymlink) Resolve(ctx context.Context) (fs.Entry, error) {
+	sym, ok := snapshotfs.EntryFromDirEntry(l.ov.rep, l.de).(fs.Symlink)
+	if !ok {
+		return nil, errors.Errorf("clean entry %q is not a symlink", l.de.Name)
+	}
+
+	return sym.Resolve(ctx) //nolint:wrapcheck
+}
+
 var _ fs.Symlink = (*cleanSymlink)(nil)
 
 // dirtyFile reads modified/new content from the delta area.

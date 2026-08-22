@@ -12,7 +12,7 @@ import (
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
-	"github.com/kopia/kopia/snapshot/snapshotfs"
+	"github.com/kopia/kopia/snapshot/upload"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
@@ -80,7 +80,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 				return errors.Wrap(perr, "loading policy tree")
 			}
 
-			u := snapshotfs.NewUploader(w)
+			u := upload.NewUploader(w)
 
 			man, perr = u.Upload(ctx, root, policyTree, si)
 			if perr != nil {
