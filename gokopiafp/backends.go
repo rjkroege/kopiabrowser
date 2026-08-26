@@ -19,6 +19,7 @@ package gokopiafp
 
 import (
 	_ "github.com/kopia/kopia/repo/blob/b2"
+	_ "github.com/kopia/kopia/repo/blob/cdnread"
 	_ "github.com/kopia/kopia/repo/blob/filesystem"
 	_ "github.com/kopia/kopia/repo/blob/rclone"
 	_ "github.com/kopia/kopia/repo/blob/s3"
