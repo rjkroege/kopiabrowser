@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: bug
 created: 2026-08-05
-updated: 2026-08-12
+updated: 2026-08-25
 tags: [fileproviderd, reconciliation, investigation]
 ---
 
@@ -108,3 +108,26 @@ Cross-references: [[005-dir-enumerate-cache]] and
 that came out of storms in this same family.
 [[009-verify-domain-broken-after-restart]] is a later, related incident on
 the same domain.
+
+**Live data point, 2026-08-25** (on `org.liqui.kopiabrowser.provider`, not
+`KopiaBrowser-verify` — the production domain, not the throwaway one): this
+domain's `fileproviderd` instance has been running continuously since
+2026-08-18 11:07 (the app-group `domains/` dir for this domain also dates to
+2026-08-18 11:12, so this is the same reconciliation episode, not a fresh
+one) — **7 days**, not the ~11-hour documented-precedent duration, still not
+settled: `reconciliation (N entries)` climbed 74,993 → 79,910 over a
+~6-minute observation window today, `stream reset: no` throughout. This
+answers Q3 partially in the "genuinely slow progress against something"
+direction, not network-bound: the `…: database` dispatch-queue thread's CPU
+is spent in real local SQLite b-tree traversal/pread against
+`fileproviderd`'s own tracking DB, and the matching `extension-stderr.log`
+window shows sustained ~25 `item.get`/sec into our extension the whole time
+(see [[006-item-get-dominates-storm-call-volume]]'s same-day update) — i.e.
+this is the item.get-dominated storm shape from 006, just running far longer
+than any previously-documented instance, on a domain roughly an order of
+magnitude larger (~75-80k items) than the ~100k-item precedent runbook.md §0
+cites an ~11-hour settle time for. Not yet distinguished whether "far
+larger domain + same per-item cost" alone explains a 7-day (vs 11-hour) tail,
+or whether something is actively preventing convergence the way it did in
+the 2026-08-05 incident above. `nettop` correlation (Q3's suggested next
+step) still not done.

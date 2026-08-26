@@ -5,7 +5,7 @@ status: done
 priority: medium
 type: refactor
 created: 2026-08-22
-updated: 2026-08-22
+updated: 2026-08-23
 tags: [kopia-subtree, dependency-refresh]
 ---
 
@@ -31,7 +31,18 @@ rebased, so the original subtree split-point commit
 `git subtree pull` was therefore not viable (no shared history to diff
 against). Since `kopia/` had zero local patches to preserve, the freshen was
 done as a wholesale content replace instead, matching the original one-shot
-vendoring style.
+vendoring style. **Empirically verified, not just inferred**: ran
+`git subtree pull --prefix=kopia /Users/rjkroege/tools/_builds/kopia
+localisms` in a disposable scratch clone (never touched the real repo) —
+it produced `CONFLICT (add/add)` on every file both trees happened to
+share, because with no shared history git has no basis to tell "same file"
+from "same path, unrelated content." Confirms this wasn't a stylistic
+choice: `git subtree` genuinely cannot do an incremental update once its
+source branch has been rebased past the recorded split point. So this was,
+plainly, a re-vendor rather than a subtree pull — and carries no
+`git-subtree-split:` trailer, so it doesn't restore subtree-pull viability
+either; that would require the `_builds/kopia` side to stop rebasing
+`localisms` (or cut a fresh branch merged forward from here).
 
 ## Task
 
@@ -71,14 +82,55 @@ vendoring style.
    a rerun and an uncached `-count=1` run both passed clean, not a real
    flake).
 
-Deliberately **not run this session**: `make app` / `make release`. The
-KopiaBrowser app + Provider extension were confirmed running (`ps aux`)
-throughout — per runbook.md §0 ("Picking up a code change in the running
-extension"), even a plain rebuild while the extension is running has
-triggered a full stream reset before, not just a hard kill. `make libkopiafp`
-only writes `build/libkopiafp.a`, a path the running process doesn't touch,
-so it was safe; `make app` overwrites `app/build/Debug/KopiaBrowser.app` in
-place, which was not attempted here.
+6. Committed as three separate commits, per design.md §Q12's "kopia subtree
+   changes always committed separately from main-tree commits": `ed8f7f5f`
+   (kopia/ only), `aac81698` (the two API-compat fixes above + this file),
+   `73662f87` (see below).
+7. Full build + test + live restart, done as an explicit follow-up once it
+   was safe to touch the running extension:
+   - Checked for pending un-snapshotted work first. `store.bbolt` itself
+     couldn't be read directly (`gokopiafp/store/store.go`'s `Store.Open`
+     holds a persistent, non-`ReadOnly` `bolt.Open` — an exclusive flock for
+     the entire mount lifetime, not just per-transaction — so `kvdump`
+     structurally cannot open it while a domain is mounted; confirmed via 5
+     consecutive `kvdump` timeouts, not a fluke). Used the extension log
+     instead: last `stats snapshot` event was 12h prior with nothing since,
+     `delta/` leftovers were static and 2 days stale — no evidence of
+     pending dirty work, and even a crash would be safe regardless (delta
+     content is durable on disk, recovered by the reconcile-on-open pass
+     per runbook.md §4).
+   - Quit the app gracefully (`osascript ... quit`, never `kill -9`); the
+     `Provider.appex` process stays alive independently (system-managed,
+     expected) until an explicit reload.
+   - `make app` (Debug build, Go archive + Xcode) — succeeded.
+   - `make test` — green (same as the earlier gokopiafp-only run).
+   - `make test-swift` surfaced a **third, unrelated** pre-existing break:
+     `EvictionSafetyTests.swift`, `ItemMappingTests.swift`, and
+     `ExtensionTests.swift` all construct `FFIItem` by hand and none had
+     been updated when `underGit` was added to `FFIItem.init` back in
+     `a12fdfac` (prompts/049) — nothing to do with this session's kopia
+     work, just latent breakage nobody had hit because `make test-swift`
+     hadn't been run since. Fixed (threaded a default `nil`/`false` through,
+     matching the existing optional-flag style) and committed separately as
+     `73662f87`. Reran: 104/104 Swift tests pass.
+   - Relaunched with `open KopiaBrowser.app --args --reload-domains`
+     (`DomainModel.reloadExtension` — disconnect/reconnect, tells
+     fileproviderd the extension is going away on purpose). Old
+     `Provider.appex` process exited cleanly; new one came up immediately.
+8. Storm-regression watch: used the `Monitor` tool with the long-run
+   pattern from `prompts/skills-reconciliation-monitoring.md` (25 min
+   `fileproviderctl dump` cadence against the live `Archive` domain,
+   `3F087B9B-21C7-4078-A3F8-C3601C79A6D4`) for **~13 hours** post-restart.
+   Result: `stream reset` flag — initially `yes` but pinned to the app-quit
+   timestamp, not advancing — flipped to `no` on the 4th check and stayed
+   there for the rest of the watch. Reconciliation count was flat for the
+   first ~11 hours (fully idle domain overnight), then one real activity
+   burst (+913 over two ticks, confirmed via the extension log as ordinary
+   `item.get`/`dir.enumerate` browsing traffic, not a bulk op) that settled
+   straight back to flat within one check — the textbook benign-spike shape
+   per that skill file's checklist. `itemNotFound` throttled (🛑) count
+   never moved off the documented benign floor of 1 the entire watch. User
+   confirmed this as sufficient; monitor stopped by request.
 
 ## Acceptance criteria
 
@@ -89,9 +141,12 @@ place, which was not attempted here.
       deletion: a stale `.gometalinter.json`, expected upstream cleanup).
 - [x] `go build ./...`, `go vet ./...`, `make libkopiafp` clean.
 - [x] `go test ./... -count=1` green across every gokopiafp package.
-- [ ] `make app` / `make test-swift` / live-extension reload — **not done
-      this session**, deliberately, because the extension was running. Do
-      this as a follow-up next time the app can be safely quit first.
+- [x] `make app` / `make test-swift` (104/104) / graceful live-extension
+      reload — done as the follow-up, once the app was safely quit first.
+- [x] Post-restart reconciliation-storm regression check: ~13h `Monitor`
+      watch, no storm signal, `stream reset` settled to `no`, one real
+      activity burst handled cleanly. 046/047's fix holds under the
+      freshened kopia tree.
 
 ## Notes
 
@@ -103,3 +158,13 @@ place, which was not attempted here.
   fix-forward-on-build-errors procedure applies; `git subtree pull` is not
   usable against that branch as long as it keeps getting rebased (no stable
   shared history with what's already split into this repo).
+- Four commits total: `ed8f7f5f` (kopia/ subtree), `aac81698` (gokopiafp
+  API-compat fixes + this file), `73662f87` (unrelated pre-existing Swift
+  `underGit` test breakage, fixed because it blocked a clean
+  `make test-swift`).
+- `gokopiafp/cmd/kvdump`'s runbook.md §4 description ("read-only; safe
+  against a live domain") is accurate about safety but not availability —
+  worth a runbook clarification that it will reliably time out for the
+  whole time a domain is mounted, by design, not just under contention.
+  Not fixed here; flagging for whoever next reaches for `kvdump` against a
+  live mount expecting it to just work.

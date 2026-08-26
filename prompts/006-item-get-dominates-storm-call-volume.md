@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: research
 created: 2026-08-11
-updated: 2026-08-12
+updated: 2026-08-25
 tags: [performance, reconciliation, investigation]
 ---
 
@@ -61,3 +61,21 @@ storm should be profiled with this question specifically in mind, not just
 re-observed the same way. Cross-reference: [[019-fileproviderd-runs-forever]]
 covers the broader "why does reconciliation not converge" investigation this
 finding is a data point for.
+
+**Reproduced live, 2026-08-25** (routine "why is fileproviderd busy" check,
+not a deliberate reproduction): `org.liqui.kopiabrowser.provider`
+(~75-80k total items per the domain's Spotlight indexable count),
+`fileproviderctl dump` showed `stream reset: no` (not a full storm) but
+`reconciliation (N entries)` climbing steadily — 74,993 → 79,910 across a
+~6-minute window — while `fileproviderd`'s per-domain `…: database` serial
+dispatch-queue thread sampled at ~100% duty cycle doing genuine `sqlite3_step`
+work (real `pread`s, not a spin loop; `sample 1081 5` confirms the "real work"
+shape from `prompts/skills-reconciliation-monitoring.md`). A 20 s window of
+`extension-stderr.log` during this: **498 `item.get` vs 14 `dir.enumerate`
+(all `source:"repo"`, zero `source:"cache"`)** — same ~35:1-and-up skew as
+the original 23,947:3,314 finding, still with zero cache hits, confirming
+[[005-dir-enumerate-cache]]'s cache is structurally irrelevant to this
+storm shape (its hit path never even engages) and this issue's root cause is
+still unfixed three commits after 005/047 landed. Not yet re-run with the
+store-lock-contention-vs-`fileproviderd`-pacing split this issue's Task asks
+for — that profiling step is still open.

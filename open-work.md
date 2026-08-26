@@ -22,6 +22,31 @@ downgraded from urgent) and
 separate, still-live `.snapshots` materialization bug found during this
 same watch, unaffected by the storm fix).
 
+## Update 2026-08-25: "downgraded from urgent" was wrong — 048 is next
+
+A live "why is fileproviderd working so hard" check on the production
+domain (`org.liqui.kopiabrowser.provider`) found: no stream reset, but
+reconciliation climbing (74,993 → 79,910 in 6 min), `item.get` dominating
+`dir.enumerate` (498:14 in a 20s window, the [[006-item-get-dominates-storm-call-volume]]
+shape), and whole-log totals (1.38M `item.get`, 547K live-repo
+`dir.enumerate` misses vs 84K cache hits, 10.9M store writes) that dwarf the
+domain's ~75k Spotlight-*indexable* item count — because that count
+excludes everything under `.git` (`isNotIndexable`), i.e. it undercounts the
+real tree size by exactly the git-annex content already diagnosed here as
+the dominant cost. `poll` events confirmed the repo itself is static
+(`added:0, removed:0` every 15 min) — this is pure item-count scale, not
+churn. Full writeup: [[006]]'s and [[019-fileproviderd-runs-forever]]'s
+2026-08-25 notes; a previously-unfiled side issue (permanent `update-item`/
+itemNotFound retries on the `.metadata_never_index` sentinels themselves)
+is now [[058-metadata-never-index-update-item-retry-storm]].
+
+**Next step: fix 048.** 049/053's sentinel tactics are confirmed-shipped but,
+per their own write-ups, only ever reduced Spotlight's follow-on content
+analysis — never the enumeration cost, which is what's dominating today.
+048 (`.snapshots/` off-by-default, explicit separate domain) is the only
+proposed fix that actually shrinks the walked item count, and it's still
+`status: backlog`. Recommend picking it up before 050/051/052/054.
+
 ---
 
 **Read this first if picking up after a reboot or a fresh session.** Working
@@ -246,11 +271,14 @@ from 049 if picking up housekeeping later.
   redownload pattern found live 2026-08-17).
 - **051** (low, follow-up to 050) — skip indexing/prefetch for
   `.kopiaignore`-excluded files.
-- **048** (high) — make `.snapshots/` off-by-default / separate domain.
-  Bigger structural fix; note from 2026-08-17 investigation that the *live*
-  tree's own git-annex content turned out to matter at least as much as
-  `.snapshots`, so 048 alone wouldn't have been sufficient even before
-  today's live-tree sentinel fix.
+- **048** (high — **NEXT, per 2026-08-25 update above**) — make
+  `.snapshots/` off-by-default / separate domain. Bigger structural fix;
+  note from 2026-08-17 investigation that the *live* tree's own git-annex
+  content turned out to matter at least as much as `.snapshots`, so 048
+  alone wouldn't have been sufficient even before today's live-tree
+  sentinel fix — but 049/053's sentinel-only mitigations, now confirmed
+  live, don't touch the enumeration-cost root cause either, and 048 is the
+  only proposed fix that would.
 - **054** (high, NEW 2026-08-18) — alternative to 048: delete `.snapshots/`
   entirely, replace with an on-demand "Restore from…" that mounts one
   chosen manifest as its own ephemeral read-only domain. Written up after
