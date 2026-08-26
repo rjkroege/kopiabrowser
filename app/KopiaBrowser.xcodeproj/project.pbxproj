@@ -10,6 +10,7 @@
 		AB0000000000000000000301 /* KopiaBrowserApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000101; };
 		AB0000000000000000000302 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000102; };
 		AB0000000000000000000303 /* DomainModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000103; };
+		AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011D; };
 		AB0000000000000000000326 /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
 		AB0000000000000000000327 /* DomainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010F; };
 		AB0000000000000000000306 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
@@ -106,6 +107,7 @@
 		AB0000000000000000000101 /* KopiaBrowserApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KopiaBrowserApp.swift; sourceTree = "<group>"; };
 		AB0000000000000000000102 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000103 /* DomainModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainModel.swift; sourceTree = "<group>"; };
+		AB000000000000000000011D /* SnapshotPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotPickerView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000104 /* CredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStore.swift; sourceTree = "<group>"; };
 		AB0000000000000000000105 /* KopiaBrowser.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = KopiaBrowser.entitlements; sourceTree = "<group>"; };
 		AB0000000000000000000106 /* SharedConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedConstants.swift; sourceTree = "<group>"; };
@@ -201,6 +203,7 @@
 				AB0000000000000000000101 /* KopiaBrowserApp.swift */,
 				AB0000000000000000000102 /* ContentView.swift */,
 				AB0000000000000000000103 /* DomainModel.swift */,
+				AB000000000000000000011D /* SnapshotPickerView.swift */,
 				AB0000000000000000000111 /* Assets.xcassets */,
 				AB0000000000000000000105 /* KopiaBrowser.entitlements */,
 			);
@@ -437,6 +440,7 @@
 				AB0000000000000000000301 /* KopiaBrowserApp.swift in Sources */,
 				AB0000000000000000000302 /* ContentView.swift in Sources */,
 				AB0000000000000000000303 /* DomainModel.swift in Sources */,
+				AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

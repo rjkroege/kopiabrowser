@@ -2,6 +2,12 @@ import FileProvider
 import KopiaExtension
 import SwiftUI
 
+extension Notification.Name {
+    /// Posted by the File menu's "Pick Backing Repository…" command; ContentView
+    /// observes it to open the same sheet as the toolbar "Connect…" button.
+    static let pickBackingRepository = Notification.Name("org.liqui.kopiabrowser.pickBackingRepository")
+}
+
 @main
 struct KopiaBrowserApp: App {
     @StateObject private var model = DomainModel()
@@ -149,5 +155,12 @@ struct KopiaBrowserApp: App {
             ContentView()
         }
         .windowResizability(.contentSize)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Pick Backing Repository…") {
+                    NotificationCenter.default.post(name: .pickBackingRepository, object: nil)
+                }
+            }
+        }
     }
 }
