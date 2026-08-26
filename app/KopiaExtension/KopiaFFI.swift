@@ -233,6 +233,29 @@ public struct SnapshotListResult: Decodable {
     public let manifests: [ManifestOut]
 }
 
+/// One distinct source found anywhere in the repository (mirrors
+/// gokopiafp/session/ops.go's opRepoSources sourceOut) — the picker's data
+/// source for discovering sources that don't have a domain yet (prompts/054).
+public struct SourceOut: Decodable, Identifiable {
+    public let source: String
+    public let latestSnapshot: Date
+    public var id: String { source }
+}
+
+public struct RepoSourcesResult: Decodable {
+    public let sources: [SourceOut]
+}
+
+public struct RepoSourcesArgs: Encodable {
+    public var configPath: String
+    public var password: String
+
+    public init(configPath: String, password: String) {
+        self.configPath = configPath
+        self.password = password
+    }
+}
+
 public struct RepoConnectArgs: Encodable {
     public var configPath: String
     public var password: String

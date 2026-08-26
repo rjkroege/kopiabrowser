@@ -234,6 +234,58 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 	return okResponse(map[string]any{"ok": true})
 }
 
+// opRepoSources lists the distinct snapshot sources present anywhere in the
+// repository, each with its latest snapshot's start time — the picker's data
+// source for discovering sources that don't have a domain yet (prompts/054),
+// not just ones already mounted. Needs no open session: like repo.validate,
+// it opens its own throwaway repo handle and closes it before returning.
+func (m *Manager) opRepoSources(ctx context.Context, args json.RawMessage) []byte {
+	var a struct {
+		ConfigPath string `json:"configPath"`
+		Password   string `json:"password"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errResponse(CodeInvalidRequest, "decoding repo.sources args: %v", err)
+	}
+
+	if a.ConfigPath == "" || a.Password == "" {
+		return errResponse(CodeInvalidRequest, "repo.sources needs configPath and password")
+	}
+
+	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	if err != nil {
+		return errResponse(openErrorCode(err), "opening repository: %v", err)
+	}
+	defer r.Close(ctx) //nolint:errcheck
+
+	infos, err := r.ListSnapshotManifests(ctx, "")
+	if err != nil {
+		return errResponse(CodeOpFailed, "listing sources: %v", err)
+	}
+
+	type sourceOut struct {
+		Source         string    `json:"source"`
+		LatestSnapshot time.Time `json:"latestSnapshot"`
+	}
+
+	latest := map[string]time.Time{}
+	for _, info := range infos {
+		if info.StartTime.After(latest[info.Source]) {
+			latest[info.Source] = info.StartTime
+		}
+	}
+
+	out := make([]sourceOut, 0, len(latest))
+	for src, t := range latest {
+		out = append(out, sourceOut{Source: src, LatestSnapshot: t})
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
+
+	return okResponse(map[string]any{"sources": out})
+}
+
 // availableSources returns the distinct snapshot sources (user@host:path) that
 // actually exist in the repository, sorted. Used purely for diagnostics when a
 // requested source has no snapshot, so the log can point at the real source

@@ -515,6 +515,21 @@ final class DomainModel: ObservableObject {
         return list.manifests
     }
 
+    /// Lists every distinct source that exists anywhere in the attached
+    /// repository, mounted or not — the picker's discovery mechanism
+    /// (prompts/054), so sources without a domain yet are still browsable.
+    func listSources() async throws -> [SourceOut] {
+        guard let configURL = Shared.kopiaConfigPath,
+              let password = CredentialStore.password(account: configURL.path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
+        }
+
+        let result: RepoSourcesResult = try KopiaFFI.call(
+            op: "repo.sources", args: RepoSourcesArgs(configPath: configURL.path, password: password))
+
+        return result.sources
+    }
+
     func removeDomain(_ config: DomainConfig) {
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),

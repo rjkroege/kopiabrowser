@@ -1,11 +1,12 @@
-// Picker for prompts/054: a tree of the app's domains (sources) with their
-// snapshot history nested underneath, replacing both the `.snapshots/<ts>/`
-// virtual subtree and the old always-visible "Domains" management section.
-// Each domain row is a real DomainConfig (KopiaBrowser/DomainModel.swift);
-// its r/w toggle adds/removes an ordinary mutable-top domain for that source,
-// and each snapshot row's r/o toggle adds/removes a domain pinned to that
-// manifest ("Restore from…", DomainModel.addRestoreDomain). It is now the
-// app's whole window content (ContentView), not a tab.
+// Picker for prompts/054: a tree of every source in the connected
+// repository — discovered live via DomainModel.listSources, not just ones
+// already mounted — with their snapshot history nested underneath. Replaces
+// both the `.snapshots/<ts>/` virtual subtree and the old always-visible
+// "Domains" management section. A source's r/w toggle adds/removes an
+// ordinary mutable-top domain for it; each snapshot row's r/o toggle
+// adds/removes a domain pinned to that manifest ("Restore from…",
+// DomainModel.addRestoreDomain). It is now the app's whole window content
+// (ContentView), not a tab.
 
 import KopiaExtension
 import SwiftUI
@@ -13,21 +14,49 @@ import SwiftUI
 struct SnapshotPickerView: View {
     @ObservedObject var model: DomainModel
 
+    /// One row: a source, discovered from the repository or from an
+    /// existing domain (or both — `config` is set whenever a non-pinned
+    /// domain already exists for it).
+    private struct PickerSource: Identifiable {
+        let source: String
+        var config: DomainConfig?
+        var id: String { source }
+
+        var displayName: String {
+            config?.displayName ?? SnapshotPickerView.defaultMountName(for: source)
+        }
+    }
+
     @State private var searchText = ""
     @State private var expanded: Set<String> = []
 
-    /// Snapshot lists fetched lazily per domain (keyed by DomainConfig.id) via
-    /// DomainModel.listSnapshots, cached so re-expanding doesn't re-fetch.
-    @State private var snapshotsByDomain: [String: [ManifestOut]] = [:]
-    @State private var loadErrorByDomain: [String: String] = [:]
-    @State private var loadingDomainIDs: Set<String> = []
+    /// All sources found in the connected repository, fetched once via
+    /// DomainModel.listSources — the discovery half of the picker (rows for
+    /// sources with no domain yet, not only already-mounted ones).
+    @State private var repoSources: [SourceOut] = []
+    @State private var sourcesLoadError: String?
+    @State private var loadingSources = false
 
-    /// Editable r/w mount name per domain, defaulted from the source's last
-    /// path component; only overridden once the user edits it.
+    /// Snapshot lists fetched lazily per source via DomainModel.listSnapshots,
+    /// cached so re-expanding doesn't re-fetch.
+    @State private var snapshotsBySource: [String: [ManifestOut]] = [:]
+    @State private var loadErrorBySource: [String: String] = [:]
+    @State private var loadingSourceIDs: Set<String> = []
+
+    /// Editable r/w mount name per source; only overridden once the user edits it.
     @State private var mountNames: [String: String] = [:]
 
-    private var sourceDomains: [DomainConfig] {
-        model.domains.filter { $0.pinnedManifestID == nil }
+    private var pickerSources: [PickerSource] {
+        var bySource: [String: PickerSource] = [:]
+
+        for src in repoSources {
+            bySource[src.source] = PickerSource(source: src.source, config: nil)
+        }
+        for cfg in model.domains where cfg.pinnedManifestID == nil {
+            bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg)
+        }
+
+        return bySource.values.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
     var body: some View {
@@ -35,10 +64,10 @@ struct SnapshotPickerView: View {
             searchField
 
             List {
-                ForEach(filteredDomains) { domain in
-                    domainRow(domain)
-                    if isExpanded(domain.id) {
-                        snapshotRows(for: domain)
+                ForEach(filteredSources) { row in
+                    sourceRow(row)
+                    if isExpanded(row.id) {
+                        snapshotRows(for: row)
                     }
                 }
             }
@@ -46,25 +75,50 @@ struct SnapshotPickerView: View {
             .scrollContentBackground(.hidden)
             .background(Color.white)
 
-            if sourceDomains.isEmpty {
-                Text("No domains yet — Connect a repository, then add one from its config.")
+            if loadingSources {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Loading sources…").font(.callout).foregroundStyle(.secondary)
+                }
+                .padding()
+            } else if let error = sourcesLoadError {
+                Text("Couldn't load sources: \(error)")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding()
+            } else if pickerSources.isEmpty {
+                Text("No sources yet — Connect a repository with at least one snapshot.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding()
-            } else if filteredDomains.isEmpty {
-                Text("No domains match “\(searchText)”")
+            } else if filteredSources.isEmpty {
+                Text("No sources match “\(searchText)”")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding()
             }
         }
         .background(Color.white)
+        .task(id: model.hasRepository) {
+            if model.hasRepository { await loadSources() }
+        }
+    }
+
+    private func loadSources() async {
+        loadingSources = true
+        sourcesLoadError = nil
+        defer { loadingSources = false }
+
+        do {
+            repoSources = try await model.listSources()
+        } catch {
+            sourcesLoadError = error.localizedDescription
+        }
     }
 
     private var searchField: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search domains", text: $searchText)
+            TextField("Search sources", text: $searchText)
                 .textFieldStyle(.plain)
             if !searchText.isEmpty {
                 Button {
@@ -81,66 +135,66 @@ struct SnapshotPickerView: View {
         .padding([.horizontal, .top])
     }
 
-    /// Domains auto-expand while a search is active; manual expand/collapse
+    /// Sources auto-expand while a search is active; manual expand/collapse
     /// state is kept separately so it survives clearing the search.
     private func isExpanded(_ id: String) -> Bool {
         !searchText.isEmpty || expanded.contains(id)
     }
 
-    private func toggleExpanded(_ domain: DomainConfig) {
-        if expanded.contains(domain.id) {
-            expanded.remove(domain.id)
+    private func toggleExpanded(_ row: PickerSource) {
+        if expanded.contains(row.id) {
+            expanded.remove(row.id)
         } else {
-            expanded.insert(domain.id)
-            loadSnapshotsIfNeeded(domain)
+            expanded.insert(row.id)
+            loadSnapshotsIfNeeded(row)
         }
     }
 
-    private var filteredDomains: [DomainConfig] {
-        guard !searchText.isEmpty else { return sourceDomains }
+    private var filteredSources: [PickerSource] {
+        guard !searchText.isEmpty else { return pickerSources }
         let q = searchText.lowercased()
 
-        return sourceDomains.filter {
+        return pickerSources.filter {
             $0.displayName.lowercased().contains(q) || $0.source.lowercased().contains(q)
         }
     }
 
-    private func loadSnapshotsIfNeeded(_ domain: DomainConfig) {
-        guard snapshotsByDomain[domain.id] == nil, !loadingDomainIDs.contains(domain.id) else { return }
+    private func loadSnapshotsIfNeeded(_ row: PickerSource) {
+        guard snapshotsBySource[row.id] == nil, !loadingSourceIDs.contains(row.id) else { return }
 
-        loadingDomainIDs.insert(domain.id)
-        loadErrorByDomain[domain.id] = nil
+        loadingSourceIDs.insert(row.id)
+        loadErrorBySource[row.id] = nil
 
         Task { @MainActor in
-            defer { loadingDomainIDs.remove(domain.id) }
+            defer { loadingSourceIDs.remove(row.id) }
             do {
-                let manifests = try await model.listSnapshots(source: domain.source)
-                snapshotsByDomain[domain.id] = manifests.sorted { $0.startTime > $1.startTime }
+                let manifests = try await model.listSnapshots(source: row.source)
+                snapshotsBySource[row.id] = manifests.sorted { $0.startTime > $1.startTime }
             } catch {
-                loadErrorByDomain[domain.id] = error.localizedDescription
+                loadErrorBySource[row.id] = error.localizedDescription
             }
         }
     }
 
     @ViewBuilder
-    private func snapshotRows(for domain: DomainConfig) -> some View {
-        if loadingDomainIDs.contains(domain.id) {
+    private func snapshotRows(for row: PickerSource) -> some View {
+        if loadingSourceIDs.contains(row.id) {
             HStack {
                 ProgressView().controlSize(.small)
                 Text("Loading snapshots…").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.leading, 28)
-        } else if let error = loadErrorByDomain[domain.id] {
+        } else if let error = loadErrorBySource[row.id] {
             Text("Couldn't load snapshots: \(error)")
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.leading, 28)
         } else {
-            let snapshots = snapshotsByDomain[domain.id] ?? []
+            let snapshots = snapshotsBySource[row.id] ?? []
             if snapshots.isEmpty {
                 Text("No snapshots yet").font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
             } else {
                 ForEach(snapshots) { snapshot in
-                    snapshotRow(snapshot, domain: domain)
+                    snapshotRow(snapshot, row: row)
                 }
             }
         }
@@ -149,13 +203,13 @@ struct SnapshotPickerView: View {
     /// Hand-rolled disclosure chevron rather than `DisclosureGroup`'s built-in
     /// one: it needs a precise nudge to line up with the drive icon's centre,
     /// which isn't reachable through DisclosureGroup's public API.
-    private func domainRow(_ domain: DomainConfig) -> some View {
+    private func sourceRow(_ row: PickerSource) -> some View {
         HStack {
             Button {
-                toggleExpanded(domain)
+                toggleExpanded(row)
             } label: {
                 Image(systemName: "chevron.right")
-                    .rotationEffect(.degrees(isExpanded(domain.id) ? 90 : 0))
+                    .rotationEffect(.degrees(isExpanded(row.id) ? 90 : 0))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 12)
@@ -166,26 +220,26 @@ struct SnapshotPickerView: View {
             Image(systemName: "externaldrive.fill")
             VStack(alignment: .leading) {
                 HStack(spacing: 4) {
-                    Text(domain.displayName).bold()
+                    Text(row.displayName).bold()
                     Text("read/write")
                         .italic()
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-                Text(domain.source).font(.caption).foregroundStyle(.secondary)
+                Text(row.source).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            TextField("Mount name", text: mountNameBinding(domain))
+            TextField("Mount name", text: mountNameBinding(row))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 200)
-            Toggle("Mount read-write", isOn: readWriteBinding(domain))
+            Toggle("Mount read-write", isOn: readWriteBinding(row))
                 .toggleStyle(.switch)
                 .labelsHidden()
         }
         .padding(.vertical, 2)
     }
 
-    private func snapshotRow(_ snapshot: ManifestOut, domain: DomainConfig) -> some View {
+    private func snapshotRow(_ snapshot: ManifestOut, row: PickerSource) -> some View {
         HStack {
             Image(systemName: "clock")
             VStack(alignment: .leading) {
@@ -193,7 +247,7 @@ struct SnapshotPickerView: View {
                 Text(snapshot.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Toggle("Mount read-only", isOn: readOnlyBinding(snapshot, domain: domain))
+            Toggle("Mount read-only", isOn: readOnlyBinding(snapshot, row: row))
                 .toggleStyle(.switch)
                 .labelsHidden()
         }
@@ -203,14 +257,14 @@ struct SnapshotPickerView: View {
 
     /// True when a read-write (non-pinned) domain already exists for this
     /// source; toggling adds or removes it via DomainModel.
-    private func readWriteBinding(_ domain: DomainConfig) -> Binding<Bool> {
+    private func readWriteBinding(_ row: PickerSource) -> Binding<Bool> {
         Binding(
-            get: { model.domains.contains { $0.source == domain.source && !$0.readOnly && $0.pinnedManifestID == nil } },
+            get: { model.domains.contains { $0.source == row.source && !$0.readOnly && $0.pinnedManifestID == nil } },
             set: { isOn in
                 if isOn {
-                    model.addDomain(displayName: mountNameBinding(domain).wrappedValue, source: domain.source, readOnly: false)
+                    model.addDomain(displayName: mountNameBinding(row).wrappedValue, source: row.source, readOnly: false)
                 } else if let existing = model.domains.first(where: {
-                    $0.source == domain.source && !$0.readOnly && $0.pinnedManifestID == nil
+                    $0.source == row.source && !$0.readOnly && $0.pinnedManifestID == nil
                 }) {
                     model.removeDomain(existing)
                 }
@@ -219,29 +273,29 @@ struct SnapshotPickerView: View {
 
     /// True when a domain pinned to this exact manifest already exists;
     /// toggling adds or removes it via DomainModel.addRestoreDomain.
-    private func readOnlyBinding(_ snapshot: ManifestOut, domain: DomainConfig) -> Binding<Bool> {
+    private func readOnlyBinding(_ snapshot: ManifestOut, row: PickerSource) -> Binding<Bool> {
         Binding(
             get: { model.domains.contains { $0.pinnedManifestID == snapshot.id } },
             set: { isOn in
                 if isOn {
-                    let name = "\(domain.displayName) @ \(Self.dateFormatter.string(from: snapshot.startTime))"
-                    model.addRestoreDomain(displayName: name, source: domain.source, manifestID: snapshot.id)
+                    let name = "\(row.displayName) @ \(Self.dateFormatter.string(from: snapshot.startTime))"
+                    model.addRestoreDomain(displayName: name, source: row.source, manifestID: snapshot.id)
                 } else if let existing = model.domains.first(where: { $0.pinnedManifestID == snapshot.id }) {
                     model.removeDomain(existing)
                 }
             })
     }
 
-    private func mountNameBinding(_ domain: DomainConfig) -> Binding<String> {
+    private func mountNameBinding(_ row: PickerSource) -> Binding<String> {
         Binding(
-            get: { mountNames[domain.id] ?? Self.defaultMountName(for: domain) },
-            set: { mountNames[domain.id] = $0 })
+            get: { mountNames[row.id] ?? row.displayName },
+            set: { mountNames[row.id] = $0 })
     }
 
     /// The source's last path component, e.g. a source
     /// `user@host:/Users/rjkroege/Documents` defaults to "Documents".
-    private static func defaultMountName(for domain: DomainConfig) -> String {
-        let path = domain.source.split(separator: ":", maxSplits: 1).last.map(String.init) ?? domain.source
+    private static func defaultMountName(for source: String) -> String {
+        let path = source.split(separator: ":", maxSplits: 1).last.map(String.init) ?? source
         return (path as NSString).lastPathComponent
     }
 
