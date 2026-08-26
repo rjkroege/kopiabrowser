@@ -4,9 +4,10 @@
 //
 // - "safe" mutation tests always return the store's dirty count to zero
 //   before the test ends (create-then-delete of a local-only item, or a
-//   put-back of an unchanged historical file, which the Go side no-ops
-//   before ever marking anything dirty — see putback.go's identical-content
-//   short-circuit). Because DomainSession never closes these sessions (see
+//   put-back of an unchanged file from a pinned-manifest domain, which the Go
+//   side no-ops before ever marking anything dirty — see putback.go's
+//   identical-content short-circuit). Because DomainSession never closes these
+//   sessions (see
 //   TestDomainHarness.teardown), and doSnapshot() itself skips firing when
 //   DirtyCount()==0 (gokopiafp/session/debounce.go), these tests can never
 //   produce a real snapshot, no matter how long the eventual 30s/5min
@@ -94,7 +95,7 @@ final class DomainSessionTests: XCTestCase {
         }
     }
 
-    func testEnumerateRootListsFixtureChildrenAndSnapshotsFolder() throws {
+    func testEnumerateRootListsFixtureChildren() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
         let session = try DomainSession.open(domain: domain)
@@ -102,12 +103,11 @@ final class DomainSessionTests: XCTestCase {
         let items = try session.enumerate(container: .rootContainer)
         let names = Set(items.map(\.name))
 
-        // Fixture tree per tools/README.md, plus the virtual .snapshots folder
-        // opDirEnumerate always appends at the root (design Q3). A superset
-        // check (not equality) because testWritePathFullRoundTripCreatesRealSnapshot
-        // (this file) and tools/testsnap.sh both leave extra manifests/files in
-        // the shared fixture until the next tools/mkrepo.sh reset.
-        let expected: Set<String> = ["README.txt", "empty.txt", "link-to-readme", "media", "docs", "code", ".snapshots"]
+        // Fixture tree per tools/README.md. A superset check (not equality)
+        // because testWritePathFullRoundTripCreatesRealSnapshot (this file) and
+        // tools/testsnap.sh both leave extra manifests/files in the shared
+        // fixture until the next tools/mkrepo.sh reset.
+        let expected: Set<String> = ["README.txt", "empty.txt", "link-to-readme", "media", "docs", "code"]
         XCTAssertTrue(expected.isSubset(of: names), "missing: \(expected.subtracting(names))")
     }
 
@@ -139,25 +139,38 @@ final class DomainSessionTests: XCTestCase {
         XCTAssertEqual(result.removed, [])
     }
 
-    // MARK: snapshot history
+    // MARK: working set / snapshot listing
 
-    func testSnapshotAnchorBaselineAndChangesAgainstFixture() throws {
+    func testWorkingSetAnchorAndChangesAgainstFixture() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
         let session = try DomainSession.open(domain: domain)
 
-        XCTAssertFalse(try session.snapshotAnchor().isEmpty)
+        XCTAssertFalse(try session.workingSetAnchor().isEmpty)
 
-        let baseline = try session.snapshotBaseline()
-        XCTAssertGreaterThanOrEqual(baseline.count, 3, "the fixture carries at least 3 snapshots")
+        // No `.snapshots` folder set any more (prompts/054): the baseline is
+        // always empty and, absent any pending item churn, so is the feed.
+        let baseline = try session.workingSetBaseline()
+        XCTAssertTrue(baseline.isEmpty)
 
-        let changes = try session.snapshotChanges()
-        XCTAssertEqual(changes.prevCount, changes.liveCount, "no external change since baseline was recorded")
+        let changes = try session.workingSetChanges()
+        XCTAssertTrue(changes.added?.isEmpty ?? true)
+        XCTAssertTrue(changes.removed?.isEmpty ?? true)
     }
 
-    // MARK: put-back (safe: an unchanged historical file no-ops before dirtying anything)
+    func testListSnapshotsReturnsFixtureManifests() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
 
-    func testPutBackOfUnchangedHistoricalFileIsANoOp() throws {
+        let manifests = try session.listSnapshots()
+        XCTAssertGreaterThanOrEqual(manifests.count, 3, "the fixture carries at least 3 snapshots")
+        XCTAssertTrue(manifests.allSatisfy { $0.source == TestDomainHarness.fixtureSource })
+    }
+
+    // MARK: put-back (safe: an unchanged file no-ops before dirtying anything)
+
+    func testPutBackOfUnchangedFileIsANoOp() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
         let session = try DomainSession.open(domain: domain)
@@ -166,14 +179,18 @@ final class DomainSessionTests: XCTestCase {
         // tools/README.md's snapshot history table), so its ObjectID at any
         // manifest is identical to the live tip: putback.go's identical-content
         // branch returns the current record unchanged, never calling
-        // s.deb.schedule() — this can never dirty the store.
-        let historicalID = try TestDomainHarness.newestManifestHistoricalID(session, path: "README.txt")
+        // s.deb.schedule() — this can never dirty the destination.
+        let pinnedDomain = try TestDomainHarness.makePinnedDomainAtNewestManifest(sourceSession: session)
+        defer { TestDomainHarness.teardown(pinnedDomain) }
+        let pinnedSession = try DomainSession.open(domain: pinnedDomain)
 
-        let grafted = try session.putBack(historicalID)
+        let itemID = try TestDomainHarness.resolveItemID(pinnedSession, path: "README.txt")
+
+        let grafted = try pinnedSession.putBack(itemID)
         XCTAssertEqual(grafted.name, "README.txt")
 
         let live = try session.item(identifier: .rootContainer)
-        XCTAssertEqual(live.id, "root") // sanity: session is still usable afterward
+        XCTAssertEqual(live.id, "root") // sanity: the sibling session is still usable afterward
         XCTAssertEqual(grafted.dirty ?? false, false, "an identical put-back must not dirty the item")
     }
 

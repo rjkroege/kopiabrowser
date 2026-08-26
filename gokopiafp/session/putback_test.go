@@ -1,15 +1,23 @@
 package session
 
-// "Put Back" grafts an item out of the read-only `.snapshots/` history into the
-// mutable top WITHOUT materializing it: the content is already in the
+// "Put Back" grafts an item out of a pinned-manifest read-only domain
+// ("Restore from…", prompts/054) into its sibling read-write domain's mutable
+// top WITHOUT materializing it: the content is already in the
 // content-addressed repo, so the graft is a metadata-only reference to the
-// existing ObjectID. A Finder copy out of `.snapshots` downloads and re-uploads
-// every byte; put-back does neither.
+// existing ObjectID. A Finder copy downloads and re-uploads every byte;
+// put-back does neither.
 //
-// Because the mutable top is itself derived from a recent snapshot, putting back
-// an item that is still present with identical content is a no-op — it must not
-// spawn a spurious "(restored)" duplicate; only a genuinely different version is
-// disambiguated.
+// Before prompts/054, source and destination were the same session (the
+// `.snapshots/<ts>/` subtree lived alongside the live tree). Now they are two
+// separate sessions on the same Manager for the same underlying source: a
+// pinned read-only session (opened via repo.open's manifestID) supplies the
+// item, and the sibling read-write session (found by Manager.readWriteSibling)
+// receives the graft.
+//
+// Because the mutable top is itself derived from a recent snapshot, putting
+// back an item that is still present with identical content is a no-op — it
+// must not spawn a spurious "(restored)" duplicate; only a genuinely
+// different version is disambiguated.
 
 import (
 	"encoding/json"
@@ -20,25 +28,39 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats/statstest"
 )
 
-// seedSnapshotDir creates content under root and snapshots the (throwaway)
-// source so it becomes browsable under `.snapshots`, returning the file's live
-// item and the snapshot's `.snapshots` timestamp-folder ID.
-func histFileID(t *testing.T, m *Manager, handle uint64, snapDirID, name string) Item {
+// openPinned opens a read-only session pinned to manifestID for source,
+// registered on the same Manager as the read-write session put-back grafts
+// into — the cross-domain setup prompts/054 replaced same-session
+// `.snapshots` put-back with.
+func openPinned(t *testing.T, m *Manager, source, manifestID string) uint64 {
 	t.Helper()
 
-	kids := enumerate(t, m, handle, snapDirID)
+	res := call(t, m, map[string]any{
+		"op": "repo.open",
+		"args": map[string]any{
+			"configPath": testConfig, "password": testPassword, "source": source,
+			"stateDir": t.TempDir(), "readOnly": true, "manifestID": manifestID,
+		},
+	})
 
-	it, ok := kids[name]
-	if !ok {
-		t.Fatalf("historical %q not found under %q: %+v", name, snapDirID, kids)
+	var out struct {
+		Handle uint64 `json:"handle"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		t.Fatal(err)
 	}
 
-	return it
+	t.Cleanup(func() {
+		data, _ := json.Marshal(map[string]any{"op": "repo.close", "handle": out.Handle}) //nolint:errcheck
+		m.Call(data)
+	})
+
+	return out.Handle
 }
 
-// histFileAtPath descends a slash path from a historical container (e.g. a
-// `.snapshots/<ts>` folder) to a specific historical item, faulting in each
-// intermediate directory via enumerate.
+// histFileAtPath descends a slash path from a pinned session's container
+// (typically "root") to a specific item, faulting in each intermediate
+// directory via enumerate.
 func histFileAtPath(t *testing.T, m *Manager, handle uint64, containerID, path string) Item {
 	t.Helper()
 
@@ -50,7 +72,7 @@ func histFileAtPath(t *testing.T, m *Manager, handle uint64, containerID, path s
 
 		it, ok := kids[comp]
 		if !ok {
-			t.Fatalf("historical %q not found under %q (component %q): %+v", path, containerID, comp, kids)
+			t.Fatalf("%q not found under %q (component %q): %+v", path, containerID, comp, kids)
 		}
 
 		if i == len(comps)-1 {
@@ -61,24 +83,6 @@ func histFileAtPath(t *testing.T, m *Manager, handle uint64, containerID, path s
 	}
 
 	return Item{}
-}
-
-func onlySnapshotFolder(t *testing.T, m *Manager, handle uint64) Item {
-	t.Helper()
-
-	snaps := enumerate(t, m, handle, SnapshotsID)
-	if len(snaps) == 0 {
-		t.Fatal("no snapshot folders to browse")
-	}
-
-	var newest Item
-	for _, it := range snaps {
-		if newest.ID == "" || it.ModTime.After(newest.ModTime) {
-			newest = it
-		}
-	}
-
-	return newest
 }
 
 func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
@@ -97,7 +101,8 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		"args": map[string]any{"parentID": "root", "name": "putme.txt", "type": "f", "contentPath": tmp},
 	}))
 
-	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec); err != nil {
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
 		t.Fatalf("seed snapshot: %v", err)
 	}
 
@@ -107,15 +112,20 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		"args": map[string]any{"itemID": created.ID},
 	})
 
-	histFile := histFileID(t, m, handle, onlySnapshotFolder(t, m, handle).ID, "putme.txt")
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+
+	histFile, ok := enumerate(t, m, pinnedHandle, "root")["putme.txt"]
+	if !ok {
+		t.Fatal("putme.txt not found in the pinned manifest")
+	}
 	if histFile.Version == "" {
-		t.Fatal("historical file has no ObjectID version")
+		t.Fatal("pinned file has no ObjectID version")
 	}
 
 	fetchBefore := statstest.Aggregates(statsLog.Snapshot())["fetch"].Count
 
 	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{"itemID": histFile.ID},
 	}))
 
@@ -125,7 +135,7 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		t.Errorf("graft name = %q; want unchanged putme.txt (no live clash)", graft.Name)
 	}
 	if graft.Version != histFile.Version {
-		t.Errorf("grafted version = %q; want the historical ObjectID %q", graft.Version, histFile.Version)
+		t.Errorf("grafted version = %q; want the pinned ObjectID %q", graft.Version, histFile.Version)
 	}
 	if graft.Dirty {
 		t.Errorf("grafted item is dirty; put-back must land clean: %+v", graft)
@@ -137,25 +147,26 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		t.Errorf("fetch events = %d (was %d); put-back must materialize nothing", got, fetchBefore)
 	}
 
-	// The graft is announced to Finder through the working-set change feed
-	// (per-directory enumerateChanges is a no-op), so it must be marked changed.
+	// The graft is announced to Finder (the destination domain) through the
+	// working-set change feed (per-directory enumerateChanges is a no-op), so
+	// it must be marked changed there.
 	if !drainedContains(s, graft.ID) {
-		t.Errorf("graft %q was not marked for the working-set change feed", graft.ID)
+		t.Errorf("graft %q was not marked for the destination's working-set change feed", graft.ID)
 	}
 
 	// The following snapshot pins the graft by reference: no file content is
 	// opened, hashed, or uploaded.
-	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	snap2, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
 	if err != nil {
 		t.Fatalf("CreateSnapshot: %v", err)
 	}
-	if snap.Counters.DirtyFileOpens != 0 {
-		t.Errorf("DirtyFileOpens = %d; want 0 (nothing hashed)", snap.Counters.DirtyFileOpens)
+	if snap2.Counters.DirtyFileOpens != 0 {
+		t.Errorf("DirtyFileOpens = %d; want 0 (nothing hashed)", snap2.Counters.DirtyFileOpens)
 	}
-	if snap.Counters.CleanFileOpens != 0 {
-		t.Errorf("CleanFileOpens = %d; want 0 (nothing materialized)", snap.Counters.CleanFileOpens)
+	if snap2.Counters.CleanFileOpens != 0 {
+		t.Errorf("CleanFileOpens = %d; want 0 (nothing materialized)", snap2.Counters.CleanFileOpens)
 	}
-	if snap.Counters.CleanReuses == 0 {
+	if snap2.Counters.CleanReuses == 0 {
 		t.Error("CleanReuses = 0; the put-back file should have been reused by reference")
 	}
 }
@@ -166,30 +177,17 @@ func TestPutBackIdenticalContentIsNoOp(t *testing.T) {
 	handle := openSession(t, m, false)
 	s, _ := m.session(handle)
 
-	// Browse the snapshot the mutable top is built on: its items are byte-for-
-	// byte identical to the live tree, so putting one back is a no-op.
-	base := s.st.GetMeta("baseManifest")
+	// Pin to the manifest the mutable top is built on: its items are
+	// byte-for-byte identical to the live tree, so putting one back is a no-op.
+	pinnedHandle := openPinned(t, m, testSource, s.st.GetMeta("baseManifest"))
 
-	snaps := enumerate(t, m, handle, SnapshotsID)
-
-	var baseDir Item
-	for _, it := range snaps {
-		if it.Version == base {
-			baseDir = it
-			break
-		}
-	}
-	if baseDir.ID == "" {
-		t.Skipf("base manifest %q has no .snapshots folder", base)
-	}
-
-	histFile := findHistFile(t, m, handle, baseDir.ID)
+	histFile := findHistFile(t, m, pinnedHandle, "root")
 	if histFile.ID == "" {
-		t.Fatal("no historical file to put back")
+		t.Fatal("no file to put back")
 	}
 
 	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{"itemID": histFile.ID},
 	}))
 
@@ -205,8 +203,8 @@ func TestPutBackIdenticalContentIsNoOp(t *testing.T) {
 	}
 }
 
-// findHistFile descends the historical tree from a `snap:` container to the
-// first file it finds. Directory metadata only — content is never materialized.
+// findHistFile descends a pinned session's tree from containerID to the first
+// file it finds. Directory metadata only — content is never materialized.
 func findHistFile(t *testing.T, m *Manager, handle uint64, containerID string) Item {
 	t.Helper()
 
@@ -229,38 +227,49 @@ func findHistFile(t *testing.T, m *Manager, handle uint64, containerID string) I
 	return Item{}
 }
 
-func TestPutBackRejectsNonHistoricalAndReadOnly(t *testing.T) {
-	m := NewManager()
+// TestPutBackRejectsWrongSessionKind covers the two ways a put-back call can
+// target the wrong kind of session (prompts/054): a read-write session (it
+// only makes sense FROM a pinned read-only mount) and a read-only session
+// with no open read-write sibling for its source (nowhere to graft into).
+func TestPutBackRejectsWrongSessionKind(t *testing.T) {
+	m1 := NewManager()
 
-	roHandle := openSession(t, m, true)
-	callExpectError(t, m, map[string]any{
-		"op": "history.putback", "handle": roHandle,
-		"args": map[string]any{"itemID": "snap:whatever:AA"},
-	}, CodeReadOnly)
-
-	rwHandle := openSession(t, m, false)
-	root := enumerate(t, m, rwHandle, "root")
-	callExpectError(t, m, map[string]any{
+	rwHandle := openSession(t, m1, false)
+	root := enumerate(t, m1, rwHandle, "root")
+	callExpectError(t, m1, map[string]any{
 		"op": "history.putback", "handle": rwHandle,
 		"args": map[string]any{"itemID": root["README.txt"].ID},
 	}, CodeInvalidRequest)
+
+	// A read-only (but not cross-domain-paired) session, alone on its own
+	// Manager: no sibling read-write session for its source is open.
+	m2 := NewManager()
+	roHandle := openSession(t, m2, true)
+	roRoot := enumerate(t, m2, roHandle, "root")
+	callExpectError(t, m2, map[string]any{
+		"op": "history.putback", "handle": roHandle,
+		"args": map[string]any{"itemID": roRoot["README.txt"].ID},
+	}, CodeOpFailed)
 }
 
 func TestPutBackMissingItemID(t *testing.T) {
 	m := NewManager()
 
 	handle := openSession(t, m, false)
+	s, _ := m.session(handle)
+	pinnedHandle := openPinned(t, m, testSource, s.st.GetMeta("baseManifest"))
+
 	callExpectError(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{}, // no itemID at all
 	}, CodeInvalidRequest)
 }
 
-// TestPutBackIntoExistingDirectory puts a historical file back under a
-// destination directory ("docs") that is already live and already registered
-// in the store, exercising tipDirForPath's non-empty-path loop via its "found,
-// descend into an existing directory" branch (as opposed to the dirPath=="" root
-// shortcut every other put-back test takes).
+// TestPutBackIntoExistingDirectory puts a file back under a destination
+// directory ("docs") that is already live and already registered in the
+// store, exercising tipDirForPath's non-empty-path loop via its "found,
+// descend into an existing directory" branch (as opposed to the dirPath==""
+// root shortcut every other put-back test takes).
 func TestPutBackIntoExistingDirectory(t *testing.T) {
 	m := NewManager()
 
@@ -276,7 +285,8 @@ func TestPutBackIntoExistingDirectory(t *testing.T) {
 		"args": map[string]any{"parentID": root["docs"].ID, "name": "indocs.txt", "type": "f", "contentPath": tmp},
 	}))
 
-	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec); err != nil {
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
 		t.Fatalf("seed snapshot: %v", err)
 	}
 
@@ -286,10 +296,11 @@ func TestPutBackIntoExistingDirectory(t *testing.T) {
 		"args": map[string]any{"itemID": created.ID},
 	})
 
-	histFile := histFileAtPath(t, m, handle, onlySnapshotFolder(t, m, handle).ID, "docs/indocs.txt")
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+	histFile := histFileAtPath(t, m, pinnedHandle, "root", "docs/indocs.txt")
 
 	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{"itemID": histFile.ID},
 	}))
 
@@ -330,7 +341,8 @@ func TestPutBackAutoCreatesMissingDirs(t *testing.T) {
 		"args": map[string]any{"parentID": b.ID, "name": "nested.txt", "type": "f", "contentPath": tmp},
 	}))
 
-	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec); err != nil {
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
 		t.Fatalf("seed snapshot: %v", err)
 	}
 
@@ -343,10 +355,11 @@ func TestPutBackAutoCreatesMissingDirs(t *testing.T) {
 		})
 	}
 
-	histFile := histFileAtPath(t, m, handle, onlySnapshotFolder(t, m, handle).ID, "a/b/nested.txt")
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+	histFile := histFileAtPath(t, m, pinnedHandle, "root", "a/b/nested.txt")
 
 	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{"itemID": histFile.ID},
 	}))
 
@@ -393,11 +406,13 @@ func TestPutBackBlockedByFileAtPath(t *testing.T) {
 		"args": map[string]any{"parentID": blocker.ID, "name": "nested.txt", "type": "f", "contentPath": tmp},
 	}))
 
-	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec); err != nil {
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
 		t.Fatalf("seed snapshot: %v", err)
 	}
 
-	histFile := histFileAtPath(t, m, handle, onlySnapshotFolder(t, m, handle).ID, "block/nested.txt")
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+	histFile := histFileAtPath(t, m, pinnedHandle, "root", "block/nested.txt")
 
 	// Remove the directory and file, then put a plain FILE in "block"'s place.
 	call(t, m, map[string]any{
@@ -414,7 +429,7 @@ func TestPutBackBlockedByFileAtPath(t *testing.T) {
 	})
 
 	callExpectError(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{"itemID": histFile.ID},
 	}, CodeOpFailed)
 }
@@ -436,11 +451,10 @@ func TestPutBackNameCollisionDifferentContent(t *testing.T) {
 		"args": map[string]any{"parentID": "root", "name": "collide.txt", "type": "f", "contentPath": writeTemp(t, "v1\n")},
 	}))
 
-	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec); err != nil {
+	snap1, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
 		t.Fatalf("seed snapshot 1: %v", err)
 	}
-
-	oldSnap := onlySnapshotFolder(t, m, handle)
 
 	call(t, m, map[string]any{
 		"op": "item.modify", "handle": handle,
@@ -451,18 +465,20 @@ func TestPutBackNameCollisionDifferentContent(t *testing.T) {
 		t.Fatalf("seed snapshot 2: %v", err)
 	}
 
+	pinnedHandle := openPinned(t, m, s.source, snap1.Manifest.ID)
+
 	// Root already has "collide.txt" registered locally (from item.create
 	// above), so the collision check below hits resolveOrFaultChild's direct
 	// ChildID branch rather than faulting the name in from the repo.
 	liveBefore := enumerate(t, m, handle, "root")["collide.txt"]
 
-	histFile := histFileID(t, m, handle, oldSnap.ID, "collide.txt")
+	histFile := enumerate(t, m, pinnedHandle, "root")["collide.txt"]
 	if histFile.Version == liveBefore.Version {
-		t.Fatal("test setup: historical and live versions should differ")
+		t.Fatal("test setup: pinned and live versions should differ")
 	}
 
 	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": handle,
+		"op": "history.putback", "handle": pinnedHandle,
 		"args": map[string]any{"itemID": histFile.ID},
 	}))
 
@@ -470,7 +486,7 @@ func TestPutBackNameCollisionDifferentContent(t *testing.T) {
 		t.Errorf("graft name = %q; want disambiguated %q", graft.Name, want)
 	}
 	if graft.Version != histFile.Version {
-		t.Errorf("graft version = %q; want the older historical version %q", graft.Version, histFile.Version)
+		t.Errorf("graft version = %q; want the older pinned version %q", graft.Version, histFile.Version)
 	}
 
 	// The live v2 copy must be untouched.

@@ -142,9 +142,11 @@ func TestInterleavedMutationsSnapshotsAndCulling(t *testing.T) {
 		t.Errorf("rebaseToLatest after cull errored: %v", err)
 	}
 
-	// --- t3: browsing a culled .snapshots folder fails cleanly, not a panic ---
+	// --- t3: put-back against a read-write session fails cleanly, not a panic
+	// (prompts/054: it's only meaningful from a pinned-manifest read-only
+	// domain restoring into its sibling — this session is neither) ---
 	callExpectError(t, m, map[string]any{"op": "history.putback", "handle": handle,
-		"args": map[string]any{"itemID": encodeHistID(removed[0], "notes.txt")}}, CodeOpFailed)
+		"args": map[string]any{"itemID": "notes.txt"}}, CodeInvalidRequest)
 
 	// A fresh snapshot still works after the cull and advances the base.
 	man3 := snapshot()

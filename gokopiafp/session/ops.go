@@ -46,7 +46,7 @@ type Item struct {
 	// type. Computed for the historical tree via a cheap path-string check
 	// (snapshots.go's underGitPath) and for the live tree via a memoized
 	// store ancestor walk (underGitLive, below) — itemFromRecordLive is the
-	// live-tree equivalent of histItem/snapshotFolders already setting it.
+	// live-tree equivalent of the pre-prompts/054 historical tree already setting it.
 	UnderGit bool `json:"underGit,omitempty"`
 }
 
@@ -340,7 +340,7 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	}
 
 	// Re-report the now-clean items through the working-set change feed so the
-	// badge clears (see snapshotsChanges); Swift signals .workingSet on the
+	// badge clears (see workingSetChanges); Swift signals .workingSet on the
 	// snapshot.completed event.
 	s.markItemsChanged(affected...)
 
@@ -365,15 +365,6 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 	var a itemIDArgs
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.get needs itemID")
-	}
-
-	if isHistoricalID(a.ItemID) {
-		item, err := s.historicalItem(ctx, a.ItemID)
-		if err != nil {
-			return errResponse(CodeNotFound, "historical item %q: %v", a.ItemID, err)
-		}
-
-		return okResponse(map[string]any{"item": item})
 	}
 
 	if parentID, ok := isNeverIndexSentinelID(a.ItemID); ok {
@@ -414,10 +405,6 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		return errResponse(CodeInvalidRequest, "content.ensure needs itemID, offset, length")
 	}
 
-	if isHistoricalID(a.ItemID) {
-		return errResponse(CodeUnimplemented, "content.ensure does not cover historical items")
-	}
-
 	rec, ok := s.st.Get(a.ItemID)
 	if !ok || rec.Tombstone {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
@@ -455,15 +442,6 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	var a itemIDArgs
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "dir.enumerate needs itemID")
-	}
-
-	if isHistoricalID(a.ItemID) {
-		items, err := s.enumerateHistorical(ctx, a.ItemID)
-		if err != nil {
-			return errResponse(CodeOpFailed, "enumerating %q: %v", a.ItemID, err)
-		}
-
-		return okResponse(map[string]any{"items": items})
 	}
 
 	rec, ok := s.st.Get(a.ItemID)
@@ -546,19 +524,6 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	// reconciliation traffic.
 	if rec.Name == ".git" {
 		items = append(items, neverIndexSentinelItemFor(a.ItemID))
-	}
-
-	// The domain root also exposes the read-only `.snapshots` history tree
-	// (design Q3). It is synthetic — never registered in the store — so it can
-	// never enter a snapshot upload.
-	if a.ItemID == store.RootID {
-		items = append(items, Item{
-			ID:      SnapshotsID,
-			Parent:  "root",
-			Name:    SnapshotsName,
-			Type:    string(snapshot.EntryTypeDirectory),
-			Version: "snapshots",
-		})
 	}
 
 	return okResponse(map[string]any{"items": items})

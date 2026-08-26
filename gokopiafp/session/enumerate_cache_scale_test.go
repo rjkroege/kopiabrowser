@@ -63,13 +63,11 @@ func TestDirEnumerateReplayTouchesNoRepoAtScale(t *testing.T) {
 
 	// First (cold) walk: root, then every subdirectory. This is what
 	// populates the store — and what a real reconciliation would already
-	// have done before a storm re-drives it. Root also carries the synthetic
-	// (non-store) .snapshots entry, which is out of scope here.
+	// have done before a storm re-drives it.
 	subdirs := enumerate(t, m, handle, "root")
-	delete(subdirs, SnapshotsName)
 
 	if len(subdirs) != nDirs {
-		t.Fatalf("root has %d children (excluding .snapshots), want %d", len(subdirs), nDirs)
+		t.Fatalf("root has %d children, want %d", len(subdirs), nDirs)
 	}
 
 	for _, it := range subdirs {

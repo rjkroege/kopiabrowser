@@ -46,6 +46,10 @@ final class DomainSession {
     let config: DomainConfig
 
     var isReadOnly: Bool { config.readOnly }
+    /// Non-nil for a session pinned to one historical manifest (prompts/054's
+    /// "Restore from…") — its view never changes, so callers skip the
+    /// external-change poll timer for it (Extension.swift).
+    var isPinned: Bool { config.pinnedManifestID != nil }
 
     private init(handle: UInt64, baseManifest: String, config: DomainConfig) {
         self.handle = handle
@@ -93,7 +97,8 @@ final class DomainSession {
                 password: password,
                 source: config.source,
                 stateDir: stateDir.path,
-                readOnly: config.readOnly))
+                readOnly: config.readOnly,
+                manifestID: config.pinnedManifestID))
         } catch {
             // Log the underlying open failure (bad password, unreachable
             // backend, unregistered storage type, …) to our subsystem so
@@ -171,11 +176,12 @@ final class DomainSession {
         try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: DeleteArgs(itemID: itemID, recursive: recursive))
     }
 
-    /// Grafts a historical (`snap:`) item into the mutable top at its original
-    /// path without materializing content ("Put Back" custom action). Returns
-    /// the freshly grafted live item.
-    func putBack(_ historyID: String) throws -> FFIItem {
-        let r: ItemResult = try KopiaFFI.call(op: "history.putback", handle: handle, args: ["itemID": historyID])
+    /// Grafts an item from this (pinned, read-only) session into the sibling
+    /// read-write domain's mutable top at its original relative path, without
+    /// materializing content ("Put Back" custom action, prompts/054). Returns
+    /// the freshly grafted item as it now exists in that sibling domain.
+    func putBack(_ itemID: String) throws -> FFIItem {
+        let r: ItemResult = try KopiaFFI.call(op: "history.putback", handle: handle, args: ["itemID": itemID])
         return r.item
     }
 
@@ -191,35 +197,50 @@ final class DomainSession {
         return r.manifest.id
     }
 
-    struct SnapshotAnchor: Decodable { let anchor: String }
-    struct SnapshotChanges: Decodable {
+    struct WorkingSetAnchor: Decodable { let anchor: String }
+    struct WorkingSetChanges: Decodable {
         let added: [FFIItem]?
         let removed: [String]?
         let anchor: String
-        let prevCount: Int
-        let liveCount: Int
         /// Directory IDs whose live-tree listing changed via rebaseToLatest
         /// since the last feed — signalEnumerator each one so FileProvider
         /// re-lists it (prompts/044-rebase-does-not-signal-live-enumerator.md).
         let touchedContainers: [String]?
     }
 
-    /// Anchor of the reported manifest set (what the system's view reflects).
-    func snapshotAnchor() throws -> String {
-        let r: SnapshotAnchor = try KopiaFFI.call(op: "snapshots.anchor", handle: handle, args: nil as KopiaFFI.Nothing?)
+    /// Working-set sync anchor: a generation counter that only advances when
+    /// there is pending item churn to report (upload-state transitions,
+    /// rebase-driven adds/removes/touched containers — prompts/054 dropped the
+    /// `.snapshots` manifest-set anchor this used to be).
+    func workingSetAnchor() throws -> String {
+        let r: WorkingSetAnchor = try KopiaFFI.call(op: "workingset.anchor", handle: handle, args: nil as KopiaFFI.Nothing?)
         return r.anchor
     }
 
-    /// The current `.snapshots` folders, recorded as the reported baseline.
-    func snapshotBaseline() throws -> [FFIItem] {
-        let r: ItemsResult = try KopiaFFI.call(op: "snapshots.baseline", handle: handle, args: nil as KopiaFFI.Nothing?)
+    /// The working set's initial item baseline — always empty (prompts/054:
+    /// there is no more `.snapshots` folder set to seed).
+    func workingSetBaseline() throws -> [FFIItem] {
+        let r: ItemsResult = try KopiaFFI.call(op: "workingset.baseline", handle: handle, args: nil as KopiaFFI.Nothing?)
         return r.items
     }
 
-    /// Working-set change feed: the delta between the live repo and the
-    /// reported set (added folders, removed folder item IDs, new anchor).
-    func snapshotChanges() throws -> SnapshotChanges {
-        try KopiaFFI.call(op: "snapshots.changes", handle: handle, args: nil as KopiaFFI.Nothing?)
+    /// Working-set change feed: pending upload-state transitions and
+    /// rebase-driven additions/removals/touched containers.
+    func workingSetChanges() throws -> WorkingSetChanges {
+        try KopiaFFI.call(op: "workingset.changes", handle: handle, args: nil as KopiaFFI.Nothing?)
+    }
+
+    /// Lists snapshot manifests for `source` (defaults to this session's own
+    /// source) — the data source for the repository picker's snapshot tree
+    /// (prompts/054's "Restore from…").
+    func listSnapshots(source: String? = nil) throws -> [ManifestOut] {
+        let r: SnapshotListResult
+        if let source {
+            r = try KopiaFFI.call(op: "snapshot.list", handle: handle, args: ["source": source])
+        } else {
+            r = try KopiaFFI.call(op: "snapshot.list", handle: handle, args: nil as KopiaFFI.Nothing?)
+        }
+        return r.manifests
     }
 
     /// Reads [offset, offset+length) into the file at url (which must exist)

@@ -2,8 +2,7 @@
 // §6): no FFI call, no fixture repo needed. These tests construct FFIItem
 // values by hand, the same shape as EvictionSafetyTests.swift, and cover the
 // mapping surface that file doesn't: contentType, documentSize,
-// parentItemIdentifier, itemVersion, the full capabilities matrix, and
-// isHistorical.
+// parentItemIdentifier, itemVersion, and the full capabilities matrix.
 
 import FileProvider
 import UniformTypeIdentifiers
@@ -83,31 +82,7 @@ final class ItemMappingTests: XCTestCase {
         XCTAssertNotEqual(baseVersion, Item(retimed).itemVersion.metadataVersion)
     }
 
-    // MARK: isHistorical
-
-    func testIsHistoricalForSnapshotsRoot() {
-        XCTAssertTrue(Item(ffi(id: ".snapshots")).isHistorical)
-    }
-
-    func testIsHistoricalForSnapPrefixedID() {
-        XCTAssertTrue(Item(ffi(id: "snap:manifest123:cGF0aA")).isHistorical)
-    }
-
-    func testIsHistoricalFalseForOrdinaryID() {
-        XCTAssertFalse(Item(ffi(id: "some-uuid")).isHistorical)
-    }
-
-    // MARK: capabilities matrix (historical x readOnlyDomain x file/dir)
-
-    func testCapabilitiesHistoricalDirectory() {
-        let item = Item(ffi(id: "snap:m:cGF0aA", type: "d"), readOnlyDomain: false)
-        XCTAssertEqual(item.capabilities, [.allowsReading, .allowsContentEnumerating])
-    }
-
-    func testCapabilitiesHistoricalFile() {
-        let item = Item(ffi(id: "snap:m:cGF0aA", type: "f"), readOnlyDomain: false)
-        XCTAssertEqual(item.capabilities, [.allowsReading])
-    }
+    // MARK: capabilities matrix (readOnlyDomain x file/dir)
 
     func testCapabilitiesReadOnlyDomainDirectory() {
         let item = Item(ffi(id: "live1", type: "d"), readOnlyDomain: true)

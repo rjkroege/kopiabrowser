@@ -142,15 +142,12 @@ func TestConcurrentWriterConflict(t *testing.T) {
 		t.Errorf("our lineage lost the local edit: %q", buf[:max(n, 0)])
 	}
 
-	// and both are reachable as history folders
-	folders, err := s.snapshotFolders(ctx)
-	if err != nil {
-		t.Fatalf("folders: %v", err)
-	}
-
-	if len(folders) < 3 { // seed + external + ours
-		t.Errorf("history has %d folders, want >= 3 lineages", len(folders))
-	}
+	// Both lineages surviving in the repo's own snapshot history (verified
+	// above via ListSnapshotManifests) is the invariant design Q8 promises —
+	// "kopia's snapshot history keeps both lineages, no data is lost." Browsing
+	// them is now done by mounting one as its own pinned-manifest domain
+	// ("Restore from…", prompts/054), not via a `.snapshots/<ts>/` folder
+	// listing, so there is nothing further to assert here.
 }
 
 func containsEvent(mu *sync.Mutex, events *[]string, substr string) bool {

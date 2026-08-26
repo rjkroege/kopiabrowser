@@ -235,11 +235,12 @@ final class DomainModel: ObservableObject {
     }
 
     /// Shared tail for both config-file and token imports: rewrite the cache
-    /// directory into the writable container, persist the config and password,
-    /// and add the domain. Never logs the password.
+    /// directory into the writable container and persist the config and
+    /// password. Never logs the password. Attaching a repository and adding a
+    /// domain to it are separate actions (prompts/054's picker adds domains
+    /// for sources it discovers inside the repo), so this does not add one.
     @discardableResult
-    private func finishImport(config: [String: Any], password: String, source: String,
-                              displayName: String, readOnly: Bool) -> Bool {
+    private func writeConfigAndPassword(config: [String: Any], password: String) -> Bool {
         guard let containerConfig = Shared.kopiaConfigPath else {
             statusMessage = "no app group container — check entitlements"
             return false
@@ -267,18 +268,61 @@ final class DomainModel: ObservableObject {
                 return false
             }
 
-            let storageType = ((cfg["storage"] as? [String: Any])?["type"] as? String) ?? "?"
-            appLog.info("imported \(storageType, privacy: .public) config for \(source, privacy: .public)")
-
-            // Validate + warm the cache before adding the domain (P4): opening
-            // the repo now fails fast on a bad token/unreachable backend and
-            // shows staged progress, instead of silently creating a broken
-            // domain the extension can't open.
-            validateAndAddDomain(source: source, displayName: displayName, readOnly: readOnly)
             return true
         } catch {
             statusMessage = "import failed: \(error.localizedDescription)"
             return false
+        }
+    }
+
+    /// Shared tail for both config-file and token imports that also add a
+    /// domain (the scripted/legacy paths — the picker's own connect dialog
+    /// uses `importTokenRepoOnly` instead, which skips this).
+    @discardableResult
+    private func finishImport(config: [String: Any], password: String, source: String,
+                              displayName: String, readOnly: Bool) -> Bool {
+        guard writeConfigAndPassword(config: config, password: password) else { return false }
+
+        let storageType = ((config["storage"] as? [String: Any])?["type"] as? String) ?? "?"
+        appLog.info("imported \(storageType, privacy: .public) config for \(source, privacy: .public)")
+
+        // Validate + warm the cache before adding the domain (P4): opening
+        // the repo now fails fast on a bad token/unreachable backend and
+        // shows staged progress, instead of silently creating a broken
+        // domain the extension can't open.
+        validateAndAddDomain(source: source, displayName: displayName, readOnly: readOnly)
+        return true
+    }
+
+    /// Attach a repository from a token without adding a domain — the
+    /// picker's "Pick Backing Repository" dialog (prompts/054) only needs to
+    /// establish the repository; the picker itself lists sources inside it
+    /// and mounts domains explicitly, per-row.
+    @discardableResult
+    func importTokenRepoOnly(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let (storage, password) = Self.decodeToken(trimmed) else {
+            // SECURITY: never log the token itself — it embeds the password.
+            appLog.error("importTokenRepoOnly: could not decode token (\(trimmed.count, privacy: .public) chars)")
+            statusMessage = "could not decode token — run `kopia repository status -st` and paste its token"
+            return false
+        }
+
+        let storageType = (storage["type"] as? String) ?? "?"
+        appLog.info("importTokenRepoOnly: decoded \(storageType, privacy: .public) storage")
+
+        guard writeConfigAndPassword(config: ["storage": storage], password: password) else { return false }
+        statusMessage = "repository connected"
+        return true
+    }
+
+    /// Gate a repo-only token import: if domains already exist they are
+    /// backed by the current repository, so attaching a new one is a switch —
+    /// ask first (see `requestImportToken`).
+    func requestImportTokenRepoOnly(_ token: String) {
+        gateImport(newRepoName: "the new repository") { [weak self] in
+            self?.importTokenRepoOnly(token)
         }
     }
 
@@ -416,8 +460,9 @@ final class DomainModel: ObservableObject {
 
     // MARK: domains
 
-    func addDomain(displayName: String, source: String, readOnly: Bool) {
-        let config = DomainConfig(displayName: displayName, source: source, readOnly: readOnly)
+    func addDomain(displayName: String, source: String, readOnly: Bool, pinnedManifestID: String? = nil) {
+        let config = DomainConfig(displayName: displayName, source: source, readOnly: readOnly,
+                                  pinnedManifestID: pinnedManifestID)
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
             displayName: displayName)
@@ -434,6 +479,40 @@ final class DomainModel: ObservableObject {
                 self.statusMessage = "domain \(displayName) added — check Finder"
             }
         }
+    }
+
+    /// "Restore from…" (prompts/054): mounts one chosen manifest as its own
+    /// separate, ephemeral, read-only domain. A thin wrapper over addDomain —
+    /// readOnly is implied by pinning (Go rejects the combination otherwise).
+    func addRestoreDomain(displayName: String, source: String, manifestID: String) {
+        addDomain(displayName: displayName, source: source, readOnly: true, pinnedManifestID: manifestID)
+    }
+
+    /// Lists snapshot manifests for `source` by opening a throwaway, read-only
+    /// session against the currently attached repository — the picker's data
+    /// source for browsing a source's history before deciding whether to
+    /// mount anything (prompts/054), so it works whether or not `source`
+    /// already has a domain.
+    func listSnapshots(source: String) async throws -> [ManifestOut] {
+        guard let configURL = Shared.kopiaConfigPath,
+              let password = CredentialStore.password(account: configURL.path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
+        }
+
+        let stateDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kopiabrowser-picker-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stateDir) }
+
+        let opened: RepoOpenResult = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
+            configPath: configURL.path, password: password, source: source,
+            stateDir: stateDir.path, readOnly: true))
+        defer { try? KopiaFFI.callVoid(op: "repo.close", handle: opened.handle, args: nil as KopiaFFI.Nothing?) }
+
+        let list: SnapshotListResult = try KopiaFFI.call(
+            op: "snapshot.list", handle: opened.handle, args: nil as KopiaFFI.Nothing?)
+
+        return list.manifests
     }
 
     func removeDomain(_ config: DomainConfig) {
@@ -455,10 +534,10 @@ final class DomainModel: ObservableObject {
         }
     }
 
-    /// Q4 "Fetch now": signal the working set (→ extension polls) and the
-    /// `.snapshots` container (→ its manifest folders re-enumerate). The
-    /// extension's own poll + 15-min timer + Finder custom action cover the
-    /// same ground; this is the app-UI entry point.
+    /// Q4 "Fetch now": signal the working set (→ extension polls and picks up
+    /// external changes via rebaseToLatest). The extension's own poll + 15-min
+    /// timer + Finder custom action cover the same ground; this is the
+    /// app-UI entry point.
     func refresh(_ config: DomainConfig) {
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
@@ -472,9 +551,6 @@ final class DomainModel: ObservableObject {
 
         appLog.info("refresh: signaling working set for \(config.displayName, privacy: .public)")
         manager.signalEnumerator(for: .workingSet) { error in
-            appLog.info("refresh: working-set signal returned \(error?.localizedDescription ?? "ok", privacy: .public)")
-        }
-        manager.signalEnumerator(for: NSFileProviderItemIdentifier(".snapshots")) { error in
             Task { @MainActor in
                 self.statusMessage = error.map { "refresh failed: \($0.localizedDescription)" }
                     ?? "refreshed \(config.displayName)"

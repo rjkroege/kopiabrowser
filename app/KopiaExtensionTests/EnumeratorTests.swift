@@ -136,7 +136,7 @@ final class EnumeratorTests: XCTestCase {
 
     // MARK: WorkingSetEnumerator
 
-    func testWorkingSetEnumeratorListsSnapshotsBaseline() throws {
+    func testWorkingSetEnumeratorBaselineIsEmpty() throws {
         let ext = try makeExtension()
         defer { TestDomainHarness.teardown(ext.domain) }
         // The enumerator opens (and hydrates/seeds) its session lazily via
@@ -151,7 +151,9 @@ final class EnumeratorTests: XCTestCase {
         wait(for: [exp], timeout: 5)
 
         XCTAssertNil(spy.error)
-        XCTAssertFalse(spy.enumerated.isEmpty, "the fixture carries at least 3 snapshots")
+        // No first-class items of its own since prompts/054 removed
+        // `.snapshots` — the working set carries only the change feed.
+        XCTAssertTrue(spy.enumerated.isEmpty)
     }
 
     func testWorkingSetEnumeratorEnumerateChangesReportsNoDeltaRightAfterOpen() throws {
@@ -187,7 +189,7 @@ final class EnumeratorTests: XCTestCase {
         // session the enumerator itself just opened), not a fresh
         // DomainSession.open — a second independent open would block on
         // bbolt's file lock.
-        let expected = try ext.session().snapshotAnchor()
+        let expected = try ext.session().workingSetAnchor()
         XCTAssertEqual(received, NSFileProviderSyncAnchor(Data(expected.utf8)))
     }
 

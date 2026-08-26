@@ -141,7 +141,7 @@ func TestContinuousWriteDuringConcurrentPolling(t *testing.T) {
 				ext++
 			}
 
-			callSafe(map[string]any{"op": "snapshots.changes", "handle": handleA})
+			callSafe(map[string]any{"op": "workingset.changes", "handle": handleA})
 		}
 	}()
 

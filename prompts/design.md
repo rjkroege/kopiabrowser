@@ -436,8 +436,12 @@ domain's store, but is not on any request path.
   - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
 - **Q9 *(resolved)* — feature cut**:
   - **No trash.** `deleteItem` deletes, `capabilities` never advertise
-    `.allowsTrashing`, `.trashContainer` enumerates empty. Recovery story: any
-    deleted file can be copied back from `.snapshots/<older-timestamp>/` (Q3).
+    `.allowsTrashing`, `.trashContainer` enumerates empty. Recovery story
+    (updated by [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]],
+    which removed the `.snapshots/<ts>/` subtree entirely): "Restore from…"
+    mounts the snapshot from before the deletion as its own separate,
+    ephemeral, read-only domain; copy the file out, or use "Put Back" to graft
+    it into the live domain by reference (no re-upload).
   - Finder decorations deferred; custom actions limited to the one "Fetch now"
     action required by Q4.
   - **tagData / favoriteRank (follow-on work):** Finder tags and sidebar
@@ -549,7 +553,7 @@ domain's store, but is not on any request path.
 | Q6 | Partial/ranged fetch | **Resolved**: required in v1 (media-archive use case) |
 | Q7 | Snapshot debounce policy | **Resolved**: 30 s quiet / 5 min cap; statistics logging required (§9.1) |
 | Q8 | Conflict handling | **Resolved**: LWW + UI conflict notices + per-domain read-only mode + async-mutation test framework |
-| Q9 | Feature cut | **Resolved**: no trash (recover via `.snapshots/`); tagData & thumbnails are documented follow-on work |
+| Q9 | Feature cut | **Resolved**: no trash (recover via "Restore from…" a pinned-manifest domain, [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] — superseded the original `.snapshots/` recovery story); tagData & thumbnails are documented follow-on work |
 | Q10 | Appex network/proxy | **Resolved**: standard Go networking suffices |
 | Q11 | Deployment target and arch | **Resolved**: **arm64 only**; deployment target **macOS 26 "Tahoe" and later** (stated as "macOS 25+" — Apple's numbering jumped 15→26 for the 2025 release; flag if macOS 15 Sequoia was meant). Comfortably above the 12.3 partial-fetch floor |
 | Q12 | Kopia-subtree changes | **Resolved**: **attempt to require none** — `HasDirEntryOrNil`, `virtualfs`, `restore`, `snapshotfs` appear sufficient; prompts must prefer solving in `gokopiafp` and report gaps rather than patching. If a change proves unavoidable, it lands as a **separate CL against the kopia tree** (own commit touching only `kopia/`), never mixed with main-tree work |

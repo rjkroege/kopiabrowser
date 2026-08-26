@@ -317,22 +317,27 @@ final class ExtensionTests: XCTestCase {
         wait(for: [exp], timeout: 10)
     }
 
-    func testPerformActionPutBackOfUnchangedHistoricalFile() throws {
+    func testPerformActionPutBackOfUnchangedFile() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
-        let ext = Extension(domain: domain)
-        let session = try ext.session() // same cached session performAction will reuse below
+        let session = try DomainSession.open(domain: domain) // the r/w sibling, kept open
 
         // README.txt is unchanged across the fixture's snapshots (see
-        // DomainSessionTests' putback test), so this can never dirty the store.
-        // Uses the NEWEST manifest (never thinned by retention), not a
-        // hard-coded oldest one — see TestDomainHarness.newestManifestHistoricalID.
-        let historicalID = NSFileProviderItemIdentifier(
-            try TestDomainHarness.newestManifestHistoricalID(session, path: "README.txt"))
+        // DomainSessionTests' putback test), so this can never dirty the
+        // destination. Uses the NEWEST manifest (never thinned by retention),
+        // not a hard-coded oldest one — see
+        // TestDomainHarness.makePinnedDomainAtNewestManifest.
+        let pinnedDomain = try TestDomainHarness.makePinnedDomainAtNewestManifest(sourceSession: session)
+        defer { TestDomainHarness.teardown(pinnedDomain) }
+
+        let pinnedExt = Extension(domain: pinnedDomain)
+        let pinnedSession = try pinnedExt.session()
+        let itemID = NSFileProviderItemIdentifier(
+            try TestDomainHarness.resolveItemID(pinnedSession, path: "README.txt"))
 
         let exp = expectation(description: "performAction")
-        _ = ext.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.PutBack"),
-                              onItemsWithIdentifiers: [historicalID]) { error in
+        _ = pinnedExt.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.PutBack"),
+                              onItemsWithIdentifiers: [itemID]) { error in
             XCTAssertNil(error)
             exp.fulfill()
         }

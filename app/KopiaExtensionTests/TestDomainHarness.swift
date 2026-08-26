@@ -44,7 +44,8 @@ enum TestDomainHarness {
     /// actual fileproviderd registration, so nothing here needs the domain to
     /// be added via NSFileProviderManager.
     @discardableResult
-    static func makeDomain(readOnly: Bool = false, source: String = fixtureSource) throws -> NSFileProviderDomain {
+    static func makeDomain(readOnly: Bool = false, source: String = fixtureSource,
+                          manifestID: String? = nil) throws -> NSFileProviderDomain {
         try requireFixture()
 
         guard let configURL = Shared.kopiaConfigPath else {
@@ -64,7 +65,8 @@ enum TestDomainHarness {
         }
 
         let config = DomainConfig(id: "swifttest-\(UUID().uuidString)",
-                                  displayName: "SwiftTest", source: source, readOnly: readOnly)
+                                  displayName: "SwiftTest", source: source, readOnly: readOnly,
+                                  pinnedManifestID: manifestID)
         var all = DomainConfig.loadAll()
         all.append(config)
         DomainConfig.saveAll(all)
@@ -92,34 +94,26 @@ enum TestDomainHarness {
         }
     }
 
-    /// The current newest manifest ID for the fixture source, read live via
-    /// snapshotBaseline() rather than the static tools/mkrepo.sh-written
-    /// snapshots.json: kopia's own retention/thinning (design Q3) can and does
-    /// prune the OLDEST manifests once enough newer ones accumulate (this
-    /// project's own write-path/snapshotNow tests create new manifests), so a
-    /// hard-coded "oldest" manifest ID can 404 ("snapshot not found") once
-    /// enough such tests have run. The newest manifest is never thinned.
-    /// Requires README.txt (or whatever `path` names) to be unchanged at that
-    /// manifest relative to the live tip for callers doing an identical-content
-    /// put-back — true for README.txt across every fixture edit (tools/README.md).
-    static func newestManifestHistoricalID(_ session: DomainSession, path: String) throws -> String {
-        let baseline = try session.snapshotBaseline()
-        guard let newest = baseline.first else {
-            throw XCTSkip("no snapshots in the fixture baseline")
+    /// Registers (but does not open — that's the caller's job, directly via
+    /// DomainSession.open or indirectly via Extension.session(), never both:
+    /// bbolt's file lock is not reentrant even within one process) a
+    /// pinned-manifest read-only domain at the fixture source's CURRENT
+    /// newest manifest (prompts/054's cross-domain put-back), read live via
+    /// listSnapshots() rather than the static tools/mkrepo.sh-written
+    /// snapshots.json: kopia's own retention/thinning (design Q3) can and
+    /// does prune the OLDEST manifests once enough newer ones accumulate
+    /// (this project's own write-path/snapshotNow tests create new
+    /// manifests), so a hard-coded "oldest" manifest ID can 404 ("snapshot
+    /// not found") once enough such tests have run. The newest manifest is
+    /// never thinned.
+    @discardableResult
+    static func makePinnedDomainAtNewestManifest(sourceSession: DomainSession) throws -> NSFileProviderDomain {
+        let manifests = try sourceSession.listSnapshots()
+        guard let newest = manifests.max(by: { $0.startTime < $1.startTime }) else {
+            throw XCTSkip("no snapshots for the fixture source")
         }
 
-        // newest.id is encodeHistID(manifestID, "") = "snap:<manifestID>:" (see
-        // gokopiafp/session/snapshots.go); folders sort newest-first.
-        guard newest.id.hasPrefix("snap:"), newest.id.hasSuffix(":") else {
-            throw XCTSkip("unexpected baseline folder id shape: \(newest.id)")
-        }
-        let manifestID = newest.id.dropFirst("snap:".count).dropLast()
-
-        let base64Path = Data(path.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return "snap:\(manifestID):\(base64Path)"
+        return try makeDomain(readOnly: true, source: fixtureSource, manifestID: newest.id)
     }
 
     /// Resolves a "/"-separated path from the domain root to its store item

@@ -90,12 +90,19 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
     public var source: String
     /// Q8: read-only domains reject all mutations.
     public var readOnly: Bool
+    /// Non-nil pins this domain to one historical manifest ("Restore from…",
+    /// prompts/054) instead of the source's latest snapshot — an ephemeral,
+    /// permanently read-only view that never changes. `readOnly` must be true
+    /// whenever this is set (enforced at repo.open, Go-side).
+    public var pinnedManifestID: String?
 
-    public init(id: String = UUID().uuidString, displayName: String, source: String, readOnly: Bool = false) {
+    public init(id: String = UUID().uuidString, displayName: String, source: String,
+               readOnly: Bool = false, pinnedManifestID: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.source = source
         self.readOnly = readOnly
+        self.pinnedManifestID = pinnedManifestID
     }
 
     public static func loadAll() -> [DomainConfig] {

@@ -253,12 +253,6 @@ func TestOpItemGetErrors(t *testing.T) {
 		"op": "item.get", "handle": handle,
 		"args": map[string]any{"itemID": "no-such-item"},
 	}, CodeNotFound)
-
-	// Well-formed historical ID, but the manifest it names does not exist.
-	callExpectError(t, m, map[string]any{
-		"op": "item.get", "handle": handle,
-		"args": map[string]any{"itemID": encodeHistID("no-such-manifest", "")},
-	}, CodeNotFound)
 }
 
 func TestOpDirEnumerateErrors(t *testing.T) {
@@ -275,11 +269,6 @@ func TestOpDirEnumerateErrors(t *testing.T) {
 		"op": "dir.enumerate", "handle": handle,
 		"args": map[string]any{"itemID": "no-such-item"},
 	}, CodeNotFound)
-
-	callExpectError(t, m, map[string]any{
-		"op": "dir.enumerate", "handle": handle,
-		"args": map[string]any{"itemID": encodeHistID("no-such-manifest", "")},
-	}, CodeOpFailed)
 
 	// A file is not a directory.
 	callExpectError(t, m, map[string]any{

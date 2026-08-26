@@ -6,11 +6,8 @@ struct ContentView: View {
 
     @State private var showConnectSheet = false
 
-    // import-from-token form (any backend; token carries storage + password)
+    // connect-token form (any backend; token carries storage + password)
     @State private var tokenText = ""
-    @State private var tokenSource = ""
-    @State private var tokenName = "MyRepo"
-    @State private var tokenReadOnly = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,7 +23,7 @@ struct ContentView: View {
                 Divider()
             }
 
-            SnapshotPickerView()
+            SnapshotPickerView(model: model)
 
             if !model.statusMessage.isEmpty {
                 Divider()
@@ -67,37 +64,40 @@ struct ContentView: View {
         }
     }
 
-    /// Repository connection, in a dialog rather than a tab (prompts/054 UI
-    /// iteration): token paste is the recommended, most self-contained path
-    /// (runbook §8) — config-file import and new-filesystem-repo connect are
-    /// still on `DomainModel` but not exposed here for now.
+    /// Repository connection, as a standard macOS dialog (title + message +
+    /// one field + a Cancel/default button pair) rather than a tab
+    /// (prompts/054 UI iteration): token paste is the recommended, most
+    /// self-contained path (runbook §8) — config-file import and
+    /// new-filesystem-repo connect are still on `DomainModel` but not exposed
+    /// here. This only attaches the repository; it does not add a domain —
+    /// the picker lists sources inside it and mounts domains per-row.
     private var connectSheet: some View {
-        Form {
+        VStack(alignment: .leading, spacing: 16) {
             Text("Pick Backing Repository")
-                .font(.title2).bold()
-            Section("Paste a kopia connection token (any backend, incl. Storj)") {
-                Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; only the derived storage config and password are stored.")
-                    .font(.caption).foregroundStyle(.secondary)
-                SecureField("Connection token", text: $tokenText)
-                TextField("Snapshot source (user@host:/path)", text: $tokenSource)
-                TextField("Display name", text: $tokenName)
-                Toggle("Read-only", isOn: $tokenReadOnly)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { showConnectSheet = false }
-                    Button("Import token & Add Domain") {
-                        model.requestImportToken(tokenText, source: tokenSource,
-                                                 displayName: tokenName, readOnly: tokenReadOnly)
-                        tokenText = "" // drop the secret from memory once consumed
-                        showConnectSheet = false
-                    }
-                    .disabled(tokenText.isEmpty || tokenSource.isEmpty)
-                    .keyboardShortcut(.defaultAction)
+                .font(.headline)
+            Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; only the derived storage config and password are stored.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            SecureField("Connection token", text: $tokenText)
+                .textFieldStyle(.roundedBorder)
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    tokenText = ""
+                    showConnectSheet = false
                 }
+                .keyboardShortcut(.cancelAction)
+                Button("Set Backing Repository") {
+                    model.requestImportTokenRepoOnly(tokenText)
+                    tokenText = "" // drop the secret from memory once consumed
+                    showConnectSheet = false
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(tokenText.isEmpty)
             }
         }
-        .formStyle(.grouped)
-        .padding()
+        .padding(20)
         .frame(width: 440)
     }
 

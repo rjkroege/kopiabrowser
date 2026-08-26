@@ -1,10 +1,11 @@
 package session
 
 // Followup: after a snapshot the mutable-top items that went clean must be
-// re-reported through the working-set change feed (snapshotsChanges → Swift
+// re-reported through the working-set change feed (workingSetChanges → Swift
 // didUpdate), or Finder's "waiting to upload" badge never clears even though
 // the upload succeeded. The bug: the .workingSet signal on snapshot.completed
-// reached an enumerateChanges that only diffed the .snapshots manifest set.
+// reached an enumerateChanges that (pre-prompts/054) only diffed the
+// `.snapshots` manifest set.
 
 import (
 	"encoding/json"
@@ -24,13 +25,9 @@ func TestSnapshotReportsCleanedItemsToWorkingSet(t *testing.T) {
 
 	ctx := contextForTest()
 
-	// Establish a base snapshot + reported set for the throwaway source, so the
-	// working-set feed has a baseline to diff against.
+	// Establish a base snapshot for the throwaway source.
 	if _, err := s.repo.CreateSnapshot(ctx, s.st, s.source, "seed", s.rec); err != nil {
 		t.Fatalf("seed snapshot: %v", err)
-	}
-	if _, err := s.snapshotsBaseline(ctx); err != nil {
-		t.Fatalf("baseline: %v", err)
 	}
 
 	// Create a new local file: it starts dirty ("not uploaded yet").
@@ -61,9 +58,9 @@ func TestSnapshotReportsCleanedItemsToWorkingSet(t *testing.T) {
 
 	// The working-set change feed must now re-report the item as clean so the
 	// badge clears.
-	ch, err := s.snapshotsChanges(ctx)
+	ch, err := s.workingSetChanges(ctx)
 	if err != nil {
-		t.Fatalf("snapshotsChanges: %v", err)
+		t.Fatalf("workingSetChanges: %v", err)
 	}
 
 	var found *Item

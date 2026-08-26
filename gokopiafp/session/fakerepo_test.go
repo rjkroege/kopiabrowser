@@ -512,13 +512,10 @@ func openOnFake(t *testing.T, m *Manager, fake *fakeRepo, source string) uint64 
 		t.Fatal(err)
 	}
 
-	s := &Session{repo: fake, st: st, rec: rec, source: source, hist: newHistCache()}
+	s := &Session{repo: fake, st: st, rec: rec, source: source}
 	s.emit = m.emit
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot) // manual: snapshot only when the timeline says
-	if ids, ierr := s.currentManifestIDs(s.snapCtx); ierr == nil {
-		s.setReported(ids)
-	}
 
 	m.mu.Lock()
 	m.next++

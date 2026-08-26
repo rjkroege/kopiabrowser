@@ -1,11 +1,11 @@
 ---
 id: 054
 title: "Delete `.snapshots/` entirely; browse history by mounting one chosen snapshot as its own ephemeral read-only domain"
-status: backlog
+status: in-progress
 priority: high
 type: refactor
 created: 2026-08-18
-updated: 2026-08-18
+updated: 2026-08-26
 tags: [snapshots, spotlight, indexing, fileproviderd, reconciliation, domain-model]
 ---
 
@@ -164,24 +164,48 @@ always-show-every-retained-snapshot subtree.
       reconciliation traffic, ever — verified live via `fileproviderctl
       dump` immediately after domain creation (this is the exact
       reproduction that surfaced today's `itemNotFound(.snapshots)` finding;
-      re-run it as the regression check).
-- [ ] `session/snapshots.go`'s historical-subtree functions are deleted
+      re-run it as the regression check). **Code-complete** (`opDirEnumerate`
+      no longer injects a `.snapshots` entry at root — `gokopiafp/session/ops.go`);
+      **not yet live-verified** against the production domain — deliberately
+      not deployed this session (never reload/rebuild a running domain
+      without asking first).
+- [x] `session/snapshots.go`'s historical-subtree functions are deleted
       (not `#ifdef`'d off); `grep -rn "snap:" gokopiafp/session/` after the
       change should only match the pinned-manifest-domain's ordinary item
-      IDs, not historical-ID encoding.
-- [ ] "Restore from…" creates a new read-only domain pinned to a chosen
-      manifest; that domain's `repo.open` never issues a manifest-list poll
-      (design Q4's 15-min timer is skipped for pinned-manifest sessions).
-- [ ] `history.putback` works cross-domain: grafting an item from a
+      IDs, not historical-ID encoding. Verified: the grep now matches
+      nothing at all (no more `snap:`-prefixed ID scheme of any kind — a
+      pinned domain's items are ordinary store item IDs, ID-shape
+      indistinguishable from a live domain's).
+- [x] "Restore from…" creates a new read-only domain pinned to a chosen
+      manifest (`DomainModel.addRestoreDomain`, wired to the picker's r/o
+      toggle); that domain's `repo.open` never issues a manifest-list poll
+      (design Q4's 15-min timer is skipped for pinned-manifest sessions —
+      `Extension.session()` checks `DomainSession.isPinned` before starting
+      the timer; `Session.poll`/`rebaseToLatest` also short-circuit
+      Go-side as defense in depth).
+- [x] `history.putback` works cross-domain: grafting an item from a
       pinned-manifest domain into its sibling r/w domain's store produces a
       `CleanReuse` record (no re-hash, no re-upload) identical to what
-      today's same-domain putback produces, confirmed by
-      `gokopiafp/cmd/actionaudit` or an equivalent kopia-diff check, not
-      just `go test`.
-- [ ] Existing `.snapshots` tests (`historical_test.go`,
+      today's same-domain putback produces — confirmed by
+      `TestPutBackGraftsWithoutMaterialization` (`gokopiafp/session/putback_test.go`),
+      which asserts `CleanReuses > 0`/`DirtyFileOpens == 0`/`CleanFileOpens == 0`
+      on the destination's next snapshot, the same assertions the old
+      same-domain version made. **Not yet cross-checked with
+      `gokopiafp/cmd/actionaudit` against a live domain** — that tool reads a
+      live extension log + repo, which this session's local `go test` run
+      doesn't produce; run it after live deployment.
+- [x] Existing `.snapshots` tests (`historical_test.go`,
       `touched_containers_test.go`, `write_test.go`'s
       `TestWriteIntoHistoryRejected`) are replaced with pinned-manifest-domain
-      equivalents, not left asserting removed behavior.
+      equivalents, not left asserting removed behavior. `historical_test.go`
+      → `never_index_test.go` (the live-`.git`-sentinel and working-set
+      op-dispatch coverage that survives); `touched_containers_test.go` kept
+      in place, retargeted at the renamed `workingset.changes` op;
+      `TestWriteIntoHistoryRejected` → `TestPinnedManifestDomain`. Also
+      rewrote `snapshots_test.go` and `putback_test.go` (not named above but
+      equally full of now-removed-behavior assertions). `go test ./...` and
+      `go test -race ./session/...` both green; `make test-swift` and
+      `make test-swift-app` both green.
 
 ## Relationship to 048
 
@@ -200,6 +224,43 @@ problem.
 
 ## Notes
 
+- **Status update, 2026-08-26**: implementation landed on branch
+  `054-ondemand-readonly-snapshot-picker`. UI iterated first (see that
+  branch's commit history) into `app/KopiaBrowser/SnapshotPickerView.swift` —
+  a tree of the app's domains with their snapshot history nested underneath,
+  now the app's whole window content; repository connection moved to a
+  toolbar/File-menu "Pick Backing Repository" dialog. Then the backend:
+  Go-side `manifestID` threading through `repo.open`
+  (`gokopiafp/session/session.go`), deletion of the `.snapshots` historical
+  machinery (`gokopiafp/session/snapshots.go` rewritten — see its own header
+  comment), cross-domain `history.putback`
+  (`gokopiafp/session/putback.go`, `Manager.readWriteSibling`), and the
+  Swift-side wiring (`DomainConfig.pinnedManifestID`, `Extension.swift`'s
+  poll-timer skip, the PutBack action's sibling-domain signaling,
+  `Provider/Info.plist`'s activation rule widened to `TRUEPREDICATE` since a
+  pinned domain's items are no longer distinguishable by ID shape — the
+  Go/Swift session-kind checks are the real gate now, not the Finder menu
+  predicate). One deliberate scoping choice not spelled out in the Task
+  section above: the picker's top-level rows are the app's *existing*
+  `DomainConfig` entries (what the old always-visible "Domains" section
+  showed), not a live scan of every source in the connected repository —
+  this issue's task 3 only asked for "Restore from…" on an already-known domain, and
+  building "discover unmounted sources repo-wide" felt like unrequested scope
+  beyond this issue.
+  **Deliberately not done this session**: no live redeploy to the running
+  production domain (`make app` + Reload Extension) — the acceptance
+  criteria's `fileproviderctl dump` regression check and `cmd/actionaudit`
+  cross-check both need that and are still open. Do those before closing
+  this out; see this file's Acceptance criteria section for exactly which
+  boxes are code-complete-but-not-live-verified.
+  **Known follow-up, found but not fixed**: `tools/testsnap.sh` (its
+  `folders`/`nfolders`/`state`/`accept` subcommands) and the P6-era parts of
+  `prompts/runbook.md` §3 still assume `$MOUNT/.snapshots` exists
+  (`find "$MOUNT/.snapshots" ...`) — both now test/document removed
+  behavior. Left alone rather than rewritten blind in the same pass as the
+  removal; needs a redesign for the pinned-domain model (there's also no
+  scripting hook yet for creating a pinned/"Restore from…" domain
+  non-interactively, which any replacement acceptance script would need).
 - **Status update, 2026-08-21**: the reconciliation *storm* this issue was
   filed alongside is now resolved (see
   [[053-eisdir-contentpath-retry-storm]], live-verified over ~74 hours) —

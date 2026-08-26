@@ -1,174 +1,42 @@
 package session
 
-// Historical snapshot browsing (prompts/design.md Q3): a virtual, strictly read-only
-// `.snapshots/<RFC3339-timestamp>/` tree under the domain root. Item IDs are
-// *derived* from (manifestID, path) and fully reversible, so they are stable
-// forever and need no store row — a historical item can be resolved cold
-// (after a restart) from its ID alone. This subtree lives entirely outside
-// the delta store, so it can never leak into a snapshot upload.
+// External-change detection (design.md Q3/Q4) and the working-set change feed
+// that surfaces it to Finder. The `.snapshots/<ts>/` historical subtree this
+// file used to also implement was removed by prompts/054: history is now
+// browsed by mounting one chosen snapshot as its own separate, pinned-manifest
+// read-only domain (session.go's `Session.pinnedManifest`), not by exposing
+// every retained snapshot under the live domain.
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"log"
 	"sort"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pkg/errors"
-
-	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
+// neverIndexSentinelName/neverIndexSuffix: a synthetic, always-present,
+// zero-byte `.metadata_never_index` file — the classic macOS convention for
+// asking Spotlight's indexer to skip a directory's contents. Applied to any
+// live-tree directory literally named `.git` (prompts/053), after live
+// investigation found git-annex's hashed object store under
+// `.git/annex/objects/` was the dominant source of Spotlight/reconciliation
+// traffic — the `.snapshots`-only version of this tactic (049) is gone along
+// with `.snapshots` itself (prompts/054), but the live-tree `.git` case this
+// generalized to remains.
 const (
-	// SnapshotsID is the fixed item ID of the virtual `.snapshots` container.
-	SnapshotsID = ".snapshots"
-	// SnapshotsName is its filename under the domain root.
-	SnapshotsName = ".snapshots"
-
-	snapPrefix = "snap:"
-
-	// neverIndexSentinelName/neverIndexSuffix: a synthetic, always-present,
-	// zero-byte `.metadata_never_index` file — the classic macOS convention
-	// for asking Spotlight's indexer to skip a directory's contents.
-	// Originally scoped to `.snapshots` alone
-	// (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md);
-	// generalized (prompts/053) to any directory literally named `.git`,
-	// live or historical, after live investigation (2026-08-17) found the
-	// dominant Spotlight/reconciliation traffic came from git-annex's
-	// hashed object store under `.git/annex/objects/` in the *live* tree,
-	// not `.snapshots` — which the original tactic never covered.
-	// Experimental: this convention is reported unreliable on recent macOS
-	// (see 049's own Context/Task) — deploying it is to check live whether
-	// it does anything, not an assumption that it works.
 	neverIndexSentinelName = ".metadata_never_index"
 	neverIndexSuffix       = "/" + neverIndexSentinelName
-
-	// neverIndexSentinelID is the `.snapshots`-rooted sentinel's ID, kept as
-	// a named constant since `.snapshots` itself (unlike a `.git` dir) has no
-	// single natural parent-ID variable in scope at every call site.
-	neverIndexSentinelID = SnapshotsID + neverIndexSuffix
 )
 
-// encodeHistID builds the reversible ID for (manifestID, slash-path).
-// An empty path denotes the snapshot root (its `<timestamp>` folder).
-func encodeHistID(manifestID, path string) string {
-	return snapPrefix + manifestID + ":" + base64.RawURLEncoding.EncodeToString([]byte(path))
-}
-
-func decodeHistID(id string) (manifestID, path string, ok bool) {
-	if !strings.HasPrefix(id, snapPrefix) {
-		return "", "", false
-	}
-
-	rest := id[len(snapPrefix):]
-
-	i := strings.IndexByte(rest, ':')
-	if i < 0 {
-		return "", "", false
-	}
-
-	p, err := base64.RawURLEncoding.DecodeString(rest[i+1:])
-	if err != nil {
-		return "", "", false
-	}
-
-	return rest[:i], string(p), true
-}
-
-func isHistoricalID(id string) bool {
-	if parentID, ok := isNeverIndexSentinelID(id); ok {
-		id = parentID
-	}
-
-	return id == SnapshotsID || strings.HasPrefix(id, snapPrefix)
-}
-
-// histCache memoizes manifest root DirEntries and timestamp folder names for a
-// session, so deep walks don't reload the same manifest repeatedly.
-type histCache struct {
-	mu    sync.Mutex
-	roots map[string][]byte // manifestID -> root DirEntry JSON
-	names map[string]string // manifestID -> unique <timestamp> folder name
-}
-
-func newHistCache() *histCache {
-	return &histCache{roots: map[string][]byte{}, names: map[string]string{}}
-}
-
-func (s *Session) manifestRoot(ctx context.Context, manifestID string) ([]byte, error) {
-	s.hist.mu.Lock()
-	if r, ok := s.hist.roots[manifestID]; ok {
-		s.hist.mu.Unlock()
-		return r, nil
-	}
-	s.hist.mu.Unlock()
-
-	root, err := s.repo.ManifestRoot(ctx, manifestID)
-	if err != nil {
-		return nil, err
-	}
-
-	s.hist.mu.Lock()
-	s.hist.roots[manifestID] = root
-	s.hist.mu.Unlock()
-
-	return root, nil
-}
-
-// snapshotFolders lists the `.snapshots` children: one folder per manifest,
-// named by its start time (UTC RFC3339), de-duplicated with a manifest-ID
-// suffix on collision (design Q3). Newest first.
-func (s *Session) snapshotFolders(ctx context.Context) ([]Item, error) {
-	if err := s.repo.Refresh(ctx); err != nil {
-		return nil, err
-	}
-
-	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
-	if err != nil {
-		return nil, err
-	}
-
-	sort.Slice(infos, func(i, j int) bool { return infos[i].StartTime.After(infos[j].StartTime) })
-
-	used := map[string]bool{}
-
-	s.hist.mu.Lock()
-	defer s.hist.mu.Unlock()
-
-	items := make([]Item, 0, len(infos))
-
-	for _, info := range infos {
-		name := info.StartTime.UTC().Format("2006-01-02T15-04-05Z")
-		if used[name] {
-			name = name + "_" + shortID(info.ID)
-		}
-
-		used[name] = true
-		s.hist.names[info.ID] = name
-
-		items = append(items, Item{
-			ID:      encodeHistID(info.ID, ""),
-			Parent:  SnapshotsID,
-			Name:    name,
-			Type:    string(snapshot.EntryTypeDirectory),
-			ModTime: info.StartTime,
-			Version: info.ID,
-		})
-	}
-
-	return items, nil
-}
-
-// neverIndexSentinelIDFor/neverIndexSentinelItemFor generalize the
-// `.metadata_never_index` tactic to any container — see neverIndexSentinelName's
-// doc comment for why every `.git` directory gets one, not just `.snapshots`.
+// neverIndexSentinelIDFor/neverIndexSentinelItemFor: the synthetic sentinel
+// item for a given parent container.
 func neverIndexSentinelIDFor(parentID string) string {
 	return parentID + neverIndexSuffix
 }
@@ -178,7 +46,7 @@ func neverIndexSentinelItemFor(parentID string) Item {
 		ID:      neverIndexSentinelIDFor(parentID),
 		Parent:  parentID,
 		Name:    neverIndexSentinelName,
-		Type:    string(snapshot.EntryTypeFile),
+		Type:    "f",
 		Version: "neverindex",
 	}
 }
@@ -193,268 +61,11 @@ func isNeverIndexSentinelID(id string) (parentID string, ok bool) {
 	return "", false
 }
 
-// pathBaseIsGit reports whether a historical slash-path's final component is
-// literally ".git" — i.e. the directory this path names is itself a `.git`
-// directory, not merely somewhere under one (that's underGitPath's job).
-func pathBaseIsGit(path string) bool {
-	if path == "" {
-		return false
-	}
-
-	if i := strings.LastIndexByte(path, '/'); i >= 0 {
-		return path[i+1:] == ".git"
-	}
-
-	return path == ".git"
-}
-
-func shortID(id string) string {
-	if len(id) > 8 {
-		return id[:8]
-	}
-
-	return id
-}
-
-// resolveHist returns the DirEntry JSON for (manifestID, path).
-func (s *Session) resolveHist(ctx context.Context, manifestID, path string) ([]byte, error) {
-	cur, err := s.manifestRoot(ctx, manifestID)
-	if err != nil {
-		return nil, err
-	}
-
-	if path == "" {
-		return cur, nil
-	}
-
-	for _, elem := range strings.Split(path, "/") {
-		children, err := s.repo.ReadDir(ctx, cur)
-		if err != nil {
-			return nil, err
-		}
-
-		var next []byte
-
-		for _, c := range children {
-			de, derr := gokopiafp.DecodeDirEntry(c)
-			if derr != nil {
-				return nil, derr
-			}
-
-			if de.Name == elem {
-				next = c
-				break
-			}
-		}
-
-		if next == nil {
-			return nil, errors.Errorf("path %q not found in manifest %q", path, manifestID)
-		}
-
-		cur = next
-	}
-
-	return cur, nil
-}
-
-// histItem builds the FFI item for a historical entry.
-func (s *Session) histItem(manifestID, path string, de *snapshot.DirEntry) Item {
-	joined := de.Name
-	if path != "" {
-		joined = path + "/" + de.Name
-	}
-
-	parent := encodeHistID(manifestID, path)
-	if path == "" && de.Name == "" {
-		parent = SnapshotsID // the timestamp folder's parent is `.snapshots`
-	}
-
-	return Item{
-		ID:       encodeHistID(manifestID, joined),
-		Parent:   parent,
-		Name:     de.Name,
-		Type:     string(de.Type),
-		Size:     de.FileSize,
-		ModTime:  de.ModTime.ToTime(),
-		Version:  de.ObjectID.String(),
-		UnderGit: underGitPath(path),
-	}
-}
-
-// underGitPath reports whether a slash-separated path (the ancestor portion,
-// not including the leaf's own name) passes through a ".git" component.
-func underGitPath(path string) bool {
-	for _, elem := range strings.Split(path, "/") {
-		if elem == ".git" {
-			return true
-		}
-	}
-
-	return false
-}
-
-// enumerateHistorical lists the children of a historical container item.
-func (s *Session) enumerateHistorical(ctx context.Context, itemID string) ([]Item, error) {
-	if itemID == SnapshotsID {
-		folders, err := s.snapshotFolders(ctx)
-		if err != nil {
-			return nil, err
-		}
-
-		return append(folders, neverIndexSentinelItemFor(SnapshotsID)), nil
-	}
-
-	manifestID, path, ok := decodeHistID(itemID)
-	if !ok {
-		return nil, errors.Errorf("not a historical item: %q", itemID)
-	}
-
-	dirJSON, err := s.resolveHist(ctx, manifestID, path)
-	if err != nil {
-		return nil, err
-	}
-
-	children, err := s.repo.ReadDir(ctx, dirJSON)
-	if err != nil {
-		return nil, err
-	}
-
-	items := make([]Item, 0, len(children))
-
-	for _, c := range children {
-		de, derr := gokopiafp.DecodeDirEntry(c)
-		if derr != nil {
-			return nil, derr
-		}
-
-		items = append(items, s.histItem(manifestID, path, de))
-	}
-
-	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-
-	if pathBaseIsGit(path) {
-		items = append(items, neverIndexSentinelItemFor(itemID))
-	}
-
-	return items, nil
-}
-
-// historicalItem returns the FFI item for a historical container/leaf ID.
-func (s *Session) historicalItem(ctx context.Context, itemID string) (Item, error) {
-	if parentID, ok := isNeverIndexSentinelID(itemID); ok {
-		return neverIndexSentinelItemFor(parentID), nil
-	}
-
-	if itemID == SnapshotsID {
-		return Item{
-			ID:      SnapshotsID,
-			Parent:  "root",
-			Name:    SnapshotsName,
-			Type:    string(snapshot.EntryTypeDirectory),
-			Version: "snapshots",
-		}, nil
-	}
-
-	manifestID, path, ok := decodeHistID(itemID)
-	if !ok {
-		return Item{}, errors.Errorf("not a historical item: %q", itemID)
-	}
-
-	de, err := s.resolveHistEntry(ctx, manifestID, path)
-	if err != nil {
-		return Item{}, err
-	}
-
-	if path == "" {
-		// the timestamp folder itself
-		s.hist.mu.Lock()
-		name := s.hist.names[manifestID]
-		s.hist.mu.Unlock()
-
-		if name == "" {
-			if _, ferr := s.snapshotFolders(ctx); ferr == nil {
-				s.hist.mu.Lock()
-				name = s.hist.names[manifestID]
-				s.hist.mu.Unlock()
-			}
-		}
-
-		return Item{
-			ID:      itemID,
-			Parent:  SnapshotsID,
-			Name:    name,
-			Type:    string(snapshot.EntryTypeDirectory),
-			ModTime: de.ModTime.ToTime(),
-			Version: manifestID,
-		}, nil
-	}
-
-	parentPath := ""
-	if i := strings.LastIndexByte(path, '/'); i >= 0 {
-		parentPath = path[:i]
-	}
-
-	return s.histItem(manifestID, parentPath, de), nil
-}
-
-// resolveHistEntry is resolveHist but returns the decoded DirEntry.
-func (s *Session) resolveHistEntry(ctx context.Context, manifestID, path string) (*snapshot.DirEntry, error) {
-	deJSON, err := s.resolveHist(ctx, manifestID, path)
-	if err != nil {
-		return nil, err
-	}
-
-	if path == "" {
-		// synthesize a directory entry for the manifest root
-		de, derr := gokopiafp.DecodeDirEntry(deJSON)
-		if derr != nil {
-			return nil, derr
-		}
-
-		de.Type = snapshot.EntryTypeDirectory
-
-		return de, nil
-	}
-
-	return gokopiafp.DecodeDirEntry(deJSON)
-}
-
-// readHistorical fills buf from a historical file's content.
-func (s *Session) readHistorical(ctx context.Context, itemID string, offset int64, buf []byte) int64 {
-	if _, ok := isNeverIndexSentinelID(itemID); ok {
-		return 0 // always empty
-	}
-
-	manifestID, path, ok := decodeHistID(itemID)
-	if !ok {
-		return ReadErrNotFound
-	}
-
-	deJSON, err := s.resolveHist(ctx, manifestID, path)
-	if err != nil {
-		return ReadErrNotFound
-	}
-
-	de, err := gokopiafp.DecodeDirEntry(deJSON)
-	if err != nil {
-		return ReadErrInternal
-	}
-
-	if de.Type != snapshot.EntryTypeFile {
-		return ReadErrNotFile
-	}
-
-	n, err := s.repo.ReadFile(ctx, deJSON, offset, buf)
-	if err != nil {
-		return ReadErrIO
-	}
-
-	return int64(n)
-}
-
 // pollSnapshots re-lists the source's manifests, diffs against the last-known
 // set persisted in the store, and reports what changed (design Q4). The
-// caller (Swift) signals the enumerators when Changed is true.
+// caller (Swift) signals the enumerators when Changed is true. A pinned
+// session (prompts/054) never polls: its view is a single, fixed manifest
+// that can never change, so there is nothing to detect.
 type PollResult struct {
 	Added   []string `json:"added"`
 	Removed []string `json:"removed"`
@@ -463,6 +74,10 @@ type PollResult struct {
 }
 
 func (s *Session) poll(ctx context.Context) (PollResult, error) {
+	if s.pinnedManifest != "" {
+		return PollResult{Count: 1, Added: []string{}, Removed: []string{}}, nil
+	}
+
 	// Serialized against uploads and rebase through the same actor slot as
 	// opSnapshotCreate (prompts/047): a poll landing mid-upload would
 	// otherwise race the very commit that's about to change what "current"
@@ -529,15 +144,6 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 
 	s.st.SetMeta(metaManifestSet, strings.Join(ids, ","))
 
-	// invalidate cached manifest roots/names so a rename or new manifest is
-	// reflected on the next enumeration
-	if res.Changed {
-		s.hist.mu.Lock()
-		s.hist.roots = map[string][]byte{}
-		s.hist.names = map[string]string{}
-		s.hist.mu.Unlock()
-	}
-
 	// infos is StartTime-sorted oldest-first (ListSnapshotManifests), unlike
 	// ids above which is lexically sorted by manifest id for set-diffing —
 	// take the true chronological latest from infos, not ids.
@@ -557,36 +163,18 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 
 const metaManifestSet = "manifestSet"
 
-// currentManifestIDs returns the source's manifest IDs, sorted. It refreshes
-// the repository first so snapshots created or thinned by other clients since
-// the handle was opened become visible (design Q4).
-func (s *Session) currentManifestIDs(ctx context.Context) ([]string, error) {
-	if err := s.repo.Refresh(ctx); err != nil {
-		return nil, err
-	}
-
-	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
-	if err != nil {
-		return nil, err
-	}
-
-	ids := make([]string, 0, len(infos))
-	for _, info := range infos {
-		ids = append(ids, info.ID)
-	}
-
-	sort.Strings(ids)
-
-	return ids, nil
-}
-
 // rebaseToLatest advances the mutable top onto the source's latest snapshot when
 // another kopia client has moved it ahead of our base, so external additions,
-// edits and deletions surface in the live Finder view rather than only under
-// .snapshots/ (design Q3). It preserves item IDs and local dirty edits
-// (last-writer-wins). Idempotent: a no-op once the base already equals the latest
-// manifest, so it is cheap to call on every working-set enumeration.
+// edits and deletions surface in the live Finder view (design Q3). It preserves
+// item IDs and local dirty edits (last-writer-wins). Idempotent: a no-op once
+// the base already equals the latest manifest, so it is cheap to call on every
+// working-set enumeration. A pinned session (prompts/054) never rebases: its
+// view is fixed at open and never changes.
 func (s *Session) rebaseToLatest(ctx context.Context) error {
+	if s.pinnedManifest != "" {
+		return nil
+	}
+
 	// Serialized against uploads and against a concurrent poll/rebase through
 	// the same actor slot as opSnapshotCreate (prompts/047): rebaseDir's
 	// lineage descent check and store mutations (Register/AdvanceBase/
@@ -703,77 +291,52 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 	return nil
 }
 
-// The working-set sync anchor and change feed are anchored on the *reported
-// set*: the manifest IDs the system's materialized `.snapshots` view currently
-// reflects, persisted in the store. This is deliberately NOT the live repo —
-// currentSyncAnchor must describe what the system has been told, or a deletion
-// that happened between the anchor sample and the change enumeration would be
-// invisible (both "from" and "current" would already be post-deletion).
-const metaReportedSet = "reportedManifestSet"
+// The working-set change feed carries mutable-top item churn to Finder:
+// upload-state transitions (dirty→uploading→clean, clearing the "waiting to
+// upload" badge) and rebaseToLatest's additions/removals/touched containers
+// (design Q3's external-change fast-forward, prompts/044). It used to also
+// carry `.snapshots` folder adds/removes; that half is gone with `.snapshots`
+// itself (prompts/054). The anchor is a session-local generation counter,
+// bumped only when there is something to report — the system never inspects
+// its value itself (WorkingSetEnumerator.enumerateChanges ignores the `from`
+// anchor it's handed and always asks for the current drained state), it only
+// needs to change when the feed does.
+const metaChangeGen = "changeGen"
 
-func setAnchor(ids []string) string {
-	sum := sha256.Sum256([]byte(strings.Join(ids, ",")))
-	return hex.EncodeToString(sum[:8])
-}
-
-func (s *Session) reportedSet() []string {
-	raw := s.st.GetMeta(metaReportedSet)
-	if raw == "" {
-		return nil
+func (s *Session) currentChangeAnchor() string {
+	if a := s.st.GetMeta(metaChangeGen); a != "" {
+		return a
 	}
 
-	return strings.Split(raw, ",")
+	return "0"
 }
 
-func (s *Session) setReported(ids []string) {
-	s.st.SetMeta(metaReportedSet, strings.Join(ids, ","))
+func (s *Session) bumpChangeAnchor() string {
+	gen, _ := strconv.ParseInt(s.st.GetMeta(metaChangeGen), 10, 64) //nolint:errcheck
+	gen++
+	v := strconv.FormatInt(gen, 10)
+	s.st.SetMeta(metaChangeGen, v)
+
+	return v
 }
 
-// snapshotsBaseline lists the current `.snapshots` folders and records them as
-// the reported set — called from the working-set enumerateItems, after which
-// the system's view equals the live repo.
-func (s *Session) snapshotsBaseline(ctx context.Context) ([]Item, error) {
-	folders, err := s.snapshotFolders(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	ids, err := s.currentManifestIDs(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	s.setReported(ids)
-
-	return folders, nil
+// workingSetAnchor is the working-set enumerator's currentSyncAnchor.
+func (s *Session) workingSetAnchor() string {
+	return s.currentChangeAnchor()
 }
 
-// snapshotAnchorValue returns the anchor of the reported set (initializing it
-// from the live repo on first use).
-func (s *Session) snapshotAnchorValue(ctx context.Context) (string, error) {
-	ids := s.reportedSet()
-	if ids == nil {
-		var err error
-		if ids, err = s.currentManifestIDs(ctx); err != nil {
-			return "", err
-		}
-
-		s.setReported(ids)
-	}
-
-	return setAnchor(ids), nil
+// workingSetBaseline is the working-set enumerator's initial enumerateItems.
+// Nothing is seeded here any more: without `.snapshots`, the working set has
+// no first-class items of its own, only the change feed below.
+func (s *Session) workingSetBaseline() []Item {
+	return []Item{}
 }
 
-// SnapshotChanges is the working-set change feed for the `.snapshots` tree:
-// which manifest folders appeared, which vanished, and the new sync anchor.
-type SnapshotChanges struct {
+// WorkingSetChanges is the working-set change feed.
+type WorkingSetChanges struct {
 	Added   []Item   `json:"added"`
 	Removed []string `json:"removed"`
 	Anchor  string   `json:"anchor"`
-	// PrevCount/LiveCount are diagnostic: the reported-set size diffed against
-	// and the current manifest count (surfaced in the extension's os_log).
-	PrevCount int `json:"prevCount"`
-	LiveCount int `json:"liveCount"`
 	// TouchedContainers holds IDs of live-tree directories whose listing
 	// changed via rebaseToLatest since the last feed (child added, removed, or
 	// updated by another kopia client). Swift signalEnumerator's each one so
@@ -782,68 +345,17 @@ type SnapshotChanges struct {
 	TouchedContainers []string `json:"touchedContainers"`
 }
 
-// snapshotsChanges diffs the live repo against the reported set, reports the
-// delta, and advances the reported set (the system applies enumerateChanges
-// deltas reliably, so advancing here is correct and avoids re-reporting).
-func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error) {
-	// Fast-forward the mutable top onto the source's latest snapshot so files
-	// added by another kopia client appear in the live view, not just under
-	// .snapshots/. Non-fatal: a rebase failure must not break the history feed.
+// workingSetChanges fast-forwards the mutable top onto the source's latest
+// snapshot (a no-op for a pinned session), then drains and reports whatever
+// item churn accumulated: upload-state transitions and rebase-driven
+// additions/removals/touched containers.
+func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, error) {
 	if rerr := s.rebaseToLatest(ctx); rerr != nil {
 		log.Printf("[%s] rebase to latest failed: %v", tag, rerr)
 	}
 
-	currentIDs, err := s.currentManifestIDs(ctx)
-	if err != nil {
-		return SnapshotChanges{}, err
-	}
+	out := WorkingSetChanges{}
 
-	prevIDs := s.reportedSet()
-
-	prev := map[string]bool{}
-	for _, id := range prevIDs {
-		prev[id] = true
-	}
-
-	current := map[string]bool{}
-	for _, id := range currentIDs {
-		current[id] = true
-	}
-
-	out := SnapshotChanges{Anchor: setAnchor(currentIDs), PrevCount: len(prevIDs), LiveCount: len(currentIDs)}
-
-	needFolders := false
-	for _, id := range currentIDs {
-		if !prev[id] {
-			needFolders = true
-			break
-		}
-	}
-
-	if needFolders {
-		folders, ferr := s.snapshotFolders(ctx)
-		if ferr != nil {
-			return SnapshotChanges{}, ferr
-		}
-
-		for _, it := range folders {
-			if !prev[it.Version] { // folder Version == manifestID
-				out.Added = append(out.Added, it)
-			}
-		}
-	}
-
-	for _, id := range prevIDs {
-		if !current[id] {
-			out.Removed = append(out.Removed, encodeHistID(id, ""))
-		}
-	}
-
-	// Re-report mutable-top items whose upload state changed since the last feed
-	// (dirty→uploading on snapshot.started, →clean on snapshot.completed). Swift
-	// maps Added to didUpdate, so Finder re-reads them and the badge/spinner
-	// tracks reality. Items deleted meanwhile are simply dropped from the batch;
-	// their removal flows through the ordinary change path.
 	for _, id := range s.drainItemUpdates() {
 		rec, ok := s.st.Get(id)
 		if !ok || rec.Tombstone {
@@ -853,13 +365,14 @@ func (s *Session) snapshotsChanges(ctx context.Context) (SnapshotChanges, error)
 		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(rec)))
 	}
 
-	// Mutable-top items a rebase forgot (removed by another client) are reported
-	// as deletions.
-	out.Removed = append(out.Removed, s.drainItemRemovals()...)
-
+	out.Removed = s.drainItemRemovals()
 	out.TouchedContainers = s.drainContainersTouched()
 
-	s.setReported(currentIDs)
+	if len(out.Added) > 0 || len(out.Removed) > 0 || len(out.TouchedContainers) > 0 {
+		out.Anchor = s.bumpChangeAnchor()
+	} else {
+		out.Anchor = s.currentChangeAnchor()
+	}
 
 	return out, nil
 }

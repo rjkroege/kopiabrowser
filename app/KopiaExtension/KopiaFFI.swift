@@ -158,13 +158,18 @@ public struct RepoOpenArgs: Encodable {
     public var source: String
     public var stateDir: String
     public var readOnly: Bool
+    /// Pins the session to one historical manifest (prompts/054's "Restore
+    /// from…") instead of the source's latest snapshot; requires readOnly.
+    public var manifestID: String?
 
-    public init(configPath: String, password: String, source: String, stateDir: String, readOnly: Bool) {
+    public init(configPath: String, password: String, source: String, stateDir: String, readOnly: Bool,
+               manifestID: String? = nil) {
         self.configPath = configPath
         self.password = password
         self.source = source
         self.stateDir = stateDir
         self.readOnly = readOnly
+        self.manifestID = manifestID
     }
 }
 
@@ -206,6 +211,26 @@ public struct ContentEnsureResult: Decodable {
     public let cachePath: String
     public let regionStart: Int64
     public let regionEnd: Int64
+}
+
+/// One snapshot manifest (mirrors gokopiafp/session/ops.go's manifestOut).
+/// Public and top-level (not nested in DomainSession, which isn't public) so
+/// both the extension and the app — the picker's "Restore from…" source,
+/// prompts/054 — can decode `snapshot.list` results.
+public struct ManifestOut: Decodable, Identifiable {
+    public let id: String
+    public let source: String
+    public let startTime: Date
+
+    public init(id: String, source: String, startTime: Date) {
+        self.id = id
+        self.source = source
+        self.startTime = startTime
+    }
+}
+
+public struct SnapshotListResult: Decodable {
+    public let manifests: [ManifestOut]
 }
 
 public struct RepoConnectArgs: Encodable {

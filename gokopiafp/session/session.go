@@ -88,9 +88,14 @@ type Session struct {
 	rec      *stats.Recorder
 	source   string
 	readOnly bool
-	hist     *histCache
-	deb      *debouncer
-	emit     func(kind string, fields map[string]any)
+	// pinnedManifest is non-empty for a session opened at a fixed historical
+	// manifest ("Restore from…", prompts/054) rather than the source's latest
+	// snapshot. Such a session is always readOnly, hydrates once from that
+	// manifest and never changes again, so it skips rebaseToLatest and the
+	// external-change poll entirely — there is nothing to fast-forward onto.
+	pinnedManifest string
+	deb            *debouncer
+	emit           func(kind string, fields map[string]any)
 
 	// prefetch is the prompts/018-prefetch-cache.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
@@ -105,7 +110,7 @@ type Session struct {
 	// itemUpd holds the IDs of mutable-top items whose upload state changed
 	// (dirty→uploading when a push starts, →clean when it completes) but which
 	// the system has not been re-read for yet. The working-set change feed
-	// (snapshotsChanges) drains this and reports the items as didUpdate, so
+	// (workingSetChanges) drains this and reports the items as didUpdate, so
 	// Finder re-reads them and the "waiting to upload" badge / spinner tracks
 	// reality. Without it, the .workingSet signal on snapshot.started/completed
 	// reached an enumerateChanges that only diffed the .snapshots manifest set,
@@ -463,7 +468,7 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 	case "item.delete":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemDelete(req.Args) })
 	case "history.putback":
-		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBack(ctx, req.Args) })
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBack(ctx, m, req.Args) })
 	case "stats.get":
 		// Placeholder pending the app-UI stats dashboard (design §9.1): the
 		// per-kind aggregation is unbuilt and will be reworked when that UI
@@ -473,27 +478,19 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.opRequestCancel(req.Args)
 	case "repo.poll":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opRepoPoll(ctx) })
-	case "snapshots.anchor":
+	case "workingset.anchor":
 		return m.withSession(req.Handle, func(s *Session) []byte {
-			sig, err := s.snapshotAnchorValue(ctx)
-			if err != nil {
-				return errResponse(CodeOpFailed, "anchor: %v", err)
-			}
-			return okResponse(map[string]any{"anchor": sig})
+			return okResponse(map[string]any{"anchor": s.workingSetAnchor()})
 		})
-	case "snapshots.baseline":
+	case "workingset.baseline":
 		return m.withSession(req.Handle, func(s *Session) []byte {
-			items, err := s.snapshotsBaseline(ctx)
-			if err != nil {
-				return errResponse(CodeOpFailed, "snapshot baseline: %v", err)
-			}
-			return okResponse(map[string]any{"items": items})
+			return okResponse(map[string]any{"items": s.workingSetBaseline()})
 		})
-	case "snapshots.changes":
+	case "workingset.changes":
 		return m.withSession(req.Handle, func(s *Session) []byte {
-			ch, err := s.snapshotsChanges(ctx)
+			ch, err := s.workingSetChanges(ctx)
 			if err != nil {
-				return errResponse(CodeOpFailed, "snapshot changes: %v", err)
+				return errResponse(CodeOpFailed, "working set changes: %v", err)
 			}
 			return okResponse(ch)
 		})
@@ -542,10 +539,6 @@ func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) i
 	s, ok := m.session(handle)
 	if !ok {
 		return ReadErrBadHandle
-	}
-
-	if isHistoricalID(itemID) {
-		return s.readHistorical(context.Background(), itemID, offset, buf)
 	}
 
 	if _, ok := isNeverIndexSentinelID(itemID); ok {
@@ -637,6 +630,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		Source     string `json:"source"`
 		StateDir   string `json:"stateDir"`
 		ReadOnly   bool   `json:"readOnly,omitempty"`
+		// ManifestID pins the session to one historical manifest ("Restore
+		// from…", prompts/054) instead of the source's latest snapshot.
+		ManifestID string `json:"manifestID,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -645,6 +641,12 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	if a.ConfigPath == "" || a.Source == "" || a.StateDir == "" {
 		return errResponse(CodeInvalidRequest, "repo.open needs configPath, source, stateDir")
+	}
+
+	// Pinning to a fixed manifest and allowing writes makes no sense: the
+	// whole point of a pinned view is that it never changes.
+	if a.ManifestID != "" && !a.ReadOnly {
+		return errResponse(CodeInvalidRequest, "manifestID requires readOnly")
 	}
 
 	// Events log through the standard logger (durable app-group file via
@@ -681,33 +683,33 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "opening prefetch cache: %v", err)
 	}
 
-	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, hist: newHistCache(), prefetch: pf}
+	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, pinnedManifest: a.ManifestID, prefetch: pf}
 	s.emit = m.emit
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(defaultQuietPeriod, defaultMaxLatency, s.doSnapshot)
 
-	// first open of this domain: hydrate the store from the latest snapshot
+	// first open of this domain: hydrate the store from the pinned manifest
+	// (prompts/054) or, ordinarily, the source's latest snapshot.
 	if _, ok := st.Get(store.RootID); !ok {
-		latest, lerr := r.LatestSnapshot(ctx, a.Source)
-		if lerr != nil {
-			s.close(ctx)
-			return errResponse(CodeOpFailed, "no snapshot to hydrate from: %v", lerr)
+		var (
+			info gokopiafp.ManifestInfo
+			ierr error
+		)
+
+		if a.ManifestID != "" {
+			info, ierr = r.LoadManifestInfo(ctx, a.ManifestID)
+		} else {
+			info, ierr = r.LatestSnapshot(ctx, a.Source)
 		}
 
-		if herr := st.Hydrate(latest.RootEntry, latest.ID, latest.StartTime); herr != nil {
+		if ierr != nil {
+			s.close(ctx)
+			return errResponse(CodeOpFailed, "no snapshot to hydrate from: %v", ierr)
+		}
+
+		if herr := st.Hydrate(info.RootEntry, info.ID, info.StartTime); herr != nil {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
-		}
-	}
-
-	// Seed the `.snapshots` reported set from the live repo on the FIRST open
-	// only. It represents what the system's materialized view reflects and is
-	// persisted in the store, so it must survive extension restarts —
-	// re-seeding on every open would clobber it and hide changes that occurred
-	// while the extension was down (§Q4).
-	if s.reportedSet() == nil {
-		if ids, ierr := s.currentManifestIDs(ctx); ierr == nil {
-			s.setReported(ids)
 		}
 	}
 

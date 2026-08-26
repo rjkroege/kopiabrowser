@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
 )
 
 // retargetSession points a session at a unique throwaway source and shortens
@@ -94,48 +96,91 @@ func TestWriteReadOnlyRejected(t *testing.T) {
 	}, CodeReadOnly)
 }
 
-func TestWriteIntoHistoryRejected(t *testing.T) {
-	m := NewManager()
-	handle := openSession(t, m, false)
+// TestPinnedManifestDomain replaces the pre-prompts/054 TestWriteIntoHistoryRejected:
+// there is no more synthetic `.snapshots` container to reject writes into
+// inside a live domain — history is browsed by mounting one chosen manifest
+// as its own separate, pinned-manifest, read-only domain instead. This covers
+// that domain's write-protection and its "readOnly is mandatory" open-time
+// guard (prompts/054's task 1).
+func TestPinnedManifestDomain(t *testing.T) {
+	if _, err := os.Stat(testRepoDir + "/.complete"); err != nil {
+		t.Skipf("test repository not present; run tools/mkrepo.sh first (%v)", err)
+	}
 
-	// creating under the `.snapshots` container must fail (it is synthetic and
-	// not in the store) — permanently (CodeNotFound), not as a transient
-	// op-failed: a stale/historical parentID will never start resolving by
-	// retrying, and reporting it as transient drove a real live retry-storm
-	// (2026-08-16, store.ErrParentNotFound's doc comment).
+	ctx := contextForTest()
+
+	r, err := gokopiafp.OpenRepository(ctx, testConfig, testPassword)
+	if err != nil {
+		t.Fatalf("OpenRepository: %v", err)
+	}
+	t.Cleanup(func() { r.Close(ctx) }) //nolint:errcheck
+
+	infos, err := r.ListSnapshotManifests(ctx, testSource)
+	if err != nil {
+		t.Fatalf("ListSnapshotManifests: %v", err)
+	}
+	if len(infos) < 1 {
+		t.Skip("fixture has no snapshots")
+	}
+
+	chosen := infos[0].ID // the oldest, not necessarily the latest
+
+	m := NewManager()
+
+	// Pinning to a manifest without readOnly is rejected at open time, before
+	// any repository/store work happens.
+	callExpectError(t, m, map[string]any{
+		"op": "repo.open",
+		"args": map[string]any{
+			"configPath": testConfig, "password": testPassword, "source": testSource,
+			"stateDir": t.TempDir(), "readOnly": false, "manifestID": chosen,
+		},
+	}, CodeInvalidRequest)
+
+	// A properly pinned (readOnly) session opens and hydrates from the CHOSEN
+	// manifest, not the source's latest.
+	res := call(t, m, map[string]any{
+		"op": "repo.open",
+		"args": map[string]any{
+			"configPath": testConfig, "password": testPassword, "source": testSource,
+			"stateDir": t.TempDir(), "readOnly": true, "manifestID": chosen,
+		},
+	})
+
+	var out struct {
+		Handle       uint64 `json:"handle"`
+		BaseManifest string `json:"baseManifest"`
+	}
+	if err := json.Unmarshal(res, &out); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		data, _ := json.Marshal(map[string]any{"op": "repo.close", "handle": out.Handle}) //nolint:errcheck
+		m.Call(data)
+	})
+
+	if out.BaseManifest != chosen {
+		t.Errorf("pinned session hydrated from %q, want the chosen manifest %q", out.BaseManifest, chosen)
+	}
+
+	// Writes are rejected the same as any other read-only domain.
 	tmp := writeTemp(t, "x")
 	callExpectError(t, m, map[string]any{
-		"op": "item.create", "handle": handle,
-		"args": map[string]any{"parentID": SnapshotsID, "name": "x.txt", "type": "f", "contentPath": tmp},
-	}, CodeNotFound)
+		"op": "item.create", "handle": out.Handle,
+		"args": map[string]any{"parentID": "root", "name": "x.txt", "type": "f", "contentPath": tmp},
+	}, CodeReadOnly)
 
-	// same for renaming/reparenting an existing item into `.snapshots` —
-	// opItemModify's rename path hits the identical store.ErrParentNotFound.
-	root := enumerate(t, m, handle, "root")
-	var anyID string
-	for _, it := range root {
-		anyID = it.ID
-		break
-	}
-	if anyID != "" {
-		callExpectError(t, m, map[string]any{
-			"op": "item.modify", "handle": handle,
-			"args": map[string]any{"itemID": anyID, "newParentID": SnapshotsID},
-		}, CodeNotFound)
-	}
+	// The 15-minute external-change poll is a no-op for a pinned session: its
+	// view can never change, so there is nothing to detect.
+	pollRes := call(t, m, map[string]any{"op": "repo.poll", "handle": out.Handle})
 
-	// modifying a historical item id must fail
-	folders := enumerate(t, m, handle, SnapshotsID)
-	var histFolderID string
-	for _, it := range folders {
-		histFolderID = it.ID
-		break
+	var pr PollResult
+	if err := json.Unmarshal(pollRes, &pr); err != nil {
+		t.Fatal(err)
 	}
-
-	callExpectError(t, m, map[string]any{
-		"op": "item.delete", "handle": handle,
-		"args": map[string]any{"itemID": histFolderID},
-	}, CodeOpFailed)
+	if pr.Changed {
+		t.Errorf("pinned session's poll reported a change: %+v", pr)
+	}
 }
 
 // TestContentPathIsDirectoryPermanentlyFails covers a live-observed failure

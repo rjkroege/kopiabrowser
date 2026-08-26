@@ -52,7 +52,7 @@
 				<key>NSExtensionFileProviderActionName</key>
 				<string>Put Back</string>
 				<key>NSExtensionFileProviderActionActivationRule</key>
-				<string>SUBQUERY(fileproviderItems, $item, $item.itemIdentifier BEGINSWITH "snap:").@count &gt; 0</string>
+				<string>TRUEPREDICATE</string>
 			</dict>
 		</array>
 	</dict>

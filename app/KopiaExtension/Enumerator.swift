@@ -42,12 +42,13 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     }
 }
 
-/// The working set is the change channel for the `.snapshots/` history tree
-/// (design Q4): when the source's manifest set changes (a new snapshot, or
-/// thinning removing one), enumerateChanges reports the added folder items and
-/// the removed folder item IDs, with a sync anchor that is a fingerprint of
-/// the manifest set. Signaling this enumerator (app Refresh, custom action,
-/// 15-min timer) is what drives Finder to add/remove the timestamped folders.
+/// The working set is the push channel for mutable-top item churn: upload-state
+/// transitions (dirty→uploading→clean, clearing the "waiting to upload" badge)
+/// and rebaseToLatest's external-change fast-forward (design Q3, adds/removes/
+/// touched containers). Before prompts/054 it also carried the `.snapshots`
+/// manifest-set folder listing; that half is gone along with `.snapshots`
+/// itself. Signaling this enumerator (app Refresh, custom action, 15-min
+/// timer) is what drives Finder to pick up externally-made changes.
 final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
     let ext: Extension
 
@@ -59,13 +60,12 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
     func invalidate() {}
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-        // The working set holds the `.snapshots` folders so the system can
-        // track their comings and goings; recording this as the reported
-        // baseline aligns the change feed with the system's view.
+        // Nothing to seed: the working set has no first-class items of its
+        // own since prompts/054 (only the change feed below).
         extLog.info("workingSet.enumerateItems")
         DispatchQueue.global().async {
             do {
-                let items = try self.ext.session().snapshotBaseline()
+                let items = try self.ext.session().workingSetBaseline()
                 if !items.isEmpty {
                     observer.didEnumerate(items.map(self.ext.makeItem))
                 }
@@ -80,8 +80,8 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         extLog.info("workingSet.enumerateChanges")
         DispatchQueue.global().async {
             do {
-                let changes = try self.ext.session().snapshotChanges()
-                extLog.info("workingSet.changes: prev=\(changes.prevCount) live=\(changes.liveCount) +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)")
+                let changes = try self.ext.session().workingSetChanges()
+                extLog.info("workingSet.changes: +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)")
 
                 if let added = changes.added, !added.isEmpty {
                     observer.didUpdate(added.map(self.ext.makeItem))
@@ -118,7 +118,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
     }
 
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
-        let sig = (try? ext.session().snapshotAnchor()) ?? "0"
+        let sig = (try? ext.session().workingSetAnchor()) ?? "0"
         extLog.info("workingSet.currentSyncAnchor \(sig, privacy: .public)")
         completionHandler(NSFileProviderSyncAnchor(Data(sig.utf8)))
     }

@@ -7,9 +7,6 @@
 import FileProvider
 import Foundation
 
-/// Container identifier of the read-only `.snapshots` history tree (design Q3).
-let snapshotsContainer = NSFileProviderItemIdentifier(".snapshots")
-
 /// Poll cadence for externally-created/thinned snapshots (design Q4).
 private let pollInterval: TimeInterval = 15 * 60
 
@@ -87,7 +84,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         let s = try DomainSession.open(domain: domain)
         extLog.info("session opened, handle \(s.handle)")
         cachedSession = s
-        startPollTimerLocked()
+
+        // A pinned-manifest domain's view never changes (prompts/054), so the
+        // external-change poll timer has nothing to ever detect — skip it
+        // entirely rather than firing it for a permanent no-op.
+        if !s.isPinned {
+            startPollTimerLocked()
+        }
 
         return s
     }
@@ -456,12 +459,23 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     for id in itemIdentifiers {
                         _ = try session.putBack(DomainSession.storeID(id))
                     }
-                    // Surface the grafts through the working-set change feed:
-                    // opPutBack marks each graft changed, and this signal drives
+                    // The graft lands in the sibling read-write domain's store
+                    // (prompts/054: this domain is a pinned, read-only view), so
+                    // signal ITS working set, not this one — opPutBack marks the
+                    // graft changed there, and this signal drives that domain's
                     // enumerateChanges → didUpdate, placing the item under its
                     // parent. (Per-directory enumerateChanges is a no-op, P6, so
                     // signaling the destination container alone shows nothing.)
-                    NSFileProviderManager(for: self.domain)?.signalEnumerator(for: .workingSet) { _ in }
+                    if let sibling = DomainConfig.loadAll().first(where: {
+                        $0.source == session.config.source && !$0.readOnly
+                    }) {
+                        let siblingDomain = NSFileProviderDomain(
+                            identifier: NSFileProviderDomainIdentifier(rawValue: sibling.id),
+                            displayName: sibling.displayName)
+                        NSFileProviderManager(for: siblingDomain)?.signalEnumerator(for: .workingSet) { _ in }
+                    } else {
+                        extLog.error("performAction PutBack: no read-write sibling domain found for source \(session.config.source, privacy: .public)")
+                    }
                     extLog.info("performAction PutBack done \(itemIdentifiers.count) item(s)")
                     completionHandler(nil)
                 } catch {

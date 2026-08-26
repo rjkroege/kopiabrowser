@@ -40,10 +40,12 @@ final class EvictionSafetyTests: XCTestCase {
         XCTAssertTrue(item.isUploading, "spinner during the active push")
     }
 
-    // Read-only history items (.snapshots/) are never dirty, so they report as
-    // uploaded and are freely evictable/re-downloadable.
-    func testHistoricalItemIsUploaded() {
-        let item = Item(ffi(id: "snap:manifest123:cGF0aA", dirty: false))
+    // Items in a read-only domain (including a pinned-manifest "Restore
+    // from…" mount, prompts/054) are never dirty, so they report as uploaded
+    // and are freely evictable/re-downloadable; isUploaded depends only on
+    // the dirty flag, not on any particular item ID shape.
+    func testReadOnlyDomainItemIsUploaded() {
+        let item = Item(ffi(id: "i-in-a-readonly-domain", dirty: false))
         XCTAssertTrue(item.isUploaded)
     }
 

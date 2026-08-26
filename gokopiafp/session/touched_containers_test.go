@@ -2,9 +2,12 @@ package session
 
 // End-to-end coverage for prompts/044-rebase-does-not-signal-live-enumerator.md:
 // TouchedContainers must survive the whole path from gokopiafp.Rebase's real
-// diff of the P0 fixture, through session.rebaseToLatest/snapshotsChanges, out
-// through the exact "snapshots.changes" JSON op Swift's WorkingSetEnumerator
-// drives (DomainSession.SnapshotChanges.touchedContainers). This is distinct
+// diff of the P0 fixture, through session.rebaseToLatest/workingSetChanges, out
+// through the exact "workingset.changes" JSON op Swift's WorkingSetEnumerator
+// drives (DomainSession.SnapshotChanges.touchedContainers). Unaffected by
+// prompts/054's removal of `.snapshots/<ts>/`: this covers the live-tree
+// rebase/touched-container half of the change feed, not the historical
+// subtree. This is distinct
 // from TestWorkingSetCarriesRebaseChanges (rebase_wiring_test.go), which
 // synthesizes its rebase result by hand rather than running a real rebase, and
 // predates TouchedContainers entirely.
@@ -135,7 +138,7 @@ func TestSnapshotsChangesCarriesTouchedContainersEndToEnd(t *testing.T) {
 	// register it with a Manager, and drive it through the real op-dispatch
 	// surface so the test also exercises the exact JSON boundary Swift's
 	// DomainSession.SnapshotChanges decodes.
-	s := &Session{repo: r, st: st, rec: rec, source: testSource, hist: newHistCache()}
+	s := &Session{repo: r, st: st, rec: rec, source: testSource}
 	s.emit = func(string, map[string]any) {}
 
 	m := NewManager()
@@ -145,13 +148,13 @@ func TestSnapshotsChangesCarriesTouchedContainersEndToEnd(t *testing.T) {
 	m.sessions[handle] = s
 	m.mu.Unlock()
 
-	result := call(t, m, map[string]any{"op": "snapshots.changes", "handle": handle})
+	result := call(t, m, map[string]any{"op": "workingset.changes", "handle": handle})
 
 	var decoded struct {
 		TouchedContainers []string `json:"touchedContainers"`
 	}
 	if err := json.Unmarshal(result, &decoded); err != nil {
-		t.Fatalf("decoding snapshots.changes result: %v", err)
+		t.Fatalf("decoding workingset.changes result: %v", err)
 	}
 
 	if len(decoded.TouchedContainers) == 0 {

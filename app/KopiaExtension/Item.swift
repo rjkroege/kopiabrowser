@@ -61,7 +61,7 @@ final class Item: NSObject, NSFileProviderItemProtocol {
     /// edits not yet captured in a kopia snapshot — Finder shows the "waiting"
     /// badge (`isUploaded == false`) across the debounce window, and spins
     /// (`isUploading == true`) while the snapshot push is actually running.
-    /// Clean items (including all read-only/`.snapshots/` items) are uploaded.
+    /// Clean items (including every item in a read-only domain) are uploaded.
     var isUploaded: Bool { !(ffi.dirty ?? false) }
 
     var isUploading: Bool { ffi.uploading ?? false }
@@ -70,12 +70,6 @@ final class Item: NSObject, NSFileProviderItemProtocol {
         NSFileProviderItemVersion(
             contentVersion: Data(ffi.version.utf8),
             metadataVersion: Data("\(ffi.name)|\(ffi.size)|\(ffi.modTime.timeIntervalSince1970)".utf8))
-    }
-
-    /// Items in the `.snapshots/` history tree are strictly read-only
-    /// (design Q3), regardless of the write path landing in P7.
-    var isHistorical: Bool {
-        ffi.id == ".snapshots" || ffi.id.hasPrefix("snap:")
     }
 
     /// Content policy (design followup P0). Files download on demand and may be
@@ -88,8 +82,9 @@ final class Item: NSObject, NSFileProviderItemProtocol {
     }
 
     var capabilities: NSFileProviderItemCapabilities {
-        // History (`.snapshots/`) and read-only domains are strictly read-only.
-        if isHistorical || readOnlyDomain {
+        // Read-only domains (including a pinned-manifest "Restore from…" mount,
+        // prompts/054) are strictly read-only.
+        if readOnlyDomain {
             return ffi.type == "d" ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
         }
 

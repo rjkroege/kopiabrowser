@@ -22,24 +22,10 @@ func TestWorkingSetCarriesRebaseChanges(t *testing.T) {
 
 	ctx := contextForTest()
 
-	// Baseline the reported set so the .snapshots diff is empty and only our
-	// marked items show up.
-	if _, err := s.snapshotsBaseline(ctx); err != nil {
-		t.Fatalf("baseline: %v", err)
-	}
-
 	root := enumerate(t, m, handle, "root")
 
-	// Root also carries the synthetic `.snapshots` entry (ops.go), which has no
-	// store record; picking it here would make markItemsChanged mark an ID
-	// snapshotsChanges can never resolve via s.st.Get, so it'd silently vanish
-	// from ch.Added and fail the assertion below through no fault of the code
-	// under test. Skip it and mark a real mutable-top item instead.
 	var changedID string
-	for name, it := range root {
-		if name == SnapshotsName {
-			continue
-		}
+	for _, it := range root {
 		changedID = it.ID
 		break
 	}
@@ -51,9 +37,9 @@ func TestWorkingSetCarriesRebaseChanges(t *testing.T) {
 	s.markItemsChanged(changedID)
 	s.markItemsRemoved("i-removed-by-rebase")
 
-	ch, err := s.snapshotsChanges(ctx)
+	ch, err := s.workingSetChanges(ctx)
 	if err != nil {
-		t.Fatalf("snapshotsChanges: %v", err)
+		t.Fatalf("workingSetChanges: %v", err)
 	}
 
 	updated := false
