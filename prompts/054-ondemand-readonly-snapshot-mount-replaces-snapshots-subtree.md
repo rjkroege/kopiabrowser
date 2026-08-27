@@ -195,7 +195,15 @@ always-show-every-retained-snapshot subtree.
       for root cause, fix, and the test-gap each one exposes. Not closing
       this box on the strength of the go-test suite alone anymore; leave open
       until 062 lands and a fresh live cross-check (`cmd/actionaudit`) is
-      clean.
+      clean. **2026-08-27 update: 062's two bugs are fixed and (the
+      error-code one) live-verified, but a live-check attempt surfaced a
+      bigger blocker underneath both of them** —
+      [[064-cross-domain-putback-separate-processes-per-domain]]:
+      fileproviderd hosts each domain in its own OS process, so the
+      in-memory sibling lookup `history.putback` depends on
+      (`Manager.readWriteSibling`) can never find the sibling domain's
+      session live, at all, regardless of 062's fixes. This box stays open
+      until 064 lands, not just 062.
 - [x] Existing `.snapshots` tests (`historical_test.go`,
       `touched_containers_test.go`, `write_test.go`'s
       `TestWriteIntoHistoryRejected`) are replaced with pinned-manifest-domain

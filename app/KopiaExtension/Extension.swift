@@ -544,6 +544,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // A create/rename target name is already occupied. Also a
                 // permanent, non-retryable rejection — same reasoning as above.
                 return NSFileProviderError(.filenameCollision)
+            case "sibling-not-open":
+                // Cross-domain Put Back (prompts/054) found no open read-write
+                // session for the source: permanent until the user opens that
+                // domain, not a transient server hiccup. Reached only from the
+                // PutBack custom action's completionHandler, not the automatic
+                // reconciliation retry path, but still worth a non-.serverUnreachable
+                // code (prompts/062 bug 2) so a future caller on the retry path
+                // doesn't inherit the same silent-backoff failure mode. Carries the
+                // Go layer's "open <name> first" message directly.
+                return NSError(domain: NSFileProviderErrorDomain,
+                               code: NSFileProviderError.noSuchItem.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey: ffi.localizedDescription])
             default:
                 return NSError(domain: NSFileProviderErrorDomain,
                                code: NSFileProviderError.serverUnreachable.rawValue,

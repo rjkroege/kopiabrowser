@@ -249,7 +249,7 @@ func TestPutBackRejectsWrongSessionKind(t *testing.T) {
 	callExpectError(t, m2, map[string]any{
 		"op": "history.putback", "handle": roHandle,
 		"args": map[string]any{"itemID": roRoot["README.txt"].ID},
-	}, CodeOpFailed)
+	}, CodeSiblingNotOpen)
 }
 
 func TestPutBackMissingItemID(t *testing.T) {
@@ -381,6 +381,166 @@ func TestPutBackAutoCreatesMissingDirs(t *testing.T) {
 
 	if graft.Parent != newB.ID {
 		t.Errorf("graft parent = %q; want recreated dir %q", graft.Parent, newB.ID)
+	}
+
+	// Regression check for prompts/062 bug 1: dir.enumerate alone (above)
+	// proves the recreated directories exist in the store, but a real Finder
+	// client only learns about a new item through the working-set change
+	// feed (per-directory enumerateChanges is a no-op) — so both recreated
+	// directories, not just the graft leaf, must be in it.
+	drained := s.drainItemUpdates()
+	for _, want := range []string{newA.ID, newB.ID} {
+		found := false
+		for _, d := range drained {
+			if d == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("drainItemUpdates() = %v; missing recreated dir %q", drained, want)
+		}
+	}
+}
+
+// TestPutBackAutoCreatesOnlyMissingDirs is TestPutBackAutoCreatesMissingDirs's
+// partial-hierarchy sibling (prompts/062): only the deepest directory is
+// missing, so tipDirForPath must recreate exactly that one component and
+// leave the still-live ancestor completely alone — not touch its ID, and not
+// mark it changed again in the working-set feed (only the genuinely new
+// directory and the graft leaf belong there). Guards against a bug-1 fix that
+// overcorrects into marking the whole ancestor chain changed unconditionally.
+func TestPutBackAutoCreatesOnlyMissingDirs(t *testing.T) {
+	m := NewManager()
+
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot) // snapshot manually
+
+	a := putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "a", "type": "d"},
+	}))
+	b := putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": a.ID, "name": "b", "type": "d"},
+	}))
+
+	tmp := writeTemp(t, "deep\n")
+	putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": b.ID, "name": "nested.txt", "type": "f", "contentPath": tmp},
+	}))
+
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	// Delete only "b" (recursively — it still has "nested.txt" as a local
+	// child). "a" stays live and untouched.
+	call(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": b.ID, "recursive": true},
+	})
+
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+	histFile := histFileAtPath(t, m, pinnedHandle, "root", "a/b/nested.txt")
+
+	graft := putResult(t, call(t, m, map[string]any{
+		"op": "history.putback", "handle": pinnedHandle,
+		"args": map[string]any{"itemID": histFile.ID},
+	}))
+
+	// "a" must be the SAME record — never recreated.
+	root := enumerate(t, m, handle, "root")
+	stillA, ok := root["a"]
+	if !ok || stillA.ID != a.ID {
+		t.Fatalf("\"a\" changed identity: got %+v, want original ID %q", stillA, a.ID)
+	}
+
+	newB := enumerate(t, m, handle, a.ID)["b"]
+	if newB.ID == "" {
+		t.Fatal("put-back did not recreate directory \"b\"")
+	}
+	if newB.ID == b.ID {
+		t.Errorf("recreated \"b\" reused the deleted record's ID %q; want a fresh one", b.ID)
+	}
+
+	if graft.Parent != newB.ID {
+		t.Errorf("graft parent = %q; want recreated dir %q", graft.Parent, newB.ID)
+	}
+
+	// Only the genuinely new directory and the graft leaf are announced —
+	// "a" was never touched, so it must not be re-marked changed.
+	drained := s.drainItemUpdates()
+	want := map[string]bool{newB.ID: true, graft.ID: true}
+	if len(drained) != len(want) {
+		t.Errorf("drainItemUpdates() = %v; want exactly %v", drained, want)
+	}
+	for _, d := range drained {
+		if !want[d] {
+			t.Errorf("drainItemUpdates() unexpectedly includes %q", d)
+		}
+	}
+}
+
+// TestPutBackDirectoryIsLazy puts back a DIRECTORY (not a leaf file) that has
+// its own children in the pinned-manifest domain, and confirms the graft is
+// base-backed but registers no children eagerly — put-back must behave like
+// enumeration/resolveOrFaultChild's one-level-at-a-time laziness, not walk and
+// register the whole subtree up front (prompts/062).
+func TestPutBackDirectoryIsLazy(t *testing.T) {
+	m := NewManager()
+
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot) // snapshot manually
+
+	gallery := putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "gallery", "type": "d"},
+	}))
+	putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": gallery.ID, "name": "one.txt", "type": "f", "contentPath": writeTemp(t, "one\n")},
+	}))
+	putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": gallery.ID, "name": "two.txt", "type": "f", "contentPath": writeTemp(t, "two\n")},
+	}))
+
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	call(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": gallery.ID, "recursive": true},
+	})
+
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+	histDir := histFileAtPath(t, m, pinnedHandle, "root", "gallery")
+
+	graft := putResult(t, call(t, m, map[string]any{
+		"op": "history.putback", "handle": pinnedHandle,
+		"args": map[string]any{"itemID": histDir.ID},
+	}))
+
+	rec, ok := s.st.Get(graft.ID)
+	if !ok {
+		t.Fatal("grafted directory record not found")
+	}
+	if rec.Base == nil {
+		t.Error("grafted directory has no Base; want base-backed (same ObjectID as source)")
+	}
+	if rec.Dirty {
+		t.Error("grafted directory is dirty; put-back must land clean")
+	}
+
+	if kids := s.st.ChildrenOf(graft.ID); len(kids) != 0 {
+		t.Errorf("ChildrenOf(%q) = %v immediately after graft; want none until something enumerates it", graft.ID, kids)
 	}
 }
 

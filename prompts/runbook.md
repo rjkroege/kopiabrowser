@@ -69,9 +69,36 @@ open app/build/Debug/KopiaBrowser.app --args --reload-domains
 This calls `NSFileProviderManager.disconnect(reason:options:.temporary)` then
 `.reconnect()` (`DomainModel.reloadExtension(_:)`) — tells `fileproviderd`
 the extension is going away on purpose instead of letting it infer a crash.
-**Not yet empirically confirmed to avoid the stream-reset fallback** — verify
-with `fileproviderctl dump` before relying on it; see
-`prompts/025-graceful-restart-path.md`'s "Open questions."
+**Confirmed to avoid the stream-reset fallback** (`prompts/062-fix-putback-missing-path-hierarchy-and-sibling-not-open-error.md`'s
+2026-08-27 live-check session: `fileproviderctl dump` showed `stream reset:
+no` and unchanged reconciliation counts across two consecutive reloads) —
+see `prompts/025-graceful-restart-path.md`'s "Open questions" for the
+original open item this closes.
+
+**Gotcha: reload can silently keep serving a stale build if the domain was
+ever registered against a *different* build output location.** `make
+app`/`make release` build into `app/build/Debug` (or `Release`) —
+`xcodebuild -showBuildSettings` for `-target KopiaBrowser` resolves
+`BUILT_PRODUCTS_DIR` there. But `make test-swift`/`make test-swift-app` (the
+`-scheme KopiaExtensionTests`/`KopiaBrowserTests` xcodebuild **test**
+actions) resolve `BUILT_PRODUCTS_DIR` to the standard Xcode **DerivedData**
+location instead (`~/Library/Developer/Xcode/DerivedData/KopiaBrowser-*/Build/Products/Debug`)
+— a completely different copy of the same-bundle-ID app. If a domain was
+ever registered while a DerivedData-built copy was the one running (e.g. a
+prior `make test-swift-app`, which briefly launches the host app), a later
+`make app` + reload can rebuild and re-register `app/build/Debug` all it
+wants — `fileproviderctl dump` still shows `stream reset: no` and the
+extension log still shows fresh PIDs and "reloadExtension: disconnecting
+…" — while the domain keeps being served by the untouched, stale DerivedData
+copy. **Diagnose**: `ps aux | grep Provider.appex` and check which of the
+two locations the running `Provider` binary's path actually starts with. If
+it's DerivedData, refresh that copy directly without launching anything:
+`cd app && xcodebuild build-for-testing -project KopiaBrowser.xcodeproj
+-scheme KopiaBrowserTests -configuration Debug -destination
+'platform=macOS,arch=arm64'` (matches that scheme's `BUILT_PRODUCTS_DIR`
+exactly; `build-for-testing` stages the binaries and re-runs
+`lsregister -f -R` without running any tests), then reload as usual. Found
+live during `prompts/062`'s build+reload+live-check session, 2026-08-27.
 
 ### Release build (`make release`)
 

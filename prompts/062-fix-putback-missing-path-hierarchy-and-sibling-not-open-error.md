@@ -1,7 +1,7 @@
 ---
 id: 062
 title: "Fix cross-domain put-back: recreated missing directories never surface to Finder; sibling-not-open failure reported as a generic connection error"
-status: backlog
+status: in-progress
 priority: high
 type: bug
 created: 2026-08-27
@@ -172,27 +172,137 @@ already in that file:
 
 ## Acceptance criteria
 
-- [ ] `TestPutBackAutoCreatesMissingDirs`'s strengthened assertion (recreated
+- [x] `TestPutBackAutoCreatesMissingDirs`'s strengthened assertion (recreated
       dirs present in `drainItemUpdates()`) passes.
-- [ ] The new partial-hierarchy test passes and confirms the smallest-number
-      recreation (only truly missing components are created; already-live
-      ancestors are reused, not touched or re-marked changed).
-- [ ] The new directory-put-back test confirms the recreated directory is
-      base-backed and lazy (no eager child registration).
-- [ ] The new sibling-not-open test confirms a distinct error code
-      (`"sibling-not-open"`, not `"op-failed"`) from the Go layer.
-- [ ] Swift's `Extension.mapError` has a case for the new code that surfaces
-      an actionable message instead of `.serverUnreachable` — live-verified
-      (Finder actually shows the actionable text, or at minimum stops
-      retrying as if transient), since this half has no Go-test coverage.
+- [x] The new partial-hierarchy test (`TestPutBackAutoCreatesOnlyMissingDirs`)
+      passes and confirms the smallest-number recreation (only truly missing
+      components are created; already-live ancestors are reused, not touched
+      or re-marked changed).
+- [x] The new directory-put-back test (`TestPutBackDirectoryIsLazy`) confirms
+      the recreated directory is base-backed and lazy (no eager child
+      registration).
+- [x] The sibling-not-open case (`TestPutBackRejectsWrongSessionKind`,
+      updated in place rather than duplicated — it already called
+      `history.putback` with no read-write sibling open) confirms a distinct
+      error code (`"sibling-not-open"`, not `"op-failed"`) from the Go layer.
+- [x] Swift's `Extension.mapError` has a case for the new code that surfaces
+      an actionable message instead of `.serverUnreachable`
+      (`app/KopiaExtension/Extension.swift`) — **live-verified 2026-08-27**:
+      after a build+reload (see Notes below for the DerivedData-staleness
+      detour that took), a real live Put Back attempt surfaced
+      `sibling-not-open: no open read-write domain for "rjkroege@adaskin:/a"
+      — open it first` in Finder (title "The file doesn't exist", from
+      `.noSuchItem`'s default description, plus our custom message) instead
+      of a generic connection failure. The underlying condition it's
+      reporting turned out to be permanent for a much bigger reason than
+      this issue anticipated — see
+      [[064-cross-domain-putback-separate-processes-per-domain]].
 - [ ] Live re-check: putting back a file whose original path's parent
       directories are gone actually appears in Finder under the recreated
       hierarchy, verified against the running domain (not just `go test`).
+      **Blocked, not just deferred** — see 2026-08-27 Notes update below:
+      cross-domain put-back cannot reach this code path live at all right
+      now, for a reason bigger than this issue
+      ([[064-cross-domain-putback-separate-processes-per-domain]]).
 - [ ] `gokopiafp/cmd/actionaudit` run against the live domain after this
       lands, per 054's still-open acceptance criterion for cross-domain
-      put-back.
+      put-back. Blocked on the same thing.
 
 ## Notes
+
+- **Status update, 2026-08-27 (build + reload + live-check session)**:
+  attempted the deploy this issue's implementation session deliberately left
+  undone. Found and fixed an unrelated build-tooling gotcha along the way,
+  then found a much bigger blocking issue while live-checking bug 2.
+  - **DerivedData staleness (build-tooling finding, now resolved, not
+    previously documented in runbook.md)**: `make app` + the runbook's
+    documented disconnect/reconnect reload procedure appeared to succeed
+    (no stream reset, extension log showed both domains reopening under new
+    PIDs) but a live Put Back still returned the OLD `op-failed` code, not
+    the new `sibling-not-open`. Root cause: the domains were registered
+    against a **stale Xcode DerivedData build**
+    (`~/Library/Developer/Xcode/DerivedData/KopiaBrowser-*/Build/Products/Debug`,
+    dated 2026-08-26) — not `app/build/Debug`, which is what `make
+    app`/`make release` actually build (confirmed via `xcodebuild
+    -showBuildSettings`: `-target KopiaBrowser` resolves `BUILT_PRODUCTS_DIR`
+    to `app/build/Debug`, but `-scheme KopiaBrowserTests`/`KopiaExtensionTests`
+    — i.e. `make test-swift`/`make test-swift-app` — resolve it to the
+    DerivedData path instead). A prior `make test-swift-app` run must have
+    launched the host app once and gotten fileproviderd to register the
+    domains against that copy; nothing in the normal `make app` + reload
+    workflow ever touches or re-registers that location again, so it goes
+    stale silently — reload "succeeds" (no stream reset, fresh PIDs) while
+    quietly still serving old code. Fixed by running `xcodebuild
+    build-for-testing -scheme KopiaBrowserTests -configuration Debug` (same
+    scheme, `build-for-testing` instead of `test` — refreshes the binaries
+    and re-runs `lsregister -f -R` without launching/running anything) to
+    refresh that exact location, then a normal reload. **This is worth
+    promoting into runbook.md §0** (a "how to tell which build a live domain
+    is actually running" check, e.g. `ps aux | grep Provider` then compare
+    that path against both `app/build/Debug` and DerivedData) — not done in
+    this session, flagged here instead since this session's scope was 062,
+    not runbook maintenance.
+  - **Live-check of bug 2 surfaced a bigger, separate blocking issue**: once
+    the correct binary was live, Put Back correctly returned
+    `sibling-not-open` — but investigating *why* the sibling was "not open"
+    despite the r/w Archive domain being actively mounted and browsed in
+    Finder revealed that `Manager.readWriteSibling`'s in-memory sibling
+    lookup can never work live at all: fileproviderd hosts each domain in
+    its **own OS process** (confirmed via `ps aux` and the extension log:
+    two distinct PIDs, one per domain), each with an independent Go runtime
+    and therefore an independent `Manager`/`sessions` map
+    (`gokopiafp/ffi/ffi.go`'s `mgr = session.NewManager()` is a
+    process-global). Filed as
+    [[064-cross-domain-putback-separate-processes-per-domain]] rather than
+    fixed inline here — it's a real architecture question (needs an IPC
+    mechanism of some kind) shared with
+    [[061-single-file-source-put-back-workaround]]'s Task 4, which
+    independently found the app↔extension half of the same problem. This
+    issue's two bugs are still correctly fixed and the error-code fix is
+    now live-verified; the missing-hierarchy fix (bug 1) remains
+    code-verified only by `go test`, since put-back can't reach that code
+    path live until 064 lands.
+
+- **Status update, 2026-08-27 (implementation session)**: both bugs fixed and
+  covered by go tests, `go test ./...` green (`gokopiafp`, full suite,
+  fixture reset via `tools/rmrepo.sh && tools/mkrepo.sh` afterward — the
+  fixture accumulates extra manifests across a run since several tests call
+  `CreateSnapshot` directly against the shared test repo, a pre-existing
+  behavior unrelated to this change; confirmed by reproducing
+  `TestPollDetectsManifestChanges`'s failure on a stashed pre-change tree
+  before resetting the fixture).
+  - Bug 1: `tipDirForPath` (`gokopiafp/session/putback.go`) now returns
+    `(id string, created []string, err error)`; `opPutBack` passes
+    `append(createdDirs, id)` into `markItemsChanged`.
+  - Bug 2: new `CodeSiblingNotOpen = "sibling-not-open"`
+    (`gokopiafp/session/session.go`); `opPutBack`'s no-sibling branch returns
+    it instead of `CodeOpFailed`; `Extension.mapError`
+    (`app/KopiaExtension/Extension.swift`) has a new case returning a
+    non-`.serverUnreachable` `NSError` carrying the Go layer's message —
+    picked `.noSuchItem`'s raw code as the wrapping `NSFileProviderError`
+    code (matching the pattern the `default:` branch already used for
+    `op-failed`), per the task's explicit instruction not to assume any
+    particular code is right without a live check.
+  - `TestPutBackRejectsWrongSessionKind`'s existing no-sibling case already
+    matched the new "sibling-not-open" test's description exactly (calls
+    `history.putback` against a session with no r/w sibling open, no
+    `openSession`/`retargetSession` for one) — updated its expected code
+    rather than adding a duplicate test.
+  - Added `TestPutBackAutoCreatesOnlyMissingDirs` (partial-hierarchy) and
+    `TestPutBackDirectoryIsLazy` (directory graft laziness) per the Task's
+    "Tests to add" list; strengthened `TestPutBackAutoCreatesMissingDirs`
+    in place.
+  - **Not done this session, deliberately**: any `make app`/`make
+    test-swift`/Xcode build — the production domain's extension was live
+    (confirmed via `ps aux`) throughout, and per
+    `feedback_rebuild_while_running_triggers_stream_reset`, rebuilding while
+    it's running risks a full ~11-hour reconciliation stream reset. The
+    Swift edit is a single new `case` mirroring the existing `already-exists`
+    case's exact pattern, so it's very likely correct, but is unverified by
+    a compiler until `make test-swift` (or a deploy) runs. Task item 5's
+    live re-check and the `cmd/actionaudit` cross-check are also still open
+    for the same reason — both need a deploy first. Do these, then flip
+    054's still-open cross-domain-putback acceptance criterion.
 
 - Both bugs were found by the user manually testing live, not by a failing
   `go test` run — the existing `go test` suite was green throughout (054's

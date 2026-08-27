@@ -53,6 +53,12 @@ const (
 	CodeBadPassword  = "bad-password"
 	CodeRepoNotFound = "repo-not-found"
 	CodeUnreachable  = "repo-unreachable"
+	// CodeSiblingNotOpen: cross-domain history.putback (prompts/054) found no
+	// open read-write session for the source. Permanent until the user opens
+	// that domain — same reasoning as CodeNotEmpty/CodeAlreadyExists above,
+	// split out of CodeOpFailed so this doesn't fall into the generic
+	// .serverUnreachable retry bucket (prompts/062).
+	CodeSiblingNotOpen = "sibling-not-open"
 )
 
 // kfp_read error returns (negative; 0 and positive are byte counts).

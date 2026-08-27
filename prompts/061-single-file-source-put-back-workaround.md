@@ -99,10 +99,9 @@ placeholder (design.md §6's ordinary lazy-materialization path handles the
 rest the same as any other clean item).
 
 **Open architecture question this issue does NOT resolve — the real
-blocker for this half of the feature.** `opPutBack`'s existing graft only
-works because both sides (the pinned source session and the sibling r/w
-session) are open in the **same OS process** — the extension
-(`Provider.appex`), sharing one Go-side `Manager`/`sessions` map
+blocker for this half of the feature.** `opPutBack`'s graft needs both sides
+(the pinned source session and the sibling r/w session) open in the **same
+OS process**, sharing one Go-side `Manager`/`sessions` map
 (`Manager.readWriteSibling`, `gokopiafp/session/session.go`). This issue's
 flow is triggered from the **app** process, and 060's own investigation
 this session empirically confirmed app and extension are separate
@@ -121,6 +120,21 @@ already held by the extension process if the domain is actually mounted
 (confirmed empirically elsewhere this session: a second same-process open
 against an already-open `store.bbolt` hangs until `bolt.Options.Timeout`,
 and a second *process* opening it would behave the same way).
+
+**Correction, 2026-08-27**: the "same OS process" premise above turned out
+to be false even for the **extension↔extension** case this issue assumed
+was fine. [[062-fix-putback-missing-path-hierarchy-and-sibling-not-open-error]]'s
+live-verification session found that `fileproviderd` hosts **each domain in
+its own separate `Provider.appex` process** — confirmed via `ps aux` and the
+extension log showing two distinct PIDs, one per domain, every time. So the
+Finder-triggered "Put Back" custom action (`org.liqui.kopiabrowser.action.PutBack`)
+that this Task 4 held up as the working, already-correct baseline is *itself*
+broken by the identical process-isolation problem, not just this issue's
+app-triggered flow. Filed as
+[[064-cross-domain-putback-separate-processes-per-domain]], which now owns
+both halves of this question — read it before designing either this issue's
+Task 4 or that one's fix, since whatever mechanism it lands on should very
+likely serve both call sites rather than each inventing its own.
 Candidate directions, none implemented or chosen here:
   - Invent a minimal app→extension request channel (e.g. a small
     request/response file or dedicated bbolt bucket in the App Group

@@ -84,10 +84,10 @@ func (s *Session) opPutBack(ctx context.Context, m *Manager, args json.RawMessag
 
 	sib, ok := m.readWriteSibling(s.source)
 	if !ok {
-		return errResponse(CodeOpFailed, "no open read-write domain for %q — open it first", s.source)
+		return errResponse(CodeSiblingNotOpen, "no open read-write domain for %q — open it first", s.source)
 	}
 
-	destParent, err := sib.tipDirForPath(ctx, dirPath)
+	destParent, createdDirs, err := sib.tipDirForPath(ctx, dirPath)
 	if err != nil {
 		return errResponse(CodeOpFailed, "resolving destination for %q: %v", dirPath, err)
 	}
@@ -128,11 +128,14 @@ func (s *Session) opPutBack(ctx context.Context, m *Manager, args json.RawMessag
 
 	// Surface the graft to Finder in the DESTINATION domain. Per-directory
 	// enumerateChanges is a no-op (P6), so a new item is only announced
-	// through the working-set change feed: mark it changed there — the caller
-	// (Swift) signals the sibling domain's .workingSet, which reports it as an
-	// update (didUpdate) placed under its parent, the same path rebase uses
-	// for externally-added items.
-	sib.markItemsChanged(id)
+	// through the working-set change feed: mark it (and any ancestor
+	// directories tipDirForPath had to recreate) changed there — the caller
+	// (Swift) signals the sibling domain's .workingSet, which reports each as
+	// an update (didUpdate) placed under its parent, the same path rebase
+	// uses for externally-added items. Skipping the recreated directories
+	// here left them invisible to Finder even though the leaf item claimed to
+	// live under them (prompts/062 bug 1).
+	sib.markItemsChanged(append(createdDirs, id)...)
 
 	// Pin the graft into a snapshot; it is clean, so the uploader reuses it by
 	// reference (no read/hash/upload of already-present content).
@@ -191,12 +194,18 @@ func (m *Manager) readWriteSibling(source string) (*Session, bool) {
 
 // tipDirForPath resolves a slash path in the mutable top to a directory item ID,
 // faulting registered-lazily base children in and creating any missing
-// directories along the way. An empty path is the root.
-func (s *Session) tipDirForPath(ctx context.Context, dirPath string) (string, error) {
+// directories along the way. An empty path is the root. created returns the
+// IDs of every directory this call had to CreateDir (smallest number possible
+// — already-live ancestors are reused, not touched) so the caller can
+// announce them through the working-set change feed alongside the graft
+// itself; per-directory enumerateChanges is a no-op (P6), so a recreated
+// directory Finder isn't told about is a directory it can never place the
+// grafted item under (prompts/062).
+func (s *Session) tipDirForPath(ctx context.Context, dirPath string) (id string, created []string, err error) {
 	cur := store.RootID
 
 	if dirPath == "" {
-		return cur, nil
+		return cur, nil, nil
 	}
 
 	for _, comp := range strings.Split(dirPath, "/") {
@@ -204,31 +213,32 @@ func (s *Session) tipDirForPath(ctx context.Context, dirPath string) (string, er
 			continue
 		}
 
-		childID, found, err := s.resolveOrFaultChild(ctx, cur, comp)
-		if err != nil {
-			return "", err
+		childID, found, ferr := s.resolveOrFaultChild(ctx, cur, comp)
+		if ferr != nil {
+			return "", nil, ferr
 		}
 
 		if !found {
-			id, cerr := s.st.CreateDir(cur, comp, 0o755, time.Now())
+			newID, cerr := s.st.CreateDir(cur, comp, 0o755, time.Now())
 			if cerr != nil {
-				return "", cerr
+				return "", nil, cerr
 			}
 
-			cur = id
+			cur = newID
+			created = append(created, newID)
 
 			continue
 		}
 
 		rec, ok := s.st.Get(childID)
 		if !ok || rec.Type != string(snapshot.EntryTypeDirectory) {
-			return "", errors.Errorf("a file already occupies %q on the destination path", comp)
+			return "", nil, errors.Errorf("a file already occupies %q on the destination path", comp)
 		}
 
 		cur = childID
 	}
 
-	return cur, nil
+	return cur, created, nil
 }
 
 // resolveOrFaultChild finds a child of dirID by name in the mutable top: a
