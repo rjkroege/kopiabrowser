@@ -5,7 +5,7 @@ status: in-progress
 priority: high
 type: refactor
 created: 2026-08-18
-updated: 2026-08-26
+updated: 2026-08-27
 tags: [snapshots, spotlight, indexing, fileproviderd, reconciliation, domain-model]
 ---
 
@@ -159,16 +159,15 @@ always-show-every-retained-snapshot subtree.
 
 ## Acceptance criteria
 
-- [ ] A freshly added r/w domain's root enumeration contains no
+- [x] A freshly added r/w domain's root enumeration contains no
       `.snapshots` entry and no `.snapshots`-shaped `dir.enumerate` or
       reconciliation traffic, ever — verified live via `fileproviderctl
       dump` immediately after domain creation (this is the exact
       reproduction that surfaced today's `itemNotFound(.snapshots)` finding;
-      re-run it as the regression check). **Code-complete** (`opDirEnumerate`
-      no longer injects a `.snapshots` entry at root — `gokopiafp/session/ops.go`);
-      **not yet live-verified** against the production domain — deliberately
-      not deployed this session (never reload/rebuild a running domain
-      without asking first).
+      re-run it as the regression check). **Live-verified 2026-08-27** (user
+      manual check against the running production domain) in addition to the
+      earlier code-complete state (`opDirEnumerate` no longer injects a
+      `.snapshots` entry at root — `gokopiafp/session/ops.go`).
 - [x] `session/snapshots.go`'s historical-subtree functions are deleted
       (not `#ifdef`'d off); `grep -rn "snap:" gokopiafp/session/` after the
       change should only match the pinned-manifest-domain's ordinary item
@@ -183,17 +182,20 @@ always-show-every-retained-snapshot subtree.
       `Extension.session()` checks `DomainSession.isPinned` before starting
       the timer; `Session.poll`/`rebaseToLatest` also short-circuit
       Go-side as defense in depth).
-- [x] `history.putback` works cross-domain: grafting an item from a
+- [ ] `history.putback` works cross-domain: grafting an item from a
       pinned-manifest domain into its sibling r/w domain's store produces a
       `CleanReuse` record (no re-hash, no re-upload) identical to what
       today's same-domain putback produces — confirmed by
       `TestPutBackGraftsWithoutMaterialization` (`gokopiafp/session/putback_test.go`),
       which asserts `CleanReuses > 0`/`DirtyFileOpens == 0`/`CleanFileOpens == 0`
       on the destination's next snapshot, the same assertions the old
-      same-domain version made. **Not yet cross-checked with
-      `gokopiafp/cmd/actionaudit` against a live domain** — that tool reads a
-      live extension log + repo, which this session's local `go test` run
-      doesn't produce; run it after live deployment.
+      same-domain version made. **Live cross-check (2026-08-27, user manual
+      test) surfaced two real bugs** the go-test suite doesn't catch — see
+      [[062-fix-putback-missing-path-hierarchy-and-sibling-not-open-error]]
+      for root cause, fix, and the test-gap each one exposes. Not closing
+      this box on the strength of the go-test suite alone anymore; leave open
+      until 062 lands and a fresh live cross-check (`cmd/actionaudit`) is
+      clean.
 - [x] Existing `.snapshots` tests (`historical_test.go`,
       `touched_containers_test.go`, `write_test.go`'s
       `TestWriteIntoHistoryRejected`) are replaced with pinned-manifest-domain
@@ -224,6 +226,19 @@ problem.
 
 ## Notes
 
+- **Status update, 2026-08-27**: user manually live-verified the
+  no-`.snapshots`-at-root acceptance criterion against the running
+  production domain — checked off above. Also manually exercised
+  cross-domain `history.putback` live and found it broken in two ways
+  (missing-path-hierarchy recreation invisible to Finder; sibling-not-open
+  reported as a generic connection failure). Root-caused both against
+  current code and filed
+  [[062-fix-putback-missing-path-hierarchy-and-sibling-not-open-error]]
+  with fix + test proposals; un-checked the cross-domain-putback AC above
+  until that lands and a fresh live cross-check is clean. Also filed
+  [[063-ui-for-cross-domain-putback-send-extension]] for the still-missing
+  UI affordance to put back into a *different* domain than the auto-detected
+  same-source sibling.
 - **Status update, 2026-08-26**: implementation landed on branch
   `054-ondemand-readonly-snapshot-picker`. UI iterated first (see that
   branch's commit history) into `app/KopiaBrowser/SnapshotPickerView.swift` —
