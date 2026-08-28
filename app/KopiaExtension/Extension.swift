@@ -491,8 +491,8 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                     for id in itemIdentifiers {
                         let resolved = try session.putBackResolve(DomainSession.storeID(id))
-                        try Self.acceptPutBack(dirPath: resolved.dirPath, dirEntryJSON: resolved.dirEntry,
-                                               into: siblingDomain)
+                        try PutBackXPC.accept(dirPath: resolved.dirPath, dirEntryJSON: resolved.dirEntry,
+                                              into: siblingDomain)
                     }
 
                     // The sibling's own process signals its own .workingSet
@@ -526,68 +526,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         return Progress()
     }
 
-    /// Carries one resolved put-back item across the process boundary to
-    /// siblingDomain's own process (prompts/064 direction 7) via
-    /// NSFileProviderServicing/getService, and blocks synchronously (this
-    /// runs off the main thread already, inside performAction's queue.async)
-    /// until the sibling's PutBackReceiver replies — performAction itself
-    /// stays a normal synchronous call from Finder's point of view.
-    private static func acceptPutBack(dirPath: String, dirEntryJSON: String,
-                                       into siblingDomain: NSFileProviderDomain) throws {
-        let sem = DispatchSemaphore(value: 0)
-        var outcome: Result<Void, Error> = .failure(
-            NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue,
-                    userInfo: [NSLocalizedDescriptionKey: "put-back to \(siblingDomain.displayName) never completed"]))
-
-        NSFileProviderManager(for: siblingDomain)?.getService(
-            named: NSFileProviderServiceName(rawValue: Shared.putBackServiceName),
-            for: .rootContainer
-        ) { service, error in
-            guard let service else {
-                outcome = .failure(error ?? NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
-                sem.signal()
-                return
-            }
-
-            service.getFileProviderConnection { connection, connError in
-                guard let connection else {
-                    outcome = .failure(connError ?? NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
-                    sem.signal()
-                    return
-                }
-
-                connection.remoteObjectInterface = NSXPCInterface(with: PutBackReceiving.self)
-                connection.resume()
-
-                let proxy = connection.remoteObjectProxyWithErrorHandler { xpcError in
-                    outcome = .failure(xpcError)
-                    sem.signal()
-                } as? PutBackReceiving
-
-                proxy?.acceptPutBack(dirPath: dirPath, dirEntryJSON: dirEntryJSON) { itemJSON, code, message in
-                    connection.invalidate()
-                    if let code {
-                        outcome = .failure(KopiaFFI.FFIError(code: code, message: message ?? ""))
-                    } else {
-                        outcome = .success(())
-                    }
-                    sem.signal()
-                }
-            }
-        }
-
-        // Bounded, not indefinite: a sibling domain fileproviderd fails to
-        // route to (Concern 1, prompts/064) must surface as an error, not
-        // hang performAction forever.
-        if sem.wait(timeout: .now() + 10) == .timedOut {
-            throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue,
-                          userInfo: [NSLocalizedDescriptionKey: "put-back to \(siblingDomain.displayName) timed out"])
-        }
-
-        if case .failure(let err) = outcome {
-            throw err
-        }
-    }
+    // Cross-process XPC dance (getService/NSFileProviderServicing) for
+    // carrying a resolved put-back item to a destination domain's own
+    // process now lives in the shared `PutBackXPC.accept` (PutBackService.swift,
+    // prompts/063) — reused as-is here, not duplicated, so this action and
+    // the `PutBackTo` action (app/PutBackUI) share one bug surface.
 
     // MARK: services (prompts/064 direction 7)
 

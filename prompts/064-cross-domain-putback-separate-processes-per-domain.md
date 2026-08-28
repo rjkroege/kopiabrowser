@@ -91,7 +91,7 @@ live-verified this session as a direct consequence: `opPutBack` fails at the
 `tipDirForPath`, so the code path bug 1 fixed is currently unreachable in
 production regardless of whether it's correct.
 
-## Design decision (spike, 2026-08-27)
+## Design decision (verified via throwaway prototype, 2026-08-27)
 
 **Current recommendation: direction 7 — no new transport at all. Use the
 App Group-backed domain list the app already maintains
@@ -138,7 +138,7 @@ domain socket works cross-process on this OS/Go toolchain
 Also read (not narsil-indexed — this repo's `.mcp.json` scopes narsil-mcp to
 `kopiabrowser` only, and `discover_repos`/`reindex` don't add a new ad hoc
 repo path to a running server without editing that config and restarting it,
-which felt like overkill for a go/no-go spike; read directly instead) the
+which felt like overkill for a go/no-go throwaway-prototype verification; read directly instead) the
 relevant library source under the module cache:
 - `protocol/sub/sub.go`: subscriptions are **byte-prefix filters** on the
   message body (`OptionSubscribe`, default subscribed-to-nothing — a SUB
@@ -210,7 +210,7 @@ Proposed architecture:
 ### Obvious concerns (direction 5 — mangos bus)
 
 1. **Sandbox/entitlement risk — the single biggest open question, not yet
-   verified.** The spike above ran as a plain unsandboxed CLI process. Both
+   verified.** The throwaway-prototype verification above ran as a plain unsandboxed CLI process. Both
    `Provider.appex` (per-domain) and the app already have
    `com.apple.security.application-groups` and read/write ordinary files in
    the shared container — but creating/binding an `AF_UNIX` socket is a
@@ -218,7 +218,7 @@ Proposed architecture:
    `open()`/`read()`/`write()`), and FileProvider extensions in particular
    run under an additional, stricter NSExtension sandbox profile. Nothing
    here confirms that profile permits raw Unix-domain-socket syscalls even
-   inside an already-permitted directory. **This must be spiked directly
+   inside an already-permitted directory. **This must be verified via a throwaway prototype directly
    inside a signed, sandboxed `Provider.appex` build (and the app process)
    before any further implementation work** — propose this as literally
    Task 1 of implementation, before wiring up presence/put-back logic.
@@ -262,10 +262,10 @@ Proposed architecture:
 The user's follow-up proposal: use `NSDistributedNotificationCenter` (DNC)
 instead of a hand-rolled bus. Every domain process registers observers on
 launch; any process can post; the system's own always-running `distnoted`
-broker fans it out. Spiked and researched before writing this up, same as
+broker fans it out. Verified via a throwaway prototype and researched before writing this up, same as
 mangos was.
 
-**Spike (unsandboxed).** Two small Swift command-line tools, `post` and
+**Throwaway-prototype verification (unsandboxed).** Two small Swift command-line tools, `post` and
 `observe`, run as two separate `exec`'d OS processes (pid 92772 posting,
 pid 92770 observing) using `DistributedNotificationCenter.default()`
 directly — no App Group, no entitlements, no sandbox at all:
@@ -284,7 +284,7 @@ unsandboxed is not the relevant environment — both `Provider.appex` and
 (`app/Provider/Provider.entitlements:5-6`, `app/KopiaBrowser/KopiaBrowser.entitlements:5-6`),
 with no distributed-notification-related entitlement present in either
 file today. So the sandbox behavior is what actually matters, and could not
-be fully confirmed by a plain CLI spike the way mangos's could — DNC has
+be fully confirmed by a plain CLI throwaway prototype the way mangos's could — DNC has
 sandbox-specific restrictions that don't show up outside a sandbox at all.
 Researched (web search, since this repo's narsil-mcp index has no
 visibility into Apple's own docs or developer reports) rather than
@@ -321,7 +321,7 @@ guessed:
   string into the `object` parameter instead. **No primary Apple
   documentation confirming this was found** — treat it as a
   well-corroborated but not authoritative claim, to be confirmed by a real
-  spike (see Concern 6 below), not taken on faith.
+  throwaway-prototype verification (see Concern 6 below), not taken on faith.
 
 **Correcting the user's stated benefit.** "No need to track process
 start/stop correctly" is right for exactly one of mangos's two problems:
@@ -352,7 +352,7 @@ rather than a replacement for it:
    post `org.liqui.kopiabrowser.putback-req` with `object` set to `reqID`
    (a UUID string — satisfies the "must be a string" constraint either
    way) and `userInfo` either omitted or holding nothing beyond `reqID` if
-   spiking shows sandboxed `userInfo` isn't actually restricted to `nil`.
+   a throwaway-prototype verification shows sandboxed `userInfo` isn't actually restricted to `nil`.
    Every process observes this specific name; on receipt, each checks its
    *own* local `Manager.sessions` for an open read-write session matching
    the mailbox record's `destSource` — no presence/gossip protocol needed
@@ -383,7 +383,7 @@ rather than a replacement for it:
 
 6. **Sandboxed-posting `userInfo` behavior is still unverified for this
    app specifically** — the corroborating sources above are developer
-   reports, not Apple documentation. Needs a live spike inside a signed,
+   reports, not Apple documentation. Needs a live throwaway-prototype verification inside a signed,
    sandboxed `Provider.appex` (and the app) before implementation, same
    requirement as mangos's Concern 1 — but a cheaper, lower-stakes one:
    direction 6's design already puts no meaningful payload on the DNC
@@ -395,7 +395,7 @@ rather than a replacement for it:
    a *named* distributed notification (per the Objective-See finding
    above) can be posted or observed by *any* process running as the same
    macOS user — sandboxed or not, with no App Group membership required at
-   all (the unsandboxed spike above used two binaries with zero
+   all (the unsandboxed throwaway prototype above used two binaries with zero
    entitlements and it still worked). On a single-user dev machine this is
    low real-world risk, and direction 6's design already limits what
    crosses DNC to a notification name plus an opaque `reqID` string — no
@@ -563,15 +563,15 @@ what is/isn't verified yet.
    `getService` specifically goes through `supportedServiceSources`
    resolution that hasn't been directly confirmed to accept a caller that
    is itself another sandboxed extension rather than the containing app.
-   **This is the single item to spike before implementation** — cheaper
+   **This is the single item to verify via a throwaway prototype before implementation** — cheaper
    than mangos's raw-socket question and DNC's `userInfo` question, since
    it's a narrower, more specific yes/no on an already-mostly-proven
-   pattern, but still a live, signed-target spike, not something provable
+   pattern, but still a live, signed-target throwaway-prototype verification, not something provable
    from documentation alone. A forum thread found during research
    ([Using NSFileProviderService](https://developer.apple.com/forums/thread/707201))
    shows `getService` has had real, unresolved rough edges for at least
    one developer historically (an XPC connection error resolving the
-   item), reinforcing that this wants a direct spike, not an assumption.
+   item), reinforcing that this wants a direct throwaway-prototype verification, not an assumption.
 2. **NSXPC payload shape.** `NSXPCConnection`/`NSXPCInterface` need
    `@objc`-compatible, `NSSecureCoding` types across the wire — not a
    blocker (wrap the existing JSON payloads as `NSData`, decode on the
@@ -589,11 +589,11 @@ primitive at all (reuses `NSFileProviderManager(for:)`, already proven
 cross-domain-live in this codebase, plus a documented, purpose-built
 FileProvider-framework service-discovery API), needs no new persisted
 mount-table format (`DomainConfig` already is one), has no DNC-style
-payload/`userInfo` restriction, and has the narrowest, cheapest-to-spike
+payload/`userInfo` restriction, and has the narrowest, cheapest-to-verify-via-throwaway-prototype
 open question of the three candidates recorded in this issue. Gate
-implementation on Concern 1 (a live, signed-target spike of
+implementation on Concern 1 (a live, signed-target throwaway-prototype verification of
 `getService`/`supportedServiceSources` between two of this app's own
-domains). If that spike fails, fall back to direction 6 (DNC wake + disk
+domains). If that verification fails, fall back to direction 6 (DNC wake + disk
 mailbox, fully specified above) or direction 5 (mangos, independently
 confirmed working cross-process, fully specified above).
 
@@ -667,10 +667,10 @@ Whichever direction is chosen, update:
       (`DomainConfig`, already built) plus `NSFileProviderServicing` /
       `NSFileProviderManager.getService(named:for:)` for the cross-domain
       RPC itself (direction 7, see "Design decision" above), gated on a
-      live spike confirming `getService` works extension-to-extension
+      live throwaway-prototype verification confirming `getService` works extension-to-extension
       (Concern 1 of direction 7) as implementation's first step; DNC wake +
       disk mailbox (direction 6) and mangos PUB/SUB bus (direction 5, both
-      independently spiked and confirmed working in their own right)
+      independently verified via throwaway prototype and confirmed working in their own right)
       recorded as ordered fallbacks if that gate fails.
 - [x] Cross-domain put-back between two live, independently-mounted domains
       (confirmed via `ps aux`/`fileproviderctl dump` showing distinct PIDs,
@@ -720,12 +720,12 @@ Whichever direction is chosen, update:
   failure mode legible enough (a distinct error code, this session's
   build/reload work to get it actually live) to notice it happens
   *unconditionally*, not intermittently.
-- The mangos cross-process pub/sub spike (2026-08-27) lived entirely under
+- The mangos cross-process pub/sub throwaway-prototype verification (2026-08-27) lived entirely under
   the session scratchpad (a throwaway `go.mod`, never touching
   `gokopiafp/go.mod`) and was not committed — nothing to clean up in this
   repo. If direction 5 is ever needed after all, `go.nanomsg.org/mangos/v3`
   should be added as a real `gokopiafp` dependency at that point.
-- The DNC spike (2026-08-27, same session) was two small Swift files
+- The DNC throwaway-prototype verification (2026-08-27, same session) was two small Swift files
   compiled with plain `swiftc` under the session scratchpad, run
   unsandboxed — also not committed, nothing to clean up. It confirms DNC
   works cross-process in general, not that it works from inside this
@@ -736,7 +736,7 @@ Whichever direction is chosen, update:
   claims above, which relied on developer forum reports for the
   sandboxed-`userInfo` restriction specifically. Still, "documented" is not
   "verified for this codebase's extension-to-extension case" — Concern 1 of
-  direction 7 remains the live-spike gate.
+  direction 7 remains the live-throwaway-prototype-verification gate.
 - The direction 5 → direction 6 → direction 7 progression happened entirely
   within this one session, before any implementation work started on any
   of them — exactly the scenario this issue's own Task instruction ("don't
@@ -799,7 +799,7 @@ Whichever direction is chosen, update:
   header signatures above, but
   **none of this Swift code has actually been compiled through Xcode, let
   alone linked, signed, or run** — that, plus the live
-  extension-to-extension `getService` spike (Concern 1), are the two things
+  extension-to-extension `getService` throwaway-prototype verification (Concern 1), are the two things
   still standing between this and the first acceptance criterion above.
 - **Live switch + confirmation (2026-08-28).** `make app` (rebuilt
   `app/build/Debug`, confirming the new code compiles/links/signs clean —

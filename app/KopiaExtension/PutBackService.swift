@@ -22,14 +22,33 @@
 import FileProvider
 import Foundation
 
-/// The XPC protocol PutBackReceiver exports and Extension.swift's PutBack
-/// case calls, once it holds a connection to the sibling domain's own
-/// process. Both request and reply travel as plain Strings — dirEntryJSON is
-/// carried verbatim (never decoded here) from DomainSession.PutBackResolution,
-/// and the reply mirrors gokopiafp/session's {item} / {error} envelope
-/// shape (itemJSON XOR errorCode+errorMessage) rather than trying to make
-/// Swift's Error cross an NSXPCConnection.
-@objc protocol PutBackReceiving {
+/// The XPC protocol PutBackReceiver exports. Both request and reply travel
+/// as plain Strings — dirEntryJSON is carried verbatim (never decoded here)
+/// from DomainSession.PutBackResolution, and each reply mirrors
+/// gokopiafp/session's {item} / {error} envelope shape (success values XOR
+/// errorCode+errorMessage) rather than trying to make Swift's Error cross an
+/// NSXPCConnection.
+///
+/// `public`, unlike every other type in this file: prompts/063 (put-back to
+/// an explicitly chosen, not source-matched, destination domain) needs to
+/// call this protocol's methods from a *third* process — a separate
+/// FileProviderUI extension target (`app/PutBackUI/`) that only links this
+/// framework, not `Extension.swift` — so the protocol type itself must be
+/// visible across the module boundary. The methods that create/consume
+/// PutBackReceiver instances stay internal; only the wire protocol is public.
+@objc public protocol PutBackReceiving {
+    /// Runs on the *pinned* (source) domain's own process: resolves an item
+    /// there to the relative path and DirEntry a destination domain would
+    /// need to graft it, without touching any other domain
+    /// (DomainSession.putBackResolve). Reply is (dirPath, dirEntryJSON) XOR
+    /// (errorCode, errorMessage).
+    func resolvePutBack(itemIdentifier: String,
+                        reply: @escaping (String?, String?, String?, String?) -> Void)
+
+    /// Runs on the *destination* domain's own process: grafts an
+    /// already-resolved item into this session's own mutable top
+    /// (DomainSession.putBackAccept). Reply is (itemJSON) XOR
+    /// (errorCode, errorMessage).
     func acceptPutBack(dirPath: String, dirEntryJSON: String,
                        reply: @escaping (String?, String?, String?) -> Void)
 }
@@ -42,6 +61,27 @@ final class PutBackReceiver: NSObject, PutBackReceiving {
 
     init(ext: Extension?) {
         self.ext = ext
+    }
+
+    func resolvePutBack(itemIdentifier: String,
+                        reply: @escaping (String?, String?, String?, String?) -> Void) {
+        guard let ext else {
+            reply(nil, nil, "internal", "pinned extension instance deallocated")
+            return
+        }
+
+        extLog.info("XPC resolvePutBack item=\(itemIdentifier, privacy: .public)")
+
+        do {
+            let session = try ext.session()
+            let id = DomainSession.storeID(NSFileProviderItemIdentifier(rawValue: itemIdentifier))
+            let resolved = try session.putBackResolve(id)
+            reply(resolved.dirPath, resolved.dirEntry, nil, nil)
+        } catch let ffi as KopiaFFI.FFIError {
+            reply(nil, nil, ffi.code, ffi.message)
+        } catch {
+            reply(nil, nil, "internal", error.localizedDescription)
+        }
     }
 
     func acceptPutBack(dirPath: String, dirEntryJSON: String,
@@ -126,5 +166,119 @@ final class PutBackServiceSource: NSObject, NSFileProviderServiceSource {
         lock.unlock()
 
         return listener.endpoint
+    }
+}
+
+/// Shared client-side half of the `PutBackReceiving` XPC dance: reaches a
+/// domain's own process via `NSFileProviderManager(for:).getService(named:for:)`
+/// and blocks synchronously (bounded by `timeout`) until the reply arrives.
+/// `public` so it can be called from any process that has this framework
+/// linked — `Extension.swift` (the pinned domain's own process, same-source
+/// `PutBack`) and, per prompts/063, `app/PutBackUI`'s
+/// `FPUIActionExtensionViewController` (a third process presenting the
+/// destination-domain picker). Sharing this one implementation is what keeps
+/// 063's explicit-destination path from duplicating 064's bug surface
+/// (prompts/063 AC: "no separate/duplicated bug surface").
+public enum PutBackXPC {
+    public struct ResolvedItem {
+        public let dirPath: String
+        public let dirEntryJSON: String
+    }
+
+    private static func withReceiver<T>(
+        on domain: NSFileProviderDomain, timeout: TimeInterval,
+        unreachableMessage: String,
+        _ body: @escaping (PutBackReceiving, @escaping (Result<T, Error>) -> Void) -> Void
+    ) throws -> T {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<T, Error> = .failure(
+            NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue,
+                    userInfo: [NSLocalizedDescriptionKey: unreachableMessage]))
+
+        NSFileProviderManager(for: domain)?.getService(
+            named: NSFileProviderServiceName(rawValue: Shared.putBackServiceName),
+            for: .rootContainer
+        ) { service, error in
+            guard let service else {
+                outcome = .failure(error ?? NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
+                sem.signal()
+                return
+            }
+
+            service.getFileProviderConnection { connection, connError in
+                guard let connection else {
+                    outcome = .failure(connError ?? NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
+                    sem.signal()
+                    return
+                }
+
+                connection.remoteObjectInterface = NSXPCInterface(with: PutBackReceiving.self)
+                connection.resume()
+
+                let proxy = connection.remoteObjectProxyWithErrorHandler { xpcError in
+                    outcome = .failure(xpcError)
+                    sem.signal()
+                } as? PutBackReceiving
+
+                guard let proxy else {
+                    outcome = .failure(NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
+                    sem.signal()
+                    return
+                }
+
+                body(proxy) { result in
+                    connection.invalidate()
+                    outcome = result
+                    sem.signal()
+                }
+            }
+        }
+
+        // Bounded, not indefinite: a destination domain fileproviderd fails
+        // to route to (Concern 1, prompts/064) must surface as an error, not
+        // hang the caller forever.
+        if sem.wait(timeout: .now() + timeout) == .timedOut {
+            throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue,
+                          userInfo: [NSLocalizedDescriptionKey: unreachableMessage + " (timed out)"])
+        }
+
+        return try outcome.get()
+    }
+
+    /// Carries one item identifier to `domain`'s own process and resolves it
+    /// there (`DomainSession.putBackResolve`, run wherever `domain` actually
+    /// lives — never assumed to be this process).
+    public static func resolve(itemIdentifier: NSFileProviderItemIdentifier,
+                               on domain: NSFileProviderDomain,
+                               timeout: TimeInterval = 10) throws -> ResolvedItem {
+        try withReceiver(on: domain, timeout: timeout,
+                        unreachableMessage: "resolving from \(domain.displayName) never completed") { proxy, complete in
+            proxy.resolvePutBack(itemIdentifier: itemIdentifier.rawValue) { dirPath, dirEntryJSON, code, message in
+                if let code {
+                    complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
+                } else if let dirPath, let dirEntryJSON {
+                    complete(.success(ResolvedItem(dirPath: dirPath, dirEntryJSON: dirEntryJSON)))
+                } else {
+                    complete(.failure(KopiaFFI.FFIError(code: "internal", message: "empty resolvePutBack reply")))
+                }
+            }
+        }
+    }
+
+    /// Carries one resolved put-back item to `domain`'s own process and
+    /// grafts it there (`DomainSession.putBackAccept`).
+    public static func accept(dirPath: String, dirEntryJSON: String,
+                              into domain: NSFileProviderDomain,
+                              timeout: TimeInterval = 10) throws {
+        _ = try withReceiver(on: domain, timeout: timeout,
+                            unreachableMessage: "put-back to \(domain.displayName) never completed") { (proxy, complete: @escaping (Result<Void, Error>) -> Void) in
+            proxy.acceptPutBack(dirPath: dirPath, dirEntryJSON: dirEntryJSON) { _, code, message in
+                if let code {
+                    complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
+                } else {
+                    complete(.success(()))
+                }
+            }
+        }
     }
 }

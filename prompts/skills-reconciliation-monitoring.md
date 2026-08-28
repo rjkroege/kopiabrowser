@@ -124,6 +124,35 @@ becomes a notification; only pull the full dump file back into context
 (via the discriminator checks above) when a delta looks worth
 investigating, not on every tick.
 
+## Scripting gotchas found the hard way (2026-08-28)
+
+- **A system-wide `fileproviderctl dump` (no domain arg) obfuscates every
+  domain UUID in its text output** (`domain: 7{34}6 (A{5}e)` — `{N}` = N
+  hidden characters, first/last shown) — a script that greps that output
+  for a real UUID substring to attribute a section to "our" domain **will
+  never match, silently**, and everything falls into an "other" bucket
+  that looks deceptively like a clean negative result. Symptom hit live: a
+  213-count "other" bucket that was actually two entirely different
+  things bundled together — 212 real KopiaBrowser `fetch-content` failures
+  in one domain plus unrelated iCloud Drive noise in another — indistinguishable
+  until re-checked with per-domain dumps. **Use `fileproviderctl dump
+  <domain-uuid>` per domain** (wrapped with the background+kill pattern
+  above, once per domain) whenever a script needs to attribute a count to
+  a *specific* domain — it needs no obfuscation-matching at all, since the
+  dump is already scoped.
+- **macOS's system `/bin/bash` is 3.2, which has no `declare -A`**
+  (associative arrays). A script using one to track per-domain previous
+  values doesn't error loudly in every case — the assignment can silently
+  degenerate to a single indexed slot (bash treats the unrecognized `[name]`
+  as an arithmetic index, evaluating to 0), so every domain's "previous
+  value" collapses onto the same slot and deltas come out nonsensical
+  (observed: a domain with 279 entries reporting a delta of -51523).
+  Confirmed via `bash --version` before assuming a fix — don't guess-fix
+  a delta bug without checking the shell version first. Use plain scalar
+  variables (`PREV_DOMAIN1=`, `PREV_DOMAIN2=`, …), one per domain, instead.
+- `timeout`/`gtimeout` are confirmed absent on this machine (matches the
+  "Getting a dump" section above) — re-confirmed live, not assumed.
+
 ## History / cross-references
 
 `open-work.md` (repo root) has the full 2026-08-18/20 experiment log this

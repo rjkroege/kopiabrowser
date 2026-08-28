@@ -382,6 +382,40 @@ final class ExtensionTests: XCTestCase {
         wait(for: [exp], timeout: 10)
     }
 
+    // prompts/063: PutBackReceiver.resolvePutBack is the XPC entry point
+    // app/PutBackUI's FPUIActionExtensionViewController calls against the
+    // *pinned* domain's own process (the counterpart to acceptPutBack above,
+    // which runs against the *destination*). Same rationale as the test
+    // above for why this drives PutBackReceiver directly rather than
+    // through a real NSXPCConnection.
+    func testPutBackReceiverResolvesUnchangedFile() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        // history.putback.resolve only runs against a read-only, pinned
+        // session (opPutBackResolve's own gate) — same pinned-domain setup
+        // testPutBackReceiverAcceptsGraftOfUnchangedFile uses, just calling
+        // resolvePutBack instead of acceptPutBack on it.
+        let pinnedDomain = try TestDomainHarness.makePinnedDomainAtNewestManifest(sourceSession: session)
+        defer { TestDomainHarness.teardown(pinnedDomain) }
+
+        let pinnedExt = Extension(domain: pinnedDomain)
+        let pinnedSession = try pinnedExt.session()
+        let itemID = try TestDomainHarness.resolveItemID(pinnedSession, path: "README.txt")
+
+        let receiver = PutBackReceiver(ext: pinnedExt)
+        let exp = expectation(description: "resolvePutBack")
+        receiver.resolvePutBack(itemIdentifier: itemID) { dirPath, dirEntryJSON, code, message in
+            XCTAssertNil(code, message ?? "")
+            XCTAssertEqual(dirPath, "")
+            XCTAssertNotNil(dirEntryJSON)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+    }
+
     func testPerformActionPutBackFailsCleanlyWithNoSibling() throws {
         // Open a r/w session only long enough to read a real manifest ID,
         // then close and tear it down BEFORE creating the pinned domain
