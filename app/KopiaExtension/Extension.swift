@@ -473,9 +473,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // Go-side Manager.readWriteSibling lookup, which was a
                     // process-local map that could never see another
                     // domain's process (this issue's whole root cause).
-                    guard let sibling = DomainConfig.loadAll().first(where: {
-                        $0.source == session.config.source && !$0.readOnly
-                    }) else {
+                    let rwDomains = DomainConfig.loadAll().filter { !$0.readOnly }
+
+                    guard let (sibling, graftAtRoot) = Self.resolvePutBackDestination(
+                        rwDomains: rwDomains, matchingSource: session.config.source) else {
                         extLog.error("performAction PutBack: no read-write sibling domain configured for source \(session.config.source, privacy: .public)")
                         completionHandler(NSError(
                             domain: NSFileProviderErrorDomain,
@@ -491,7 +492,8 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                     for id in itemIdentifiers {
                         let resolved = try session.putBackResolve(DomainSession.storeID(id))
-                        try PutBackXPC.accept(dirPath: resolved.dirPath, dirEntryJSON: resolved.dirEntry,
+                        let dirPath = graftAtRoot ? "" : resolved.dirPath
+                        try PutBackXPC.accept(dirPath: dirPath, dirEntryJSON: resolved.dirEntry,
                                               into: siblingDomain)
                     }
 
@@ -530,7 +532,33 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     // carrying a resolved put-back item to a destination domain's own
     // process now lives in the shared `PutBackXPC.accept` (PutBackService.swift,
     // prompts/063) — reused as-is here, not duplicated, so this action and
-    // the `PutBackTo` action (app/PutBackUI) share one bug surface.
+    // the Share-Extension-driven "Put Back To…" (app/PutBackShare) share one
+    // bug surface.
+
+    /// Picks the `PutBack` action's destination and path policy (2026-08-28
+    /// tweak, prompts/063): with exactly one r/w domain configured at all,
+    /// there is no destination to disambiguate — use it unconditionally
+    /// (regardless of source match) and graft at its root, the same
+    /// "there's only one place for this to go" simplification
+    /// `PutBackShare` uses, rather than recreating the original relative
+    /// path (path recreation is specifically for the "restore to where
+    /// this came from" semantic, which doesn't apply once source no longer
+    /// has to match). With two or more r/w domains the ambiguity is real,
+    /// so fall back to the original same-source-only lookup and
+    /// path-preserving graft, unchanged. `nil` means no destination could
+    /// be resolved at all (the caller's existing "open it first" error).
+    /// A free function (not inline in `performAction`) purely so it's
+    /// independently unit-testable without needing a live session/XPC.
+    static func resolvePutBackDestination(rwDomains: [DomainConfig], matchingSource source: String)
+        -> (domain: DomainConfig, graftAtRoot: Bool)? {
+        if rwDomains.count == 1 {
+            return (rwDomains[0], true)
+        }
+        if let matched = rwDomains.first(where: { $0.source == source }) {
+            return (matched, false)
+        }
+        return nil
+    }
 
     // MARK: services (prompts/064 direction 7)
 

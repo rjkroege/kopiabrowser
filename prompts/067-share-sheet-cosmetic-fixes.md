@@ -1,13 +1,27 @@
 ---
 id: 067
 title: "Cosmetic fixes to the \"Put Back To…\" Share Extension dialog: list position, wasted vertical space, button alignment"
-status: done
+status: moot
 priority: low
 type: bug
 created: 2026-08-28
 updated: 2026-08-28
 tags: [ui, share-extension, appkit, cosmetic]
 ---
+
+## Moot (2026-08-28)
+
+[[063-ui-for-cross-domain-putback-send-extension]], the feature this
+issue's dialog belonged to, was abandoned and its code removed the same
+day — see that file's own closing Notes entry for why (the Share
+Extension's directory-hydration cost made it no cheaper than Finder's
+existing drag-and-drop for the one case it would have still been useful
+for). `app/PutBackShare/` no longer exists, so none of these three fixes
+apply to anything live anymore. Left as historical record (the AppKit
+layout lessons below are still individually correct and may be useful if
+a future Share Extension is ever built), not deleted, matching this
+project's convention of keeping abandoned-design history rather than
+erasing it.
 
 ## Goal
 

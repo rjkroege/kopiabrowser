@@ -1,13 +1,31 @@
 ---
 id: 063
 title: "UI for put-back to a chosen destination domain, not just the auto-detected same-source sibling"
-status: in-progress
+status: abandoned
 priority: medium
 type: feature
 created: 2026-08-27
 updated: 2026-08-28
 tags: [putback, cross-domain, ui, send-extension, domain-model, nsfileproviderservicing, share-extension]
 ---
+
+## Abandoned (2026-08-28) — see final Notes entry at the bottom
+
+Built, made to work live, then withdrawn the same day. Reasoning: the
+single-r/w-domain shortcut added to the plain `PutBack` action (Notes,
+below) already covers the one case that's actually cheap — "there's only
+one place this could go." Beyond that, the Share Extension's own
+directory-hydration cost (Notes, below) makes it no cheaper than Finder's
+existing native drag-and-drop between two mounted domains for the case
+that's left (2+ r/w domains, arbitrary item, real ambiguity) — so the
+whole custom-UI affordance stopped paying for its own complexity. All
+Share Extension code has been removed (`app/PutBackShare/` deleted,
+`project.pbxproj` reverted, live domain confirmed clean via `pluginkit`).
+The single-r/w-domain tweak to `PutBack` itself is kept — it's genuinely
+free (no new mechanism, no hydration cost) and stands on its own. Read
+the whole history below for what was tried and why, kept in full rather
+than deleted, per this project's own convention of not erasing the record
+of a design that was seriously attempted and later reversed.
 
 ## Goal
 
@@ -701,3 +719,84 @@ end-to-end success" entry.)
 - **UI/cosmetic fixes, filed and tracked separately**: see
   [[067-share-sheet-cosmetic-fixes]] for the scroll-position, wasted-space,
   and button-alignment fixes made the same session.
+- **Behavior tweak to the original `PutBack` action, 2026-08-28 (same
+  session, user-requested): single-r/w-domain shortcut.** With exactly one
+  r/w domain configured at all, `PutBack` now targets it unconditionally
+  (regardless of whether its source matches the pinned item's source) and
+  grafts at its **root** — the same "there's only one place for this to
+  go" simplification `PutBackShare` already uses — rather than recreating
+  the original relative path. With two or more r/w domains, the original
+  same-source-only lookup and path-preserving graft are unchanged (real
+  ambiguity, so no guessing). This only touches `Extension.swift`'s
+  `PutBack` case, not `PutBackShare` at all. `opPutBackAccept`
+  (`gokopiafp/`) needed no change — `Session.tipDirForPath` already treats
+  an empty `dirPath` as the root (the same fact that made `PutBackShare`'s
+  root-graft free of Go changes applies here too).
+  - Selection logic extracted into a pure, unit-tested function,
+    `Extension.resolvePutBackDestination(rwDomains:matchingSource:)`
+    (returns `(DomainConfig, graftAtRoot: Bool)?`), since the existing
+    `performAction`-level PutBack tests can't exercise a real XPC graft at
+    all (`TestDomainHarness` never registers with real `fileproviderd` —
+    064's own documented limitation) — this at least gets the *selection*
+    half of the new logic under test. Four new tests in `ExtensionTests.swift`:
+    single r/w domain ignores source mismatch (returns it, `graftAtRoot:
+    true`), multiple r/w domains still require a source match
+    (`graftAtRoot: false`), multiple with no match returns `nil`, zero r/w
+    domains returns `nil`. All 107 `KopiaExtensionTests` pass (isolated
+    `-derivedDataPath`).
+  - This change touches `Extension.swift`, part of `KopiaExtension.framework`
+    shared by `Provider.appex` — unlike the Share-Extension-only fixes
+    earlier in this session, it needed the full domain-reload restart
+    (DerivedData refresh + graceful quit + `--reload-domains`). Confirmed
+    clean: `stream reset: no`, reconciliation counts unchanged across all
+    three domains, both `Provider.appex` and `PutBackShare.appex`
+    re-registered fresh. Not yet live-verified by the user with an actual
+    single-r/w-domain put-back.
+- **Abandoned, 2026-08-28 (seventh follow-up session, same day) — the
+  user's own call, and the right one.** After yet another live UI
+  regression in the Share Extension picker, the user weighed the actual
+  remaining value: the single-r/w-domain shortcut (just above) already
+  handles the one genuinely cheap, unambiguous case for free, using
+  nothing but the existing `PutBack` action. Everything the Share
+  Extension was for beyond that — picking among **2 or more** r/w
+  domains for an arbitrary Finder selection — still pays the
+  directory-hydration cost documented above whenever the selection
+  includes a not-yet-materialized folder, which is exactly the case this
+  whole feature existed to make cheap. At that point a custom Share
+  Extension buys nothing Finder's own native drag-and-drop between two
+  mounted domains doesn't already do — both cost the same (materialize +
+  re-upload) for a folder, and drag-and-drop needs zero custom code. The
+  reasonable conclusion: **this feature is pointless as scoped**, not
+  worth carrying forward for the narrower "already cheap" case it can't
+  add anything to, nor for the "genuinely needs a real destination
+  picker" case where it turns out to cost the same as the thing it was
+  meant to replace.
+  - **Removed**: `app/PutBackShare/` deleted entirely (`Info.plist`,
+    entitlements, `main.swift`, `PutBackShareViewController.swift`);
+    `project.pbxproj` manually reverted (target, product, build phases,
+    dependencies, build configs — every `PutBackShare`-related entry) since
+    the addition itself was already committed (`0f21df0d`), unlike the
+    earlier abandoned `PutBackUI` (FileProviderUI) attempt which was still
+    uncommitted and could just be `git checkout`-reverted. Verified clean:
+    `xcodebuild -list` shows the original five targets only, `make app`
+    and the live DerivedData refresh both logged "Removed stale file
+    …/PutBackShare.appex", all 107 `KopiaExtensionTests` still pass, and
+    — after a full quit/`--reload-domains` restart — `pluginkit -m -v -A`
+    lists only `org.liqui.kopiabrowser.provider`, no trace of
+    `putbackshare` anywhere. `stream reset: no`, reconciliation counts
+    unchanged across all three domains.
+  - **What's kept, and is the actual final shape of this whole
+    investigation**: the plain `PutBack` action's single-r/w-domain
+    shortcut (this file's own preceding Notes entry) — real, live,
+    tested, genuinely free. [[066-cli-tool-putback-directory-tree]]
+    remains filed and still makes sense on its own terms (a maintenance/
+    scripting tool operating directly on the Go layer, never through
+    Finder, so it never pays the Share-sheet hydration cost this issue
+    hit) — not withdrawn by this decision. [[067-share-sheet-cosmetic-fixes]]
+    is now moot (the feature it polished no longer exists) — see that
+    file for its own closing note. [[065-fetchcontents-feature-not-supported-cluster]]
+    is unrelated (a pre-existing, unrelated live finding) and unaffected.
+  - No further Task/Acceptance-criteria bookkeeping below this point
+    reflects current reality — the Share-Extension-era Task list and ACs
+    above are historical record of what was attempted, not a live to-do
+    list. Nothing further is planned for this issue.

@@ -446,6 +446,48 @@ final class ExtensionTests: XCTestCase {
         wait(for: [exp], timeout: 10)
     }
 
+    // prompts/063 (2026-08-28 tweak): with exactly one r/w domain
+    // configured, PutBack goes there unconditionally and grafts at its
+    // root; with two or more, it falls back to the original same-source
+    // lookup and path-preserving graft. A pure function specifically so
+    // this selection logic is unit-testable without a live session/XPC.
+
+    func testResolvePutBackDestinationSingleRWDomainIgnoresSourceMatch() {
+        let onlyDomain = DomainConfig(displayName: "Archive", source: "user@host:/a", readOnly: false)
+
+        let result = Extension.resolvePutBackDestination(
+            rwDomains: [onlyDomain], matchingSource: "user@host:/totally-different-source")
+
+        XCTAssertEqual(result?.domain.id, onlyDomain.id)
+        XCTAssertEqual(result?.graftAtRoot, true)
+    }
+
+    func testResolvePutBackDestinationMultipleRWDomainsRequiresSourceMatch() {
+        let matching = DomainConfig(displayName: "Archive", source: "user@host:/a", readOnly: false)
+        let other = DomainConfig(displayName: "Other", source: "user@host:/b", readOnly: false)
+
+        let result = Extension.resolvePutBackDestination(
+            rwDomains: [other, matching], matchingSource: "user@host:/a")
+
+        XCTAssertEqual(result?.domain.id, matching.id)
+        XCTAssertEqual(result?.graftAtRoot, false)
+    }
+
+    func testResolvePutBackDestinationMultipleRWDomainsNoMatchReturnsNil() {
+        let a = DomainConfig(displayName: "A", source: "user@host:/a", readOnly: false)
+        let b = DomainConfig(displayName: "B", source: "user@host:/b", readOnly: false)
+
+        let result = Extension.resolvePutBackDestination(
+            rwDomains: [a, b], matchingSource: "user@host:/c")
+
+        XCTAssertNil(result)
+    }
+
+    func testResolvePutBackDestinationNoRWDomainsReturnsNil() {
+        let result = Extension.resolvePutBackDestination(rwDomains: [], matchingSource: "user@host:/a")
+        XCTAssertNil(result)
+    }
+
     func testPerformActionUnknownIdentifierIsUnsupported() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }

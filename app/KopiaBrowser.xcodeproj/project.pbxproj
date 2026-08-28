@@ -14,10 +14,6 @@
 		AB0000000000000000000326 /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
 		AB0000000000000000000327 /* DomainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010F; };
 		AB0000000000000000000A31 /* PutBackService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000A01; };
-		AB0000000000000000000B11 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B03; };
-		AB0000000000000000000B12 /* PutBackShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B04; };
-		AB0000000000000000000B13 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
-		AB0000000000000000000B14 /* PutBackShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B05; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AB0000000000000000000306 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 		AB0000000000000000000307 /* KopiaExtension.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		AB0000000000000000000308 /* Provider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000202; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -81,20 +77,6 @@
 			remoteGlobalIDString = AB0000000000000000000601;
 			remoteInfo = KopiaBrowser;
 		};
-		AB0000000000000000000B41 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = AB0000000000000000000801;
-			proxyType = 1;
-			remoteGlobalIDString = AB0000000000000000000603;
-			remoteInfo = KopiaExtension;
-		};
-		AB0000000000000000000B43 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = AB0000000000000000000801;
-			proxyType = 1;
-			remoteGlobalIDString = AB0000000000000000000B31;
-			remoteInfo = PutBackShare;
-		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -105,7 +87,6 @@
 			dstSubfolderSpec = 13;
 			files = (
 				AB0000000000000000000308 /* Provider.appex in Embed Foundation Extensions */,
-				AB0000000000000000000B14 /* PutBackShare.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -141,11 +122,6 @@
 		AB000000000000000000010E /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
 		AB000000000000000000010F /* DomainSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainSession.swift; sourceTree = "<group>"; };
 		AB0000000000000000000A01 /* PutBackService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackService.swift; sourceTree = "<group>"; };
-		AB0000000000000000000B01 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		AB0000000000000000000B02 /* PutBackShare.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PutBackShare.entitlements; sourceTree = "<group>"; };
-		AB0000000000000000000B03 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
-		AB0000000000000000000B04 /* PutBackShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackShareViewController.swift; sourceTree = "<group>"; };
-		AB0000000000000000000B05 /* PutBackShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PutBackShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000201 /* KopiaBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KopiaBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000202 /* Provider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Provider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000203 /* KopiaExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = KopiaExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -206,14 +182,6 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		AB0000000000000000000B33 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				AB0000000000000000000B13 /* KopiaExtension.framework in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -222,7 +190,6 @@
 			children = (
 				AB0000000000000000000402 /* KopiaBrowser */,
 				AB0000000000000000000403 /* Provider */,
-				AB0000000000000000000B21 /* PutBackShare */,
 				AB0000000000000000000404 /* KopiaExtension */,
 				AB0000000000000000000405 /* Shared */,
 				AB0000000000000000000406 /* CKopiaFP */,
@@ -253,17 +220,6 @@
 				AB0000000000000000000109 /* Provider.entitlements */,
 			);
 			path = Provider;
-			sourceTree = "<group>";
-		};
-		AB0000000000000000000B21 /* PutBackShare */ = {
-			isa = PBXGroup;
-			children = (
-				AB0000000000000000000B03 /* main.swift */,
-				AB0000000000000000000B04 /* PutBackShareViewController.swift */,
-				AB0000000000000000000B01 /* Info.plist */,
-				AB0000000000000000000B02 /* PutBackShare.entitlements */,
-			);
-			path = PutBackShare;
 			sourceTree = "<group>";
 		};
 		AB0000000000000000000404 /* KopiaExtension */ = {
@@ -301,7 +257,6 @@
 			children = (
 				AB0000000000000000000201 /* KopiaBrowser.app */,
 				AB0000000000000000000202 /* Provider.appex */,
-				AB0000000000000000000B05 /* PutBackShare.appex */,
 				AB0000000000000000000203 /* KopiaExtension.framework */,
 				AB0000000000000000000204 /* KopiaExtensionTests.xctest */,
 				AB0000000000000000000206 /* KopiaBrowserTests.xctest */,
@@ -363,7 +318,6 @@
 			dependencies = (
 				AB0000000000000000000702 /* PBXTargetDependency */,
 				AB0000000000000000000704 /* PBXTargetDependency */,
-				AB0000000000000000000B44 /* PBXTargetDependency */,
 			);
 			name = KopiaBrowser;
 			productName = KopiaBrowser;
@@ -385,23 +339,6 @@
 			name = Provider;
 			productName = Provider;
 			productReference = AB0000000000000000000202;
-			productType = "com.apple.product-type.app-extension";
-		};
-		AB0000000000000000000B31 /* PutBackShare */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = AB0000000000000000000B53;
-			buildPhases = (
-				AB0000000000000000000B32 /* Sources */,
-				AB0000000000000000000B33 /* Frameworks */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				AB0000000000000000000B42 /* PBXTargetDependency */,
-			);
-			name = PutBackShare;
-			productName = PutBackShare;
-			productReference = AB0000000000000000000B05;
 			productType = "com.apple.product-type.app-extension";
 		};
 		AB0000000000000000000603 /* KopiaExtension */ = {
@@ -480,7 +417,6 @@
 			targets = (
 				AB0000000000000000000601 /* KopiaBrowser */,
 				AB0000000000000000000602 /* Provider */,
-				AB0000000000000000000B31 /* PutBackShare */,
 				AB0000000000000000000603 /* KopiaExtension */,
 				AB0000000000000000000604 /* KopiaExtensionTests */,
 				AB0000000000000000000606 /* KopiaBrowserTests */,
@@ -516,15 +452,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB0000000000000000000311 /* main.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		AB0000000000000000000B32 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				AB0000000000000000000B11 /* main.swift in Sources */,
-				AB0000000000000000000B12 /* PutBackShareViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -596,16 +523,6 @@
 			isa = PBXTargetDependency;
 			target = AB0000000000000000000601;
 			targetProxy = AB0000000000000000000709;
-		};
-		AB0000000000000000000B42 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = AB0000000000000000000603;
-			targetProxy = AB0000000000000000000B41;
-		};
-		AB0000000000000000000B44 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = AB0000000000000000000B31;
-			targetProxy = AB0000000000000000000B43;
 		};
 /* End PBXTargetDependency section */
 
@@ -730,44 +647,6 @@
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.provider;
-				SKIP_INSTALL = YES;
-			};
-			name = Release;
-		};
-		AB0000000000000000000B51 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = PutBackShare/PutBackShare.entitlements;
-				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_HARDENED_RUNTIME = YES;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = PutBackShare/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-					"@executable_path/../../../../Frameworks",
-				);
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.putbackshare;
-				SKIP_INSTALL = YES;
-			};
-			name = Debug;
-		};
-		AB0000000000000000000B52 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = PutBackShare/PutBackShare.entitlements;
-				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_HARDENED_RUNTIME = YES;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = PutBackShare/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/../Frameworks",
-					"@executable_path/../../../../Frameworks",
-				);
-				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.putbackshare;
 				SKIP_INSTALL = YES;
 			};
 			name = Release;
@@ -946,15 +825,6 @@
 			buildConfigurations = (
 				AB0000000000000000000915 /* Debug */,
 				AB0000000000000000000916 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		AB0000000000000000000B53 /* Build configuration list for PBXNativeTarget "PutBackShare" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				AB0000000000000000000B51 /* Debug */,
-				AB0000000000000000000B52 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
