@@ -1,31 +1,27 @@
 ---
 id: 063
 title: "UI for put-back to a chosen destination domain, not just the auto-detected same-source sibling"
-status: abandoned
+status: backlog
 priority: medium
 type: feature
 created: 2026-08-27
 updated: 2026-08-28
-tags: [putback, cross-domain, ui, send-extension, domain-model, nsfileproviderservicing, share-extension]
+tags: [putback, cross-domain, ui, domain-model, nsfileproviderservicing, app-file-menu, nsopenpanel]
 ---
 
-## Abandoned (2026-08-28) — see final Notes entry at the bottom
+## Re-spun (2026-08-28) — fourth proposal, for review, not yet built
 
-Built, made to work live, then withdrawn the same day. Reasoning: the
-single-r/w-domain shortcut added to the plain `PutBack` action (Notes,
-below) already covers the one case that's actually cheap — "there's only
-one place this could go." Beyond that, the Share Extension's own
-directory-hydration cost (Notes, below) makes it no cheaper than Finder's
-existing native drag-and-drop between two mounted domains for the case
-that's left (2+ r/w domains, arbitrary item, real ambiguity) — so the
-whole custom-UI affordance stopped paying for its own complexity. All
-Share Extension code has been removed (`app/PutBackShare/` deleted,
-`project.pbxproj` reverted, live domain confirmed clean via `pluginkit`).
-The single-r/w-domain tweak to `PutBack` itself is kept — it's genuinely
-free (no new mechanism, no hydration cost) and stands on its own. Read
-the whole history below for what was tried and why, kept in full rather
-than deleted, per this project's own convention of not erasing the record
-of a design that was seriously attempted and later reversed.
+The Finder-integrated designs (FileProviderUI, then a Share Extension)
+were tried, made to work live, and ultimately abandoned — see the
+"Abandoned (2026-08-28)" entry preserved below for the full reasoning
+(Share Sheet's own directory-hydration cost made it no cheaper than
+native drag-and-drop for the one case it would still have been useful
+for). This issue is **not dead**: the user's new proposal moves the whole
+picker experience *out of Finder and into the KopiaBrowser app itself* —
+see "Fourth proposal" further down for the design, written the same day.
+The single-r/w-domain shortcut on the plain `PutBack` action (still live,
+still free, see Notes below) is unaffected by any of this and stays as is
+regardless of what happens with the app-based design.
 
 ## Goal
 
@@ -800,3 +796,155 @@ end-to-end success" entry.)
     reflects current reality — the Share-Extension-era Task list and ACs
     above are historical record of what was attempted, not a live to-do
     list. Nothing further is planned for this issue.
+
+## Fourth proposal (2026-08-28, same day) — app-based "Put Back…" via KopiaBrowser's own File menu, for review, not yet built
+
+The user's own follow-up, after the Share Extension's abandonment above:
+move the whole picker experience out of Finder entirely and into the
+KopiaBrowser app itself, sidestepping both of the Share Extension's fatal
+problems at once — it can't be made cheap for a folder (Finder's own
+Share-sheet handling, not our code, forces that), and it never had a way
+to expose *both* a source and a destination domain choice when 2+ r/w
+domains exist. Motivation, in the user's own words: "put back can't be
+made cheaply via share sheet" and "there's no way to pick the target r/w
+domain if there is more than 1."
+
+### Proposal shape
+
+1. **`KopiaBrowser.app` gains a "Put Back…" item in its File menu**
+   (a SwiftUI `CommandGroup` addition to `KopiaBrowserApp.swift`).
+2. **Invoking it opens a small window/sheet in the app** — not Finder, not
+   any app extension — with three steps:
+   a. **Pick a source domain** (any existing domain — typically a pinned
+      read-only "Restore from…" one, but not restricted to that). Reuse
+      `SnapshotPickerView.swift`'s existing domain-list rendering rather
+      than building new list UI.
+   b. **Pick a target r/w domain** (`DomainConfig.loadAll().filter {
+      !$0.readOnly }`) — same list-rendering reuse. Unlike every prior
+      design in this issue, this step has always been reachable
+      regardless of how many r/w domains exist — the app has always had a
+      full window to show a real list in, no Finder-menu-space or
+      Share-sheet constraints at all.
+   c. **Pick the files/directories to put back, from *within* the source
+      domain's already-mounted volume** — via `NSOpenPanel`
+      (`directoryURL` set to the source domain's live mount path under
+      `~/Library/CloudStorage/…`, `allowsMultipleSelection = true`,
+      `canChooseFiles = true`, `canChooseDirectories = true`), reusing the
+      existing macOS Open dialog instead of writing custom file-browsing
+      UI, per the user's explicit "try to re-use the existing macOS
+      filepicker" instruction.
+3. **For each URL the panel returns**: resolve it to `(itemIdentifier,
+   domainIdentifier)` via
+   `NSFileProviderManager.getIdentifierForUserVisibleFile(at:completionHandler:)`
+   — the same API the (now-removed) Share Extension used, but this time
+   called from the **app's own process**, which is the *documented*,
+   primary case for this API family (Apple's own docs for
+   `NSFileProviderService`/`getService` are phrased app↔extension
+   throughout — the Share Extension case that was actually built and
+   proven working was the *undocumented* direction). Then reuse
+   `PutBackXPC.resolve`/`.accept` **unchanged** — already `public`,
+   already proven across three different process types this issue has
+   tried (`Extension.swift` itself, the abandoned FileProviderUI
+   extension's would-be caller, the Share Extension); the app process
+   would be a fourth, and per 061's own original finding ("no IPC channel
+   of any kind between the app process and the extension process") this
+   would be the first thing in the project's history to actually close
+   that specific gap.
+4. **Pathing — open product decision, not decided here.** The Share
+   Extension always grafted at the destination's root (no obvious "path"
+   concept for an arbitrary Finder selection). This design is different:
+   the user explicitly picks a *source domain* as a first-class step, so
+   preserving the item's original domain-relative path in the destination
+   (reusing 062's `tipDirForPath` missing-hierarchy recreation, exactly
+   what `opPutBackResolve`/`session.putBackResolve` already computes) is
+   back on the table as the more natural default — unlike the root-graft
+   simplification, which existed specifically to avoid an ill-defined
+   "what does 'the same path' even mean" question that doesn't arise here
+   the same way. Whichever is chosen, it's a one-line difference at the
+   `PutBackXPC.accept(dirPath: …)` call site, same as every prior design.
+5. **Directory selection stays cheap by construction**: `opPutBackAccept`
+   already grafts a directory item lazily, without eagerly walking its
+   subtree (062's `TestPutBackDirectoryIsLazy`) — picking a whole folder
+   via `NSOpenPanel` should cost exactly what picking one file costs,
+   *provided* `NSOpenPanel` itself doesn't force materialization merely by
+   letting the user browse/select it (see Concern 1 — this is exactly the
+   class of assumption that sank the Share Extension design, so it must
+   be checked, not assumed, before relying on it).
+
+### Concerns / open questions
+
+1. **Does merely selecting a file/directory in `NSOpenPanel` — without the
+   user ever clicking a real "Open" that reads it — force any content
+   materialization?** The single fact this whole design's cost-cheapness
+   rests on. `NSOpenPanel` only needs path/metadata to enumerate and let
+   the user pick, and — unlike the Share Extension — this design never
+   goes anywhere near Finder's Share-sheet folder-content-preparation
+   code path at all, so there's good reason to expect this is fine. Still
+   unverified live. Verify via a throwaway prototype before building the
+   rest.
+2. **Does `getIdentifierForUserVisibleFile`/`getService` actually work
+   from the app process?** The documented, expected case per Apple's own
+   docs — higher a priori confidence than the Share Extension's case,
+   which had no documentation either way and still turned out to work —
+   but still unverified live for this codebase specifically. The app
+   already calls other `NSFileProviderManager` APIs successfully today
+   (`DomainModel.reloadExtension`'s disconnect/reconnect), a reasonable
+   precedent, not proof.
+3. **`NSOpenPanel.directoryURL` needs the exact live mount path for the
+   picked source domain** — confirm the real naming rule for
+   `~/Library/CloudStorage/KopiaBrowser-<…>` against a `DomainConfig`
+   (its `displayName` is user-editable and may not character-for-character
+   match the mounted folder name; check live rather than assume) and
+   handle the case where a domain isn't mounted yet at all (friendly
+   guard, not a crash).
+4. **Sandboxing**: `NSOpenPanel` runs via a system panel service regardless
+   of the calling app's own sandbox, so this is unlikely to need any new
+   entitlement — the app already browses `~/Library/CloudStorage` today by
+   necessity — but confirm once built rather than assume.
+5. **No new Go code, no new IPC primitive** — same as every prior design
+   in this issue's history; `PutBackXPC`/`opPutBackResolve`/`opPutBackAccept`
+   are reused exactly as built. If path-preservation (Concern/decision 4
+   above) is chosen, this would be the **first live, non-`go test` caller**
+   to ever exercise `tipDirForPath`'s missing-hierarchy recreation —
+   directly closing [[062-fix-putback-missing-path-hierarchy-and-sibling-not-open-error]]'s
+   still-open "live re-check" acceptance criterion, which nothing built so
+   far in this issue's history has managed to do (see that file's own
+   Notes on why the single-r/w-domain shortcut and the Share Extension
+   both happened to bypass exactly that code path).
+
+### Task (not started)
+
+- [ ] Verify via a throwaway prototype whether `NSOpenPanel` selection
+      alone (no "Open" of the resulting file) ever triggers content
+      materialization for a FileProvider-backed item.
+- [ ] Add a "Put Back…" `CommandGroup` menu item to `KopiaBrowserApp.swift`'s
+      File menu.
+- [ ] Build the 3-step app-side flow (source domain picker → destination
+      r/w domain picker → `NSOpenPanel` file/directory picker rooted at
+      the source's mount path), reusing `SnapshotPickerView.swift`'s
+      domain-list rendering for the two picker steps.
+- [ ] Decide root-graft vs. path-preserving (Concern 4) — a product
+      decision, not an implementation detail.
+- [ ] Wire the resolve/accept calls: `getIdentifierForUserVisibleFile(at:)`
+      per selected URL, then `PutBackXPC.resolve`/`.accept` (unchanged),
+      from the app process.
+- [ ] Tests: whatever's testable without a live app↔extension round trip
+      (mirroring the `PutBackReceiver`-level tests written for the earlier
+      attempts) — live XPC reachability itself can only be confirmed live,
+      as with every prior direction in this issue.
+
+### Acceptance criteria (not started)
+
+- [ ] A user can put back one or more files/directories from a source
+      domain into a chosen r/w destination domain entirely from the
+      KopiaBrowser app, with no content read/hash/upload (verified live,
+      `CleanReuses > 0`, same standard as every other direction in this
+      issue).
+- [ ] Confirmed live: selecting items in the `NSOpenPanel` step does not
+      materialize them.
+- [ ] Confirmed live: `getService`/`getIdentifierForUserVisibleFile` work
+      from the app process.
+- [ ] If path-preservation is chosen: closes 062's still-open "live
+      re-check" acceptance criterion, since this would be the first live
+      caller to exercise `tipDirForPath`'s missing-hierarchy recreation
+      outside `go test`.
