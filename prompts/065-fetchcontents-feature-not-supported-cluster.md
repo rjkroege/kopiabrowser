@@ -158,3 +158,25 @@ queue entry that never actually reaches the extension).
 - Not currently urgent: stable count, isolated to background retry
   bookkeeping, no evidence yet of user-visible impact or of it
   contributing to a reconciliation storm (`stream reset: no` throughout).
+- **Count grew, 2026-08-28 (later same day): 212 → 254 (+42), not stable
+  after all — but still not a storm.** Caught live by the reconciliation
+  monitor from [[063-ui-for-cross-domain-putback-send-extension]]'s
+  session. `stream reset: no` throughout, `fileproviderd`/`Provider.appex`
+  both at 0% CPU when checked (not actively churning), and — importantly —
+  every one of the 42 new throttled entries carries the exact same error
+  text as the original 212 ("The requested operation couldn't be
+  completed because the feature is not supported."), not a new failure
+  mode. `extension-stderr.log` around the same window shows ordinary
+  `item(for:)` traffic including several `.ROM`/`.DSK`/`.DLL`/`.GID`/`.EXE`
+  names (`APL24WIN.ROM`, `PRODOS_2.DSK`, `ADM_CONV.DLL`, `APL24WIN.GID`,
+  `APL24WIN.EXE` — plausibly an archived Apple II emulator install,
+  interspersed with ordinary `DSCN*.JPG` photo browsing) — consistent with
+  something (the user, Spotlight, a Finder preview) walking into a
+  previously-untouched part of the Archive tree and finding more items
+  with the same unexplained characteristic, not a new or escalating
+  problem. **Revises the "stable count" framing above**: this floor is not
+  fixed, it grows as more of the tree is visited — but growth tracks
+  *exposure*, not runaway retries, so still doesn't look like a storm.
+  Correlation only, not confirmed: whether these specific `.ROM`/`.DSK`
+  files are symlinks (this issue's leading hypothesis) was not checked
+  directly (same `kvdump`-needs-a-quiesced-domain limitation as before).

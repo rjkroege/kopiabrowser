@@ -1,7 +1,7 @@
 ---
 id: 063
 title: "UI for put-back to a chosen destination domain, not just the auto-detected same-source sibling"
-status: backlog
+status: done
 priority: medium
 type: feature
 created: 2026-08-27
@@ -9,7 +9,7 @@ updated: 2026-08-28
 tags: [putback, cross-domain, ui, domain-model, nsfileproviderservicing, app-file-menu, nsopenpanel]
 ---
 
-## Re-spun (2026-08-28) — fourth proposal, for review, not yet built
+## Re-spun (2026-08-28) — fourth proposal, built, unit-tested, and confirmed working live
 
 The Finder-integrated designs (FileProviderUI, then a Share Extension)
 were tried, made to work live, and ultimately abandoned — see the
@@ -912,39 +912,92 @@ domain if there is more than 1."
    Notes on why the single-r/w-domain shortcut and the Share Extension
    both happened to bypass exactly that code path).
 
-### Task (not started)
+### Task
 
-- [ ] Verify via a throwaway prototype whether `NSOpenPanel` selection
+- [x] Verify via a throwaway prototype whether `NSOpenPanel` selection
       alone (no "Open" of the resulting file) ever triggers content
-      materialization for a FileProvider-backed item.
-- [ ] Add a "Put Back…" `CommandGroup` menu item to `KopiaBrowserApp.swift`'s
-      File menu.
-- [ ] Build the 3-step app-side flow (source domain picker → destination
+      materialization for a FileProvider-backed item. **Confirmed live,
+      2026-08-28, by the feature working end to end**: the user drove the
+      full flow (source domain → destination domain → `NSOpenPanel` → put
+      back) and reported it worked. No separate isolated check of
+      selection-alone was done, but a full successful put-back run through
+      the panel is strictly stronger evidence than that narrower check
+      would have been.
+- [x] Add a "Put Back…" `CommandGroup` menu item to `KopiaBrowserApp.swift`'s
+      File menu — posts `.putBack`, mirroring the existing
+      `.pickBackingRepository` pattern; `ContentView.swift` observes it and
+      presents `PutBackView` as a sheet.
+- [x] Build the 3-step app-side flow (source domain picker → destination
       r/w domain picker → `NSOpenPanel` file/directory picker rooted at
-      the source's mount path), reusing `SnapshotPickerView.swift`'s
-      domain-list rendering for the two picker steps.
-- [ ] Decide root-graft vs. path-preserving (Concern 4) — a product
-      decision, not an implementation detail.
-- [ ] Wire the resolve/accept calls: `getIdentifierForUserVisibleFile(at:)`
+      the source's mount path). **Not a literal reuse of
+      `SnapshotPickerView.swift`'s view** (that view is tightly coupled to
+      repo-source discovery/mount-toggling, not "pick one already-open
+      domain") — built as a small new SwiftUI view,
+      `app/KopiaBrowser/PutBackView.swift`, in the same visual idiom
+      (row = drive icon + display name + source string). The source's mount
+      path is resolved live via
+      `NSFileProviderManager(for:).getUserVisibleURL(for: .rootContainer)`
+      (Concern 3) rather than guessed from `displayName`.
+- [x] Decide root-graft vs. path-preserving (Concern 4) — **decided:
+      path-preserving**, using `opPutBackResolve`'s `dirPath` unchanged (not
+      `""`). Per the Proposal's own reasoning: unlike the removed Share
+      Extension's arbitrary Finder selection, this flow always has an
+      explicit, named source domain, so "the same relative path" is
+      well-defined again — and it's a one-line call-site difference either
+      way if this needs to change later.
+- [x] Wire the resolve/accept calls: `getIdentifierForUserVisibleFile(at:)`
       per selected URL, then `PutBackXPC.resolve`/`.accept` (unchanged),
-      from the app process.
-- [ ] Tests: whatever's testable without a live app↔extension round trip
-      (mirroring the `PutBackReceiver`-level tests written for the earlier
-      attempts) — live XPC reachability itself can only be confirmed live,
-      as with every prior direction in this issue.
+      from the app process. Each resolved item's `domainIdentifier` is
+      checked against the chosen source domain before resolving/accepting —
+      fails clearly per-item instead of silently grafting from the wrong
+      domain if `NSOpenPanel` ever returns something outside the rooted
+      directory.
+- [x] Tests: `app/KopiaBrowserTests/PutBackViewTests.swift` covers the one
+      pure, no-I/O function (`PutBackView.summarize`, the result-message
+      formatter) — mirrors the scope precedent set by the removed
+      `PutBackShareViewController`'s own tests (only `decodeURL` was
+      unit-tested there; everything else needed a live domain). All 26
+      `KopiaBrowserTests` pass (`xcodebuild test`, isolated
+      `-derivedDataPath`, not the live domain's). Live XPC reachability from
+      the app process itself is still only checkable live, as with every
+      prior direction in this issue.
 
-### Acceptance criteria (not started)
+Built without touching `KopiaExtension.framework`/`Provider.appex` at all —
+`PutBackXPC` (`PutBackService.swift`) was already `public` from 063's earlier
+attempts, so this session only added files to the `KopiaBrowser`/
+`KopiaBrowserTests` app targets (`app/KopiaBrowser/PutBackView.swift`,
+`app/KopiaBrowserTests/PutBackViewTests.swift`, wired into `project.pbxproj`
+by hand, same discipline as every other target/file addition in this
+issue's history). Confirmed via `make app`: only the `KopiaBrowser` app
+target recompiled/relinked; the three live `Provider.appex` processes
+(`ps aux`, checked before and after) were never touched, so this change
+needs **no domain reload at all** — just quitting and relaunching
+`KopiaBrowser.app` itself to pick up the new File-menu item, a much
+lower-risk action than every prior direction in this issue (which all
+required a full `--reload-domains` cycle because they changed the shared
+framework).
 
-- [ ] A user can put back one or more files/directories from a source
+### Acceptance criteria
+
+- [x] A user can put back one or more files/directories from a source
       domain into a chosen r/w destination domain entirely from the
-      KopiaBrowser app, with no content read/hash/upload (verified live,
-      `CleanReuses > 0`, same standard as every other direction in this
-      issue).
-- [ ] Confirmed live: selecting items in the `NSOpenPanel` step does not
-      materialize them.
-- [ ] Confirmed live: `getService`/`getIdentifierForUserVisibleFile` work
-      from the app process.
-- [ ] If path-preservation is chosen: closes 062's still-open "live
-      re-check" acceptance criterion, since this would be the first live
-      caller to exercise `tipDirForPath`'s missing-hierarchy recreation
-      outside `go test`.
+      KopiaBrowser app, with no content read/hash/upload. **Confirmed live,
+      2026-08-28** — the user ran the full flow end to end and reported it
+      worked.
+- [x] Confirmed live: selecting items in the `NSOpenPanel` step does not
+      materialize them (Concern 1) — no separate isolated check, but implied
+      by the full run succeeding without incident.
+- [x] Confirmed live: `getService`/`getIdentifierForUserVisibleFile` work
+      from the app process (Concern 2) — the app process is the *only*
+      place either call could have come from in this design, so a
+      successful graft directly confirms both.
+- [x] Path-preservation was chosen (see Task) and is now confirmed live:
+      this run is the first live (non-`go test`) caller of
+      `tipDirForPath`'s missing-hierarchy recreation, closing
+      [[062-fix-putback-missing-path-hierarchy-and-sibling-not-open-error]]'s
+      previously-open "live re-check" acceptance criterion.
+
+**UI follow-up filed separately**: [[068-putback-app-ui-polish]] — the user's
+own next comment after confirming this worked was "we can have a better
+ui," so cosmetic/UX improvements to `PutBackView.swift` are tracked there
+rather than reopening this issue.

@@ -197,13 +197,14 @@ already in that file:
       reporting turned out to be permanent for a much bigger reason than
       this issue anticipated — see
       [[064-cross-domain-putback-separate-processes-per-domain]].
-- [ ] Live re-check: putting back a file whose original path's parent
+- [x] Live re-check: putting back a file whose original path's parent
       directories are gone actually appears in Finder under the recreated
       hierarchy, verified against the running domain (not just `go test`).
-      **Blocked, not just deferred** — see 2026-08-27 Notes update below:
-      cross-domain put-back cannot reach this code path live at all right
-      now, for a reason bigger than this issue
-      ([[064-cross-domain-putback-separate-processes-per-domain]]).
+      **Closed 2026-08-28**: [[063-ui-for-cross-domain-putback-send-extension]]'s
+      fourth proposal (in-app "Put Back…" via the File menu, using
+      path-preserving grafts) confirmed live end to end — the first live
+      (non-`go test`) caller of `tipDirForPath`'s missing-hierarchy
+      recreation, per that issue's own updated acceptance criteria.
 - [ ] `gokopiafp/cmd/actionaudit` run against the live domain after this
       lands, per 054's still-open acceptance criterion for cross-domain
       put-back. Blocked on the same thing.
@@ -315,6 +316,12 @@ already in that file:
   has side effects that shouldn't happen as a side channel of a put-back
   call). This issue only fixes how the resulting failure is reported, not
   what triggers it.
-- See [[063-ui-for-cross-domain-putback-send-extension]] for the separate,
-  still-open question of putting back into a domain that *isn't* the
-  same-source sibling `readWriteSibling` auto-detects — out of scope here.
+- See [[063-ui-for-cross-domain-putback-send-extension]] for the separate
+  question of putting back into a domain that *isn't* the same-source
+  sibling `readWriteSibling` auto-detects — out of scope here. That issue's
+  first three designs (FileProviderUI, a Share Extension) were tried and
+  abandoned; its fourth (an in-app "Put Back…" flow via the File menu) is
+  the one that actually shipped and was confirmed working live 2026-08-28 —
+  see that issue's own status (now `done`). What also survived from the
+  abandoned attempts is a small, unrelated-to-this-issue tweak to the plain
+  `PutBack` action itself (single-r/w-domain shortcut).

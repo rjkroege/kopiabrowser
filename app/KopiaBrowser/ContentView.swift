@@ -5,6 +5,7 @@ struct ContentView: View {
     @StateObject private var model = DomainModel()
 
     @State private var showConnectSheet = false
+    @State private var showPutBackSheet = false
 
     // connect-token form (any backend; token carries storage + password)
     @State private var tokenText = ""
@@ -47,11 +48,15 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showConnectSheet) { connectSheet }
+        .sheet(isPresented: $showPutBackSheet) { PutBackView(model: model) }
         .onAppear {
             if !model.hasRepository { showConnectSheet = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: .pickBackingRepository)) { _ in
             showConnectSheet = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .putBack)) { _ in
+            showPutBackSheet = true
         }
         .alert("Switch repository?",
                isPresented: Binding(get: { model.pendingSwitch != nil },

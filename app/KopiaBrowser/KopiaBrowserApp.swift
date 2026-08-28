@@ -6,6 +6,10 @@ extension Notification.Name {
     /// Posted by the File menu's "Pick Backing Repository…" command; ContentView
     /// observes it to open the same sheet as the toolbar "Connect…" button.
     static let pickBackingRepository = Notification.Name("org.liqui.kopiabrowser.pickBackingRepository")
+
+    /// Posted by the File menu's "Put Back…" command (prompts/063, fourth
+    /// proposal); ContentView observes it to present PutBackView.
+    static let putBack = Notification.Name("org.liqui.kopiabrowser.putBack")
 }
 
 @main
@@ -159,6 +163,9 @@ struct KopiaBrowserApp: App {
             CommandGroup(after: .newItem) {
                 Button("Pick Backing Repository…") {
                     NotificationCenter.default.post(name: .pickBackingRepository, object: nil)
+                }
+                Button("Put Back…") {
+                    NotificationCenter.default.post(name: .putBack, object: nil)
                 }
             }
         }

@@ -218,6 +218,13 @@ log show --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info --
   A Go build with `-tags debug` also defaults it on, and setting the
   `KOPIAFP_LOGGING=1` (or `=0`) environment variable overrides the default at
   process start — handy for `go test` and CLI tooling.
+- **`category == "putback"`** (prompts/063, fourth proposal): the app-process
+  side of the File-menu "Put Back…" flow (`app/KopiaBrowser/PutBackView.swift`)
+  logs `.info` at mount-path resolution and per-item resolve/accept —
+  `log stream --predicate 'subsystem == "org.liqui.kopiabrowser" AND category ==
+  "putback"'`. Runs in the **app's own process** (`KopiaBrowser.app`), not an
+  extension, so `ps aux`/`pluginkit` don't apply — just watch the app's own
+  lifetime.
 
 ### Checking whether an app-extension target is loaded/registered/running
 
@@ -228,28 +235,32 @@ check for the wrong one:
   runs continuously once fileproviderd starts it): `ps aux | grep
   Provider.appex` shows a persistent PID per live domain (§0 above); its
   own log lines carry `category == "extension"`.
-- **`PutBackShare.appex`** (prompts/063's Share Extension, `com.apple.share-services`
-  — launches fresh only while the user has an actual "Share ▸ Put Back
-  To…" sheet open, then exits): `ps aux | grep PutBackShare` shows
-  **nothing** except during that narrow live window — its absence is not
-  evidence it's broken, only that no one is using it right now. Two other
-  checks matter more for this kind of extension:
-  - **Registration**: `pluginkit -m -v -A -i org.liqui.kopiabrowser.putbackshare`
-    (or `-p com.apple.share-services` to see every Share Extension
-    registered on the machine, ours included, as a sanity check that the
-    system's extension broker (`pkd`) is tracking this bundle at all — a
-    leading `+`/`-`/`!`/`=`/`?` character per `pluginkit`'s own man page
-    is the user's election state for that plug-in; no leading character
-    at all means no election has been made either way yet, not an error).
-    Confirmed live (2026-08-28) that `com.apple.share-services` extensions
-    genuinely are tracked this way, in contrast to the next bullet.
-  - **Its own log lines**: `log stream --predicate 'subsystem ==
-    "org.liqui.kopiabrowser" AND category == "putbackshare"'` (same
-    subsystem as everything else ours, filtered to just this extension) —
-    `PutBackShareViewController.swift` logs `.info` (persisted, not
-    `.debug`) at launch, item resolution, and each put-back
-    resolve/accept step, precisely because the process is too short-lived
-    to reliably catch with `ps aux` alone.
+- **A Share Extension** (`com.apple.share-services` — e.g. prompts/063's
+  now-removed `PutBackShare.appex`, kept here as a general technique in
+  case a future Share Extension is ever added; this project has none
+  live as of 2026-08-28) launches fresh only while the user has an actual
+  Share-sheet action open, then exits: `ps aux | grep <ExtensionName>`
+  shows **nothing** except during that narrow live window — its absence
+  is not evidence it's broken, only that no one is using it right now.
+  Two other checks matter more for this kind of extension:
+  - **Registration**: `pluginkit -m -v -A -i <bundle-id>` (or `-p
+    com.apple.share-services` to see every Share Extension registered on
+    the machine, as a sanity check that the system's extension broker
+    (`pkd`) is tracking a given bundle at all — a leading `+`/`-`/`!`/`=`/`?`
+    character per `pluginkit`'s own man page is the user's election state
+    for that plug-in; no leading character at all means no election has
+    been made either way yet, not an error). Confirmed live (2026-08-28,
+    with `PutBackShare` while it existed) that `com.apple.share-services`
+    extensions genuinely are tracked this way, in contrast to the next
+    bullet.
+  - **Its own log lines**: give any such extension a `Logger(subsystem:
+    "org.liqui.kopiabrowser", category: "<something>")` and filter with
+    `log stream --predicate 'subsystem == "org.liqui.kopiabrowser" AND
+    category == "<something>"'` (same subsystem as everything else ours)
+    — `PutBackShareViewController.swift` logged `.info` (persisted, not
+    `.debug`) at launch, item resolution, and each step, precisely
+    because the process is too short-lived to reliably catch with
+    `ps aux` alone; the same pattern applies to any future one.
 - **A FileProviderUI extension (`com.apple.fileprovider-ui`) is
   fundamentally different and *not* covered by either check above** —
   documented here as a hard-won negative finding, not a hypothesis:
