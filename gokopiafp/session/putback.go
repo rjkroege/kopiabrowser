@@ -13,10 +13,24 @@ package session
 //
 // Before prompts/054, source and destination were the same session (the
 // `.snapshots/<ts>/` subtree lived alongside the live tree it fed back into).
-// Now they are two different domains for the same underlying source: this
-// session (read-only, pinned to one manifest) only supplies the item's
-// DirEntry and its path; the graft itself happens against the sibling
-// read-write session's store, found via Manager.sessions by source equality.
+// Since 054, they are two different *domains* for the same underlying
+// source — and, per prompts/064's live evidence, two different *OS
+// processes*: fileproviderd hosts every domain in its own Provider.appex
+// instance, so there is no shared Go runtime, no shared Manager, and no way
+// for one process to reach into another's in-memory state. This op is
+// therefore split at the process boundary rather than being one call:
+//
+//   - opPutBackResolve runs in the PINNED (read-only) session's own
+//     process: it resolves an item to the DirEntry and relative path a
+//     destination would need, and returns them — no store but its own is
+//     touched.
+//   - opPutBackAccept runs in the DESTINATION read-write session's own
+//     process, against ITS OWN store: it performs the actual graft. It is
+//     never called with someone else's Session; the caller (Swift,
+//     Extension.swift) carries the resolved DirEntry/path across the
+//     process boundary itself, via the FileProvider framework's
+//     NSFileProviderServicing/getService XPC mechanism, and invokes this op
+//     against whichever session is already open in ITS OWN process.
 //
 // The pinned domain stays strictly read-only; this is an explicit, named
 // command, not an overloaded drag, so none of the move/copy-contract
@@ -38,22 +52,22 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
-// opPutBack grafts the item identified by itemID — resolved in THIS session's
-// own store, same as any other item.get/dir.enumerate target — into the
-// sibling read-write domain's mutable top at the same relative path, creating
-// missing parent directories and disambiguating the leaf name if the
-// destination path is already occupied.
-func (s *Session) opPutBack(ctx context.Context, m *Manager, args json.RawMessage) []byte {
+// opPutBackResolve resolves the item identified by itemID — in THIS
+// session's own store, same as any other item.get/dir.enumerate target —
+// to the relative path and DirEntry a destination session would need to
+// graft it. Touches nothing but this session's own store; see the package
+// doc comment above for why the graft itself is a separate op.
+func (s *Session) opPutBackResolve(args json.RawMessage) []byte {
 	if !s.readOnly {
 		// Put-back only makes sense FROM a pinned-manifest read-only mount
 		// (prompts/054): a read-write domain's own items already live where
 		// they'd be grafted to.
-		return errResponse(CodeInvalidRequest, "history.putback is only available from a read-only snapshot mount")
+		return errResponse(CodeInvalidRequest, "history.putback.resolve is only available from a read-only snapshot mount")
 	}
 
 	var a itemIDArgs
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
-		return errResponse(CodeInvalidRequest, "history.putback needs itemID")
+		return errResponse(CodeInvalidRequest, "history.putback.resolve needs itemID")
 	}
 
 	if a.ItemID == store.RootID {
@@ -82,17 +96,51 @@ func (s *Session) opPutBack(ctx context.Context, m *Manager, args json.RawMessag
 		return errResponse(CodeOpFailed, "resolving path for %q: %v", a.ItemID, err)
 	}
 
-	sib, ok := m.readWriteSibling(s.source)
-	if !ok {
-		return errResponse(CodeSiblingNotOpen, "no open read-write domain for %q — open it first", s.source)
-	}
-
-	destParent, createdDirs, err := sib.tipDirForPath(ctx, dirPath)
+	deJSON, err := gokopiafp.EncodeDirEntry(de)
 	if err != nil {
-		return errResponse(CodeOpFailed, "resolving destination for %q: %v", dirPath, err)
+		return errResponse(CodeOpFailed, "encoding entry: %v", err)
 	}
 
-	existing, err := sib.tipChildNames(ctx, destParent)
+	// dirEntry travels as a JSON *string* (not a nested JSON value) so the
+	// Swift layer can carry it verbatim across the NSXPCConnection boundary
+	// (prompts/064 direction 7) as an opaque String, with no need to
+	// understand or re-encode kopia's DirEntry shape.
+	return okResponse(map[string]any{"dirPath": dirPath, "dirEntry": string(deJSON)})
+}
+
+type putBackAcceptArgs struct {
+	DirPath  string `json:"dirPath"`
+	DirEntry string `json:"dirEntry"`
+}
+
+// opPutBackAccept grafts a DirEntry — resolved by opPutBackResolve, possibly
+// in a different OS process (prompts/064) — into THIS session's own mutable
+// top at dirPath, creating missing parent directories and disambiguating the
+// leaf name if the destination path is already occupied. Always runs against
+// the caller's own local store; the caller (Swift, Extension.swift) is
+// responsible for only ever invoking this against a session that is already
+// open in its own process, reached via NSFileProviderServicing/getService.
+func (s *Session) opPutBackAccept(ctx context.Context, args json.RawMessage) []byte {
+	if s.readOnly {
+		return errResponse(CodeReadOnly, "history.putback.accept requires a read-write session")
+	}
+
+	var a putBackAcceptArgs
+	if err := json.Unmarshal(args, &a); err != nil || a.DirEntry == "" {
+		return errResponse(CodeInvalidRequest, "history.putback.accept needs dirPath and dirEntry")
+	}
+
+	de, err := gokopiafp.DecodeDirEntry([]byte(a.DirEntry))
+	if err != nil {
+		return errResponse(CodeOpFailed, "decoding dirEntry: %v", err)
+	}
+
+	destParent, createdDirs, err := s.tipDirForPath(ctx, a.DirPath)
+	if err != nil {
+		return errResponse(CodeOpFailed, "resolving destination for %q: %v", a.DirPath, err)
+	}
+
+	existing, err := s.tipChildNames(ctx, destParent)
 	if err != nil {
 		return errResponse(CodeOpFailed, "listing destination: %v", err)
 	}
@@ -105,10 +153,10 @@ func (s *Session) opPutBack(ctx context.Context, m *Manager, args json.RawMessag
 		// "(restored)" duplicate. Only a genuinely DIFFERENT version earns a
 		// disambiguating suffix, so an older version is restored beside the
 		// current one rather than clobbering a local edit.
-		if id, found, ferr := sib.resolveOrFaultChild(ctx, destParent, de.Name); ferr == nil && found {
-			if drec, ok := sib.st.Get(id); ok && !drec.Dirty && drec.Base != nil {
+		if id, found, ferr := s.resolveOrFaultChild(ctx, destParent, de.Name); ferr == nil && found {
+			if drec, ok := s.st.Get(id); ok && !drec.Dirty && drec.Base != nil {
 				if bde, e := gokopiafp.DecodeDirEntry(drec.Base); e == nil && bde.ObjectID.String() == de.ObjectID.String() {
-					return okResponse(map[string]any{"item": sib.itemFromRecordLive(drec)})
+					return okResponse(map[string]any{"item": s.itemFromRecordLive(drec)})
 				}
 			}
 		}
@@ -121,29 +169,30 @@ func (s *Session) opPutBack(ctx context.Context, m *Manager, args json.RawMessag
 		return errResponse(CodeOpFailed, "encoding entry: %v", err)
 	}
 
-	id, err := sib.st.Register(destParent, deJSON)
+	id, err := s.st.Register(destParent, deJSON)
 	if err != nil {
 		return errResponse(CodeOpFailed, "grafting %q: %v", de.Name, err)
 	}
 
-	// Surface the graft to Finder in the DESTINATION domain. Per-directory
-	// enumerateChanges is a no-op (P6), so a new item is only announced
-	// through the working-set change feed: mark it (and any ancestor
-	// directories tipDirForPath had to recreate) changed there — the caller
-	// (Swift) signals the sibling domain's .workingSet, which reports each as
-	// an update (didUpdate) placed under its parent, the same path rebase
+	// Surface the graft to Finder. Per-directory enumerateChanges is a no-op
+	// (P6), so a new item is only announced through the working-set change
+	// feed: mark it (and any ancestor directories tipDirForPath had to
+	// recreate) changed there — the caller (Swift, running in this same
+	// process since this op only ever touches its own session) signals this
+	// domain's .workingSet right after this call returns, which reports each
+	// as an update (didUpdate) placed under its parent, the same path rebase
 	// uses for externally-added items. Skipping the recreated directories
 	// here left them invisible to Finder even though the leaf item claimed to
 	// live under them (prompts/062 bug 1).
-	sib.markItemsChanged(append(createdDirs, id)...)
+	s.markItemsChanged(append(createdDirs, id)...)
 
 	// Pin the graft into a snapshot; it is clean, so the uploader reuses it by
 	// reference (no read/hash/upload of already-present content).
-	sib.deb.schedule()
+	s.deb.schedule()
 
-	destRec, _ := sib.st.Get(id)
+	destRec, _ := s.st.Get(id)
 
-	return okResponse(map[string]any{"item": sib.itemFromRecordLive(destRec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(destRec)})
 }
 
 // pathOf returns id's slash-separated path from the store root (not
@@ -174,22 +223,6 @@ func (s *Session) pathOf(id string) (string, error) {
 	}
 
 	return strings.Join(parts, "/"), nil
-}
-
-// readWriteSibling finds the open, writable session for source — the
-// cross-domain put-back destination (prompts/054). Matches on source equality
-// among the sessions this Manager currently holds.
-func (m *Manager) readWriteSibling(source string) (*Session, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for _, sib := range m.sessions {
-		if sib.source == source && !sib.readOnly {
-			return sib, true
-		}
-	}
-
-	return nil, false
 }
 
 // tipDirForPath resolves a slash path in the mutable top to a directory item ID,

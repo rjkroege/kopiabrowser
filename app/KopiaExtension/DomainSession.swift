@@ -176,12 +176,40 @@ final class DomainSession {
         try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: DeleteArgs(itemID: itemID, recursive: recursive))
     }
 
-    /// Grafts an item from this (pinned, read-only) session into the sibling
-    /// read-write domain's mutable top at its original relative path, without
-    /// materializing content ("Put Back" custom action, prompts/054). Returns
-    /// the freshly grafted item as it now exists in that sibling domain.
-    func putBack(_ itemID: String) throws -> FFIItem {
-        let r: ItemResult = try KopiaFFI.call(op: "history.putback", handle: handle, args: ["itemID": itemID])
+    /// history.putback.resolve's {dirPath, dirEntry} response — dirEntry
+    /// travels as an opaque JSON string (gokopiafp/session/putback.go), never
+    /// decoded here, only carried across the process boundary to the sibling
+    /// domain's own process (prompts/064 direction 7).
+    struct PutBackResolution: Decodable {
+        let dirPath: String
+        let dirEntry: String
+    }
+
+    /// Resolves an item in this (pinned, read-only) session to the relative
+    /// path and DirEntry a sibling read-write domain's own process would need
+    /// to graft it ("Put Back" custom action, prompts/054). Does not touch
+    /// the sibling at all — see Extension.swift's PutBack case, which carries
+    /// the result to that domain's own process via
+    /// NSFileProviderServicing/getService and calls putBackAccept there.
+    func putBackResolve(_ itemID: String) throws -> PutBackResolution {
+        try KopiaFFI.call(op: "history.putback.resolve", handle: handle, args: ["itemID": itemID])
+    }
+
+    struct PutBackAcceptArgs: Encodable {
+        let dirPath: String
+        let dirEntry: String
+    }
+
+    /// Grafts a DirEntry — resolved by another (pinned) session's
+    /// putBackResolve, possibly in a different OS process — into THIS
+    /// session's own mutable top at dirPath. Only ever called against a
+    /// session already open in this process (the XPC-exported
+    /// PutBackReceiver in PutBackService.swift), never across a handle
+    /// belonging to another session.
+    func putBackAccept(dirPath: String, dirEntry: String) throws -> FFIItem {
+        let r: ItemResult = try KopiaFFI.call(
+            op: "history.putback.accept", handle: handle,
+            args: PutBackAcceptArgs(dirPath: dirPath, dirEntry: dirEntry))
         return r.item
     }
 

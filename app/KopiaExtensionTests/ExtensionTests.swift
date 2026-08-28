@@ -317,10 +317,44 @@ final class ExtensionTests: XCTestCase {
         wait(for: [exp], timeout: 10)
     }
 
-    func testPerformActionPutBackOfUnchangedFile() throws {
+    // NOTE (prompts/064 direction 7): performAction PutBack's cross-domain
+    // half now goes through NSFileProviderManager(for:).getService(named:for:)
+    // and a real NSXPCConnection to the sibling domain's own process — but
+    // TestDomainHarness deliberately never registers its throwaway domains
+    // with the real fileproviderd via NSFileProviderManager.add (see its own
+    // doc comment: "nothing here needs the domain to be added"), so there is
+    // no real extension process on the other end for getService to reach.
+    // A full performAction-level test of the graft can therefore only run
+    // live, against two actually-mounted domains (prompts/064's own
+    // acceptance criteria say the same) — exactly the gap this issue's
+    // Concern 1 exists to flag, not something this XCTest target can close.
+    // What the two tests below verify instead: the service is correctly
+    // advertised (testSupportedServiceSourcesReturnsPutBackService), the
+    // graft logic itself is correct when driven the same way XPC would
+    // (testPutBackReceiverAcceptsGraftOfUnchangedFile, calling
+    // PutBackReceiver directly rather than through NSXPCConnection), and the
+    // Swift-side "no sibling configured" gate that runs BEFORE any of this
+    // (testPerformActionPutBackFailsCleanlyWithNoSibling).
+
+    func testSupportedServiceSourcesReturnsPutBackService() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
-        let session = try DomainSession.open(domain: domain) // the r/w sibling, kept open
+        let ext = Extension(domain: domain)
+
+        let exp = expectation(description: "supportedServiceSources")
+        _ = ext.supportedServiceSources(for: .rootContainer) { sources, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(sources?.map(\.serviceName), [NSFileProviderServiceName(rawValue: Shared.putBackServiceName)])
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+    }
+
+    func testPutBackReceiverAcceptsGraftOfUnchangedFile() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain) // the r/w sibling
+        let session = try ext.session()
 
         // README.txt is unchanged across the fixture's snapshots (see
         // DomainSessionTests' putback test), so this can never dirty the
@@ -332,13 +366,47 @@ final class ExtensionTests: XCTestCase {
 
         let pinnedExt = Extension(domain: pinnedDomain)
         let pinnedSession = try pinnedExt.session()
-        let itemID = NSFileProviderItemIdentifier(
-            try TestDomainHarness.resolveItemID(pinnedSession, path: "README.txt"))
+        let itemID = try TestDomainHarness.resolveItemID(pinnedSession, path: "README.txt")
+
+        let resolved = try pinnedSession.putBackResolve(itemID)
+
+        // Drive PutBackReceiver directly, the same request/reply shape
+        // NSXPCConnection would use, without needing a real XPC connection.
+        let receiver = PutBackReceiver(ext: ext)
+        let exp = expectation(description: "acceptPutBack")
+        receiver.acceptPutBack(dirPath: resolved.dirPath, dirEntryJSON: resolved.dirEntry) { itemJSON, code, message in
+            XCTAssertNil(code, message ?? "")
+            XCTAssertNotNil(itemJSON)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+    }
+
+    func testPerformActionPutBackFailsCleanlyWithNoSibling() throws {
+        // Open a r/w session only long enough to read a real manifest ID,
+        // then close and tear it down BEFORE creating the pinned domain
+        // below — so by the time performAction runs, DomainConfig has no r/w
+        // entry at all for the fixture source, exercising the Swift-side
+        // gate (prompts/064 direction 7) rather than a Go-level failure.
+        let domain = try TestDomainHarness.makeDomain()
+        let session = try DomainSession.open(domain: domain)
+        let manifests = try session.listSnapshots()
+        guard let newest = manifests.max(by: { $0.startTime < $1.startTime }) else {
+            throw XCTSkip("no snapshots for the fixture source")
+        }
+        session.close()
+        TestDomainHarness.teardown(domain)
+
+        let pinnedDomain = try TestDomainHarness.makeDomain(readOnly: true, manifestID: newest.id)
+        defer { TestDomainHarness.teardown(pinnedDomain) }
+        let pinnedExt = Extension(domain: pinnedDomain)
 
         let exp = expectation(description: "performAction")
         _ = pinnedExt.performAction(identifier: NSFileProviderExtensionActionIdentifier("org.liqui.kopiabrowser.action.PutBack"),
-                              onItemsWithIdentifiers: [itemID]) { error in
-            XCTAssertNil(error)
+                              onItemsWithIdentifiers: [NSFileProviderItemIdentifier("root")]) { error in
+            let nsError = error as NSError?
+            XCTAssertEqual(nsError?.domain, NSFileProviderErrorDomain)
+            XCTAssertEqual(nsError?.code, NSFileProviderError.noSuchItem.rawValue)
             exp.fulfill()
         }
         wait(for: [exp], timeout: 10)

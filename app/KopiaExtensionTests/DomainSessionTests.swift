@@ -186,7 +186,14 @@ final class DomainSessionTests: XCTestCase {
 
         let itemID = try TestDomainHarness.resolveItemID(pinnedSession, path: "README.txt")
 
-        let grafted = try pinnedSession.putBack(itemID)
+        // Two-call flow (prompts/064 direction 7): resolve against the
+        // pinned session, accept against the sibling — both DomainSession
+        // instances happen to live in this one test process, unlike
+        // production, where the accept half runs in the sibling's own
+        // process reached over NSFileProviderServicing/getService
+        // (PutBackService.swift).
+        let resolved = try pinnedSession.putBackResolve(itemID)
+        let grafted = try session.putBackAccept(dirPath: resolved.dirPath, dirEntry: resolved.dirEntry)
         XCTAssertEqual(grafted.name, "README.txt")
 
         let live = try session.item(identifier: .rootContainer)

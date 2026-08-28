@@ -53,12 +53,6 @@ const (
 	CodeBadPassword  = "bad-password"
 	CodeRepoNotFound = "repo-not-found"
 	CodeUnreachable  = "repo-unreachable"
-	// CodeSiblingNotOpen: cross-domain history.putback (prompts/054) found no
-	// open read-write session for the source. Permanent until the user opens
-	// that domain — same reasoning as CodeNotEmpty/CodeAlreadyExists above,
-	// split out of CodeOpFailed so this doesn't fall into the generic
-	// .serverUnreachable retry bucket (prompts/062).
-	CodeSiblingNotOpen = "sibling-not-open"
 )
 
 // kfp_read error returns (negative; 0 and positive are byte counts).
@@ -475,8 +469,10 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemModify(req.Args) })
 	case "item.delete":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemDelete(req.Args) })
-	case "history.putback":
-		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBack(ctx, m, req.Args) })
+	case "history.putback.resolve":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBackResolve(req.Args) })
+	case "history.putback.accept":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPutBackAccept(ctx, req.Args) })
 	case "stats.get":
 		// Placeholder pending the app-UI stats dashboard (design §9.1): the
 		// per-kind aggregation is unbuilt and will be reworked when that UI

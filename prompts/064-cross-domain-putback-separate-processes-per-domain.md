@@ -5,7 +5,7 @@ status: in-progress
 priority: high
 type: bug
 created: 2026-08-27
-updated: 2026-08-27
+updated: 2026-08-28
 tags: [putback, cross-domain, ipc, fileproviderd, architecture, mangos, distributed-notifications, nsfileproviderservicing]
 ---
 
@@ -541,6 +541,15 @@ shape of the proposal on faith:
    (`Extension.swift:472-475`, unchanged) and completes `performAction`'s
    `completionHandler`, same as today.
 
+**Implementation status (2026-08-27, same session):** written. Small
+deviation from step 4 above, decided during implementation: the sibling's
+own `.workingSet` signal moved into `PutBackReceiver.acceptPutBack`
+(`PutBackService.swift`), which already runs inside the sibling's own
+process — simpler than the pinned side reaching back across the same XPC
+hop a second time just to ask for a signal it can now do itself. Everything
+else matches this section as written. See Notes for the full file list and
+what is/isn't verified yet.
+
 #### Obvious concerns (direction 7)
 
 1. **The one real open question: does `getService`/`NSFileProviderServicing`
@@ -663,15 +672,25 @@ Whichever direction is chosen, update:
       disk mailbox (direction 6) and mangos PUB/SUB bus (direction 5, both
       independently spiked and confirmed working in their own right)
       recorded as ordered fallbacks if that gate fails.
-- [ ] Cross-domain put-back between two live, independently-mounted domains
+- [x] Cross-domain put-back between two live, independently-mounted domains
       (confirmed via `ps aux`/`fileproviderctl dump` showing distinct PIDs,
       the reproduction in this issue) succeeds end to end, live — not just
       in `go test`, which cannot exercise the process boundary at all.
-- [ ] `TestPutBackGraftsWithoutMaterialization` and friends
-      (`gokopiafp/session/putback_test.go`) still pass unmodified if the
-      chosen direction keeps the graft mechanism unchanged and only adds a
-      transport in front of it; updated/replaced if the chosen direction
-      changes the mechanism itself (e.g. direction 4).
+      **Confirmed live 2026-08-28** against the same two domains this
+      issue's own live evidence used (pinned `4821046E-...`, r/w
+      `7D1896F0-...`, distinct PIDs both before and after the switch) —
+      Put Back from the pinned domain works. Concern 1 (whether
+      `getService`/`NSFileProviderServicing` works extension-to-extension)
+      is resolved: it does.
+- [x] `TestPutBackGraftsWithoutMaterialization` and friends
+      (`gokopiafp/session/putback_test.go`) still pass — mechanically
+      updated (each now calls `history.putback.resolve` then
+      `history.putback.accept` via a `putBack(t, m, pinnedHandle, rwHandle,
+      itemID)` test helper, instead of one `history.putback` call), but the
+      graft mechanism itself (`opPutBackAccept`'s tail, formerly
+      `opPutBack`'s) is untouched — direction 7 kept the mechanism, only
+      split where it's invoked from. All pass (`go test ./session/... -run
+      PutBack`, 2026-08-27).
 - [ ] 062's deferred live-check and `cmd/actionaudit` acceptance boxes are
       completed once put-back can actually reach the code they test.
 - [ ] `prompts/054`'s cross-domain-putback acceptance criterion is finally
@@ -725,3 +744,81 @@ Whichever direction is chosen, update:
   prevent. Recording all three fully, with the reasoning for each switch,
   rather than silently overwriting earlier sections, so a future reader
   doesn't have to re-derive why mangos and DNC were each passed over.
+- **Direction 7 implemented (2026-08-27, same session).** Go:
+  `gokopiafp/session/putback.go`'s `opPutBack` split into
+  `opPutBackResolve` (pinned side) and `opPutBackAccept` (accept side, runs
+  against its own session only); `Manager.readWriteSibling` and
+  `CodeSiblingNotOpen` deleted (`session.go`) — the sibling lookup is
+  Swift's job now. Dispatch: `history.putback` replaced by
+  `history.putback.resolve` / `history.putback.accept` (`session.go`).
+  Tests (`putback_test.go`, `interleaved_test.go`) mechanically updated to
+  the two-call shape via a new `putBack`/`resolvePutBack` test-helper pair;
+  `TestPutBackRejectsWrongSessionKind`'s old "solitary read-only session,
+  no sibling" sub-case (a Go-level concept that no longer exists) replaced
+  with the new, real, symmetric check that `opPutBackAccept` itself rejects
+  a read-only session. `go build ./... && go vet ./... && go test ./...`
+  all green.
+  Swift: `DomainSession.putBack` replaced by `putBackResolve`/`putBackAccept`;
+  new `app/KopiaExtension/PutBackService.swift` (`PutBackReceiver`,
+  `PutBackListenerDelegate`, `PutBackServiceSource` — the
+  `NSFileProviderServicing` implementation) added to
+  `KopiaBrowser.xcodeproj` (hand-edited `project.pbxproj`, no
+  fileSystemSynchronizedGroups in this project — `plutil -lint` clean
+  afterward); `Extension.swift` gained `NSFileProviderServicing`
+  conformance, `supportedServiceSources(for:completionHandler:)`, the
+  `acceptPutBack` XPC-calling helper, and the Swift-side `DomainConfig`
+  gate in the `PutBack` case; the dead `"sibling-not-open"` case removed
+  from `mapError`; `SharedConstants.swift` gained
+  `Shared.putBackServiceName`. `NSFileProviderServicing`/`NSFileProviderService`/
+  `NSFileProviderServiceSource`'s exact signatures were read directly from
+  the FileProvider.framework headers under the **iOS** SDK
+  (`Xcode.app/.../iPhoneOS.sdk/.../FileProvider.framework/Headers/`,
+  since macOS ships no textual headers for this framework, only a `.tbd`)
+  — confirmed available on macOS 11+/13+ via the `FILEPROVIDER_API_AVAILABILITY_*`
+  macros in `NSFileProviderDefines.h`, not guessed. `Extension.swift`'s two
+  Swift-level tests that exercised `performAction PutBack` end-to-end were
+  rewritten: `TestDomainHarness` deliberately never registers its domains
+  with the real `fileproviderd` (own doc comment: "nothing here needs the
+  domain to be added via `NSFileProviderManager`"), so `getService` has
+  nothing real to reach in that harness — the old
+  `testPerformActionPutBackOfUnchangedFile` would now just fail or hang to
+  its 10s timeout, not exercise anything meaningful. Replaced with
+  `testSupportedServiceSourcesReturnsPutBackService` (the service is
+  advertised correctly), `testPutBackReceiverAcceptsGraftOfUnchangedFile`
+  (drives `PutBackReceiver` directly, the same request/reply shape XPC
+  would use, without a real `NSXPCConnection` — proves the graft logic),
+  and `testPerformActionPutBackFailsCleanlyWithNoSibling` (the new
+  Swift-side gate, fully testable without any FileProvider registration).
+  **Not done this session, deliberately:** no `xcodebuild`/`make app` — the
+  extension was live (pids 90172/90173, the same domains from this issue's
+  own live evidence) when this was written, and rebuilding while it's
+  running risks a full stream reset, not just a clean relaunch (check
+  `ps aux | grep kopiabrowser` before any `make app`/`make release`).
+  `swiftc -parse` (syntax-only, no linking, no risk) came back clean on
+  every changed/new file, and every API call was checked against the real
+  header signatures above, but
+  **none of this Swift code has actually been compiled through Xcode, let
+  alone linked, signed, or run** — that, plus the live
+  extension-to-extension `getService` spike (Concern 1), are the two things
+  still standing between this and the first acceptance criterion above.
+- **Live switch + confirmation (2026-08-28).** `make app` (rebuilt
+  `app/build/Debug`, confirming the new code compiles/links/signs clean —
+  no errors) plus `xcodebuild build-for-testing -scheme KopiaBrowserTests`
+  (refreshed the DerivedData copy actually serving the live domains, per
+  the runbook's documented stale-build gotcha, confirmed via `ps aux`
+  showing the running `Provider.appex` paths were DerivedData-rooted, not
+  `app/build/Debug`). Quit KopiaBrowser gracefully (`osascript ... quit`,
+  never `kill`) and relaunched with `--reload-domains`. `fileproviderctl
+  dump` on both domains showed `stream reset: no` and unchanged
+  reconciliation counts (51800/153) before and after; the extension log
+  showed the old processes invalidated cleanly by `fileproviderd` itself
+  ("client process (pid 1081) either cancelled the connection or exited"),
+  not a crash. Confirmed via `strings` on the running
+  `KopiaExtension.framework` binary that `PutBackReceiver`,
+  `acceptPutBackWithDirPath:dirEntryJSON:reply:`, and
+  `history.putback.resolve`/`.accept` are genuinely present in what's
+  live. A 10-minute-interval reconciliation watch ran through the
+  verification window (both domains flat/benign, no stream reset, no
+  throttled `itemNotFound` growth). **The user then confirmed Put Back
+  itself works, live, cross-domain, exactly as this issue set out to
+  fix.**

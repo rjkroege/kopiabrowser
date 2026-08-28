@@ -8,11 +8,15 @@ package session
 // put-back does neither.
 //
 // Before prompts/054, source and destination were the same session (the
-// `.snapshots/<ts>/` subtree lived alongside the live tree). Now they are two
-// separate sessions on the same Manager for the same underlying source: a
-// pinned read-only session (opened via repo.open's manifestID) supplies the
-// item, and the sibling read-write session (found by Manager.readWriteSibling)
-// receives the graft.
+// `.snapshots/<ts>/` subtree lived alongside the live tree). Since 054 they
+// are two separate sessions for the same underlying source; since prompts/064
+// direction 7, the op itself is two separate calls — history.putback.resolve
+// against the pinned read-only session, history.putback.accept against the
+// read-write session — because in production those two sessions live in two
+// different OS processes with no shared Manager at all. These tests still
+// run both calls against one Manager (Go tests have no process boundary to
+// exercise), via the putBack helper below, the same way opPutBack's tests
+// always have — only the two-call shape changed, not what's being verified.
 //
 // Because the mutable top is itself derived from a recent snapshot, putting
 // back an item that is still present with identical content is a no-op — it
@@ -124,10 +128,7 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 
 	fetchBefore := statstest.Aggregates(statsLog.Snapshot())["fetch"].Count
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
 
 	// No clash, so the name is unchanged, and the graft is a clean reference to
 	// the SAME ObjectID — not a rebuilt, re-hashed copy.
@@ -186,10 +187,7 @@ func TestPutBackIdenticalContentIsNoOp(t *testing.T) {
 		t.Fatal("no file to put back")
 	}
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
 
 	// Same content already live: no suffix, no marked change.
 	if graft.Name != histFile.Name {
@@ -228,28 +226,32 @@ func findHistFile(t *testing.T, m *Manager, handle uint64, containerID string) I
 }
 
 // TestPutBackRejectsWrongSessionKind covers the two ways a put-back call can
-// target the wrong kind of session (prompts/054): a read-write session (it
-// only makes sense FROM a pinned read-only mount) and a read-only session
-// with no open read-write sibling for its source (nowhere to graft into).
+// target the wrong kind of session, one per op (prompts/064 direction 7
+// split resolve from accept): history.putback.resolve only makes sense
+// against a pinned read-only mount, and history.putback.accept only makes
+// sense against a read-write session. (Before the split, a third case lived
+// here too — a solitary read-only session with no open read-write sibling —
+// but "is there a sibling to graft into" is no longer a question Go answers
+// at all: the caller, Swift's Extension.swift, now decides that from the
+// App-Group-shared DomainConfig mount table *before* ever calling into Go,
+// and simply never invokes accept if there's nowhere to send it.)
 func TestPutBackRejectsWrongSessionKind(t *testing.T) {
-	m1 := NewManager()
+	m := NewManager()
 
-	rwHandle := openSession(t, m1, false)
-	root := enumerate(t, m1, rwHandle, "root")
-	callExpectError(t, m1, map[string]any{
-		"op": "history.putback", "handle": rwHandle,
+	rwHandle := openSession(t, m, false)
+	root := enumerate(t, m, rwHandle, "root")
+	callExpectError(t, m, map[string]any{
+		"op": "history.putback.resolve", "handle": rwHandle,
 		"args": map[string]any{"itemID": root["README.txt"].ID},
 	}, CodeInvalidRequest)
 
-	// A read-only (but not cross-domain-paired) session, alone on its own
-	// Manager: no sibling read-write session for its source is open.
-	m2 := NewManager()
-	roHandle := openSession(t, m2, true)
-	roRoot := enumerate(t, m2, roHandle, "root")
-	callExpectError(t, m2, map[string]any{
-		"op": "history.putback", "handle": roHandle,
-		"args": map[string]any{"itemID": roRoot["README.txt"].ID},
-	}, CodeSiblingNotOpen)
+	roHandle := openSession(t, m, true)
+	roRoot := enumerate(t, m, roHandle, "root")
+	resolved := resolvePutBack(t, m, roHandle, roRoot["README.txt"].ID)
+	callExpectError(t, m, map[string]any{
+		"op": "history.putback.accept", "handle": roHandle,
+		"args": map[string]any{"dirPath": resolved.DirPath, "dirEntry": resolved.DirEntry},
+	}, CodeReadOnly)
 }
 
 func TestPutBackMissingItemID(t *testing.T) {
@@ -260,7 +262,7 @@ func TestPutBackMissingItemID(t *testing.T) {
 	pinnedHandle := openPinned(t, m, testSource, s.st.GetMeta("baseManifest"))
 
 	callExpectError(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
+		"op": "history.putback.resolve", "handle": pinnedHandle,
 		"args": map[string]any{}, // no itemID at all
 	}, CodeInvalidRequest)
 }
@@ -299,10 +301,7 @@ func TestPutBackIntoExistingDirectory(t *testing.T) {
 	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
 	histFile := histFileAtPath(t, m, pinnedHandle, "root", "docs/indocs.txt")
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
 
 	if graft.Parent != root["docs"].ID {
 		t.Errorf("graft parent = %q; want the existing docs dir %q", graft.Parent, root["docs"].ID)
@@ -358,10 +357,7 @@ func TestPutBackAutoCreatesMissingDirs(t *testing.T) {
 	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
 	histFile := histFileAtPath(t, m, pinnedHandle, "root", "a/b/nested.txt")
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
 
 	if graft.Name != "nested.txt" {
 		t.Errorf("graft name = %q; want unchanged nested.txt", graft.Name)
@@ -447,10 +443,7 @@ func TestPutBackAutoCreatesOnlyMissingDirs(t *testing.T) {
 	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
 	histFile := histFileAtPath(t, m, pinnedHandle, "root", "a/b/nested.txt")
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
 
 	// "a" must be the SAME record — never recreated.
 	root := enumerate(t, m, handle, "root")
@@ -523,10 +516,7 @@ func TestPutBackDirectoryIsLazy(t *testing.T) {
 	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
 	histDir := histFileAtPath(t, m, pinnedHandle, "root", "gallery")
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histDir.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histDir.ID)
 
 	rec, ok := s.st.Get(graft.ID)
 	if !ok {
@@ -588,9 +578,13 @@ func TestPutBackBlockedByFileAtPath(t *testing.T) {
 		"args": map[string]any{"parentID": "root", "name": "block", "type": "f", "contentPath": writeTemp(t, "in the way\n")},
 	})
 
+	// Resolve succeeds (it only ever touches the pinned session's own store,
+	// which the blocking file never entered); the failure this test exists
+	// to exercise is in tipDirForPath, reached only by accept.
+	resolved := resolvePutBack(t, m, pinnedHandle, histFile.ID)
 	callExpectError(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
+		"op": "history.putback.accept", "handle": handle,
+		"args": map[string]any{"dirPath": resolved.DirPath, "dirEntry": resolved.DirEntry},
 	}, CodeOpFailed)
 }
 
@@ -637,10 +631,7 @@ func TestPutBackNameCollisionDifferentContent(t *testing.T) {
 		t.Fatal("test setup: pinned and live versions should differ")
 	}
 
-	graft := putResult(t, call(t, m, map[string]any{
-		"op": "history.putback", "handle": pinnedHandle,
-		"args": map[string]any{"itemID": histFile.ID},
-	}))
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
 
 	if want := "collide (restored).txt"; graft.Name != want {
 		t.Errorf("graft name = %q; want disambiguated %q", graft.Name, want)
@@ -654,6 +645,41 @@ func TestPutBackNameCollisionDifferentContent(t *testing.T) {
 	if liveAfter.Version != liveBefore.Version {
 		t.Errorf("live collide.txt changed: %q -> %q", liveBefore.Version, liveAfter.Version)
 	}
+}
+
+// putBackResolveResult decodes history.putback.resolve's {dirPath, dirEntry}
+// response.
+type putBackResolveResult struct {
+	DirPath  string `json:"dirPath"`
+	DirEntry string `json:"dirEntry"`
+}
+
+func resolvePutBack(t *testing.T, m *Manager, pinnedHandle uint64, itemID string) putBackResolveResult {
+	t.Helper()
+
+	var out putBackResolveResult
+	if err := json.Unmarshal(call(t, m, map[string]any{
+		"op": "history.putback.resolve", "handle": pinnedHandle,
+		"args": map[string]any{"itemID": itemID},
+	}), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+// putBack runs the two-call cross-process put-back flow (prompts/064
+// direction 7) against one Manager: resolve itemID from pinnedHandle, then
+// accept the graft into rwHandle's session.
+func putBack(t *testing.T, m *Manager, pinnedHandle, rwHandle uint64, itemID string) Item {
+	t.Helper()
+
+	resolved := resolvePutBack(t, m, pinnedHandle, itemID)
+
+	return putResult(t, call(t, m, map[string]any{
+		"op": "history.putback.accept", "handle": rwHandle,
+		"args": map[string]any{"dirPath": resolved.DirPath, "dirEntry": resolved.DirEntry},
+	}))
 }
 
 func putResult(t *testing.T, res json.RawMessage) Item {

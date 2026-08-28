@@ -142,10 +142,12 @@ func TestInterleavedMutationsSnapshotsAndCulling(t *testing.T) {
 		t.Errorf("rebaseToLatest after cull errored: %v", err)
 	}
 
-	// --- t3: put-back against a read-write session fails cleanly, not a panic
-	// (prompts/054: it's only meaningful from a pinned-manifest read-only
-	// domain restoring into its sibling — this session is neither) ---
-	callExpectError(t, m, map[string]any{"op": "history.putback", "handle": handle,
+	// --- t3: put-back resolve against a read-write session fails cleanly,
+	// not a panic (prompts/054: it's only meaningful from a pinned-manifest
+	// read-only domain restoring into its sibling — this session is neither;
+	// prompts/064 direction 7 split the single history.putback op into
+	// resolve/accept, but this rejection still happens at resolve time) ---
+	callExpectError(t, m, map[string]any{"op": "history.putback.resolve", "handle": handle,
 		"args": map[string]any{"itemID": "notes.txt"}}, CodeInvalidRequest)
 
 	// A fresh snapshot still works after the cull and advances the base.

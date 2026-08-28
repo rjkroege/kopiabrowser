@@ -80,6 +80,15 @@ public enum Shared {
             .appendingPathComponent("kopia", isDirectory: true)
             .appendingPathComponent("config")
     }
+
+    /// NSFileProviderServicing service name for cross-domain Put Back
+    /// (prompts/064 direction 7): the pinned domain's process calls
+    /// `NSFileProviderManager(for: siblingDomain).getService(named:for:)`
+    /// with this name to reach the sibling's own PutBackReceiver, running in
+    /// the sibling's own process (PutBackService.swift). Reverse-DNS by
+    /// convention (NSFileProviderServiceSource.serviceName's documented
+    /// recommendation), not because it needs to resolve to anything.
+    public static let putBackServiceName = "org.liqui.kopiabrowser.service.putback"
 }
 
 /// One FileProvider domain ↔ one (repository, snapshot source) pair.

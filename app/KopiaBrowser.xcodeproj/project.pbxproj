@@ -13,6 +13,7 @@
 		AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011D; };
 		AB0000000000000000000326 /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
 		AB0000000000000000000327 /* DomainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010F; };
+		AB0000000000000000000A31 /* PutBackService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000A01; };
 		AB0000000000000000000306 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 		AB0000000000000000000307 /* KopiaExtension.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		AB0000000000000000000308 /* Provider.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000202; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -120,6 +121,7 @@
 		AB000000000000000000010D /* KopiaFFI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KopiaFFI.swift; sourceTree = "<group>"; };
 		AB000000000000000000010E /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = module.modulemap; sourceTree = "<group>"; };
 		AB000000000000000000010F /* DomainSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainSession.swift; sourceTree = "<group>"; };
+		AB0000000000000000000A01 /* PutBackService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackService.swift; sourceTree = "<group>"; };
 		AB0000000000000000000201 /* KopiaBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KopiaBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000202 /* Provider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = Provider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000203 /* KopiaExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = KopiaExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -228,6 +230,7 @@
 				AB000000000000000000010C /* Item.swift */,
 				AB000000000000000000010D /* KopiaFFI.swift */,
 				AB000000000000000000010F /* DomainSession.swift */,
+				AB0000000000000000000A01 /* PutBackService.swift */,
 				AB0000000000000000000104 /* CredentialStore.swift */,
 			);
 			path = KopiaExtension;
@@ -463,6 +466,7 @@
 				AB0000000000000000000325 /* SharedConstants.swift in Sources */,
 				AB0000000000000000000326 /* CredentialStore.swift in Sources */,
 				AB0000000000000000000327 /* DomainSession.swift in Sources */,
+				AB0000000000000000000A31 /* PutBackService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

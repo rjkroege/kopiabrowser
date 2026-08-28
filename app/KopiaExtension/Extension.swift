@@ -10,13 +10,19 @@ import Foundation
 /// Poll cadence for externally-created/thinned snapshots (design Q4).
 private let pollInterval: TimeInterval = 15 * 60
 
-public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderPartialContentFetching, NSFileProviderCustomAction {
+public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderPartialContentFetching, NSFileProviderCustomAction, NSFileProviderServicing {
     let domain: NSFileProviderDomain
     private let queue = DispatchQueue(label: "org.liqui.kopiabrowser.extension", attributes: .concurrent)
 
     private let sessionLock = NSLock()
     private var cachedSession: DomainSession?
     private var pollTimer: DispatchSourceTimer?
+
+    // Cross-domain Put Back's process boundary (prompts/064 direction 7,
+    // PutBackService.swift): created once and retained for this instance's
+    // whole lifetime, not per-request, since the XPC listener it owns must
+    // outlive any one supportedServiceSources call.
+    private lazy var putBackService = PutBackServiceSource(ext: self)
 
     public required init(domain: NSFileProviderDomain) {
         self.domain = domain
@@ -456,26 +462,44 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             queue.async {
                 do {
                     let session = try self.session()
-                    for id in itemIdentifiers {
-                        _ = try session.putBack(DomainSession.storeID(id))
-                    }
-                    // The graft lands in the sibling read-write domain's store
-                    // (prompts/054: this domain is a pinned, read-only view), so
-                    // signal ITS working set, not this one — opPutBack marks the
-                    // graft changed there, and this signal drives that domain's
-                    // enumerateChanges → didUpdate, placing the item under its
-                    // parent. (Per-directory enumerateChanges is a no-op, P6, so
-                    // signaling the destination container alone shows nothing.)
-                    if let sibling = DomainConfig.loadAll().first(where: {
+
+                    // Gate in Swift, using the App-Group-shared mount table
+                    // (prompts/064 direction 7) BEFORE calling into Go at
+                    // all: DomainConfig.loadAll() already reflects exactly
+                    // the domains fileproviderd currently has registered —
+                    // DomainModel.swift (the app) only appends/removes an
+                    // entry inside NSFileProviderManager.add/.remove's own
+                    // success completion handler. This replaces the old
+                    // Go-side Manager.readWriteSibling lookup, which was a
+                    // process-local map that could never see another
+                    // domain's process (this issue's whole root cause).
+                    guard let sibling = DomainConfig.loadAll().first(where: {
                         $0.source == session.config.source && !$0.readOnly
-                    }) {
-                        let siblingDomain = NSFileProviderDomain(
-                            identifier: NSFileProviderDomainIdentifier(rawValue: sibling.id),
-                            displayName: sibling.displayName)
-                        NSFileProviderManager(for: siblingDomain)?.signalEnumerator(for: .workingSet) { _ in }
-                    } else {
-                        extLog.error("performAction PutBack: no read-write sibling domain found for source \(session.config.source, privacy: .public)")
+                    }) else {
+                        extLog.error("performAction PutBack: no read-write sibling domain configured for source \(session.config.source, privacy: .public)")
+                        completionHandler(NSError(
+                            domain: NSFileProviderErrorDomain,
+                            code: NSFileProviderError.noSuchItem.rawValue,
+                            userInfo: [NSLocalizedDescriptionKey:
+                                "no open read-write domain for \"\(session.config.source)\" — open it first"]))
+                        return
                     }
+
+                    let siblingDomain = NSFileProviderDomain(
+                        identifier: NSFileProviderDomainIdentifier(rawValue: sibling.id),
+                        displayName: sibling.displayName)
+
+                    for id in itemIdentifiers {
+                        let resolved = try session.putBackResolve(DomainSession.storeID(id))
+                        try Self.acceptPutBack(dirPath: resolved.dirPath, dirEntryJSON: resolved.dirEntry,
+                                               into: siblingDomain)
+                    }
+
+                    // The sibling's own process signals its own .workingSet
+                    // right after grafting (PutBackReceiver, PutBackService.swift)
+                    // — it no longer needs this (pinned) process to do it,
+                    // since the graft now runs entirely inside the
+                    // destination's own process to begin with.
                     extLog.info("performAction PutBack done \(itemIdentifiers.count) item(s)")
                     completionHandler(nil)
                 } catch {
@@ -499,6 +523,77 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
         }
 
+        return Progress()
+    }
+
+    /// Carries one resolved put-back item across the process boundary to
+    /// siblingDomain's own process (prompts/064 direction 7) via
+    /// NSFileProviderServicing/getService, and blocks synchronously (this
+    /// runs off the main thread already, inside performAction's queue.async)
+    /// until the sibling's PutBackReceiver replies — performAction itself
+    /// stays a normal synchronous call from Finder's point of view.
+    private static func acceptPutBack(dirPath: String, dirEntryJSON: String,
+                                       into siblingDomain: NSFileProviderDomain) throws {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<Void, Error> = .failure(
+            NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue,
+                    userInfo: [NSLocalizedDescriptionKey: "put-back to \(siblingDomain.displayName) never completed"]))
+
+        NSFileProviderManager(for: siblingDomain)?.getService(
+            named: NSFileProviderServiceName(rawValue: Shared.putBackServiceName),
+            for: .rootContainer
+        ) { service, error in
+            guard let service else {
+                outcome = .failure(error ?? NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
+                sem.signal()
+                return
+            }
+
+            service.getFileProviderConnection { connection, connError in
+                guard let connection else {
+                    outcome = .failure(connError ?? NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue))
+                    sem.signal()
+                    return
+                }
+
+                connection.remoteObjectInterface = NSXPCInterface(with: PutBackReceiving.self)
+                connection.resume()
+
+                let proxy = connection.remoteObjectProxyWithErrorHandler { xpcError in
+                    outcome = .failure(xpcError)
+                    sem.signal()
+                } as? PutBackReceiving
+
+                proxy?.acceptPutBack(dirPath: dirPath, dirEntryJSON: dirEntryJSON) { itemJSON, code, message in
+                    connection.invalidate()
+                    if let code {
+                        outcome = .failure(KopiaFFI.FFIError(code: code, message: message ?? ""))
+                    } else {
+                        outcome = .success(())
+                    }
+                    sem.signal()
+                }
+            }
+        }
+
+        // Bounded, not indefinite: a sibling domain fileproviderd fails to
+        // route to (Concern 1, prompts/064) must surface as an error, not
+        // hang performAction forever.
+        if sem.wait(timeout: .now() + 10) == .timedOut {
+            throw NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.serverUnreachable.rawValue,
+                          userInfo: [NSLocalizedDescriptionKey: "put-back to \(siblingDomain.displayName) timed out"])
+        }
+
+        if case .failure(let err) = outcome {
+            throw err
+        }
+    }
+
+    // MARK: services (prompts/064 direction 7)
+
+    public func supportedServiceSources(for itemIdentifier: NSFileProviderItemIdentifier,
+                                        completionHandler: @escaping ([NSFileProviderServiceSource]?, Error?) -> Void) -> Progress {
+        completionHandler([putBackService], nil)
         return Progress()
     }
 
@@ -544,18 +639,6 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // A create/rename target name is already occupied. Also a
                 // permanent, non-retryable rejection — same reasoning as above.
                 return NSFileProviderError(.filenameCollision)
-            case "sibling-not-open":
-                // Cross-domain Put Back (prompts/054) found no open read-write
-                // session for the source: permanent until the user opens that
-                // domain, not a transient server hiccup. Reached only from the
-                // PutBack custom action's completionHandler, not the automatic
-                // reconciliation retry path, but still worth a non-.serverUnreachable
-                // code (prompts/062 bug 2) so a future caller on the retry path
-                // doesn't inherit the same silent-backoff failure mode. Carries the
-                // Go layer's "open <name> first" message directly.
-                return NSError(domain: NSFileProviderErrorDomain,
-                               code: NSFileProviderError.noSuchItem.rawValue,
-                               userInfo: [NSLocalizedDescriptionKey: ffi.localizedDescription])
             default:
                 return NSError(domain: NSFileProviderErrorDomain,
                                code: NSFileProviderError.serverUnreachable.rawValue,
