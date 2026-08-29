@@ -691,11 +691,19 @@ Whichever direction is chosen, update:
       `opPutBack`'s) is untouched — direction 7 kept the mechanism, only
       split where it's invoked from. All pass (`go test ./session/... -run
       PutBack`, 2026-08-27).
-- [ ] 062's deferred live-check and `cmd/actionaudit` acceptance boxes are
-      completed once put-back can actually reach the code they test.
+- [x] 062's deferred live-check box is completed: closed 2026-08-28 by
+      [[063-ui-for-cross-domain-putback-send-extension]]'s app-based Put
+      Back, confirmed live end to end.
+- [ ] `cmd/actionaudit` acceptance box: **run 2026-08-28**, not clean (5
+      missing, 3 unexplained) — but root-caused as a distinct bug (put-back
+      grafts bypass the store's `modified` tracking via `Store.Register`
+      reuse), filed as [[069-putback-graft-bypasses-modified-tracking]], not
+      a reopening of this issue's own process-boundary fix. Stays open
+      until 069 lands and a fresh run is clean.
 - [ ] `prompts/054`'s cross-domain-putback acceptance criterion is finally
       closed, or explicitly re-scoped if the chosen direction changes what
-      "cross-domain put-back" means (e.g. always-materialize).
+      "cross-domain put-back" means (e.g. always-materialize). **Still
+      open**, blocked on 069 for the same `cmd/actionaudit`-clean reason.
 
 ## Notes
 

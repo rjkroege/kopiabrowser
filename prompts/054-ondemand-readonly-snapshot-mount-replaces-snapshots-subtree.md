@@ -203,7 +203,17 @@ always-show-every-retained-snapshot subtree.
       in-memory sibling lookup `history.putback` depends on
       (`Manager.readWriteSibling`) can never find the sibling domain's
       session live, at all, regardless of 062's fixes. This box stays open
-      until 064 lands, not just 062.
+      until 064 lands, not just 062. **2026-08-28 update: `cmd/actionaudit`
+      finally run against the live domain (`-since` scoped to today), now
+      that [[063-ui-for-cross-domain-putback-send-extension]]'s app-based
+      Put Back gave put-back its first real live traffic — not clean (5
+      missing, 3 unexplained). Root-caused and filed as
+      [[069-putback-graft-bypasses-modified-tracking]]: every put-back
+      graft bypasses the store's `modified` tracking, a distinct bug from
+      046/047. This box stays open until 069 lands and a fresh
+      `cmd/actionaudit` run is clean — do NOT close on the strength of a
+      successful live graft alone; the graft working is necessary but not
+      sufficient, exactly what today's run demonstrated.**
 - [x] Existing `.snapshots` tests (`historical_test.go`,
       `touched_containers_test.go`, `write_test.go`'s
       `TestWriteIntoHistoryRejected`) are replaced with pinned-manifest-domain

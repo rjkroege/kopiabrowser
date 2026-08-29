@@ -207,7 +207,11 @@ already in that file:
       recreation, per that issue's own updated acceptance criteria.
 - [ ] `gokopiafp/cmd/actionaudit` run against the live domain after this
       lands, per 054's still-open acceptance criterion for cross-domain
-      put-back. Blocked on the same thing.
+      put-back. **Run 2026-08-28** (`-since` scoped to today, against the
+      live Archive r/w domain) — not clean: 5 missing, 3 unexplained.
+      Root-caused as a distinct, previously-undiscovered bug (not 046/047)
+      and filed as [[069-putback-graft-bypasses-modified-tracking]]. Stays
+      open until 069 lands and a fresh run is clean.
 
 ## Notes
 
