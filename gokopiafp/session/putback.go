@@ -169,7 +169,7 @@ func (s *Session) opPutBackAccept(ctx context.Context, args json.RawMessage) []b
 		return errResponse(CodeOpFailed, "encoding entry: %v", err)
 	}
 
-	id, err := s.st.Register(destParent, deJSON)
+	id, err := s.st.Graft(destParent, deJSON)
 	if err != nil {
 		return errResponse(CodeOpFailed, "grafting %q: %v", de.Name, err)
 	}

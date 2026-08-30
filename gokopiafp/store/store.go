@@ -941,6 +941,69 @@ func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
 	return rec.ID, nil
 }
 
+// Graft creates a record for a DirEntry whose content already durably exists
+// in the repository (referenced by ObjectID) but whose PLACEMENT at
+// (parentID, decoded name) has never appeared in THIS store's own base
+// snapshot — the put-back case (session/putback.go opPutBackAccept). It must
+// not be confused with Register, which lazily faults in a child that IS
+// already part of the current base snapshot at exactly this placement:
+// Register unconditionally sets BaseParentID to the placement it's
+// registering at, which is correct for a real base child but would make a
+// grafted record indistinguishable from "already here all along" —
+// Record.Modified() would report false forever, silently excluding it from
+// modified/DirtyCount tracking, the next snapshot's upload log, and
+// eviction-relevant bookkeeping (prompts/069).
+//
+// Graft instead produces a record shaped like design.md §5.2's
+// "Moved/renamed": Base is set (so the uploader's HasDirEntryOrNil
+// short-circuit still reuses the object by reference — no re-hash, no
+// re-upload of content, verified by TestSnapshotReusesGraftedSubtreeByObjectID's
+// Register+Rename equivalent), but BaseParentID is deliberately left empty —
+// never a real store item ID — so ParentID != BaseParentID and Modified()
+// reports true until the destination's next real snapshot actually captures
+// this placement. Delete() special-cases this empty-BaseParentID sentinel
+// (rather than the ordinary "mask the base location" tombstone path) since
+// there is no real prior placement in this store to mask.
+func (s *Store) Graft(parentID string, dirEntryJSON []byte) (string, error) {
+	var de struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+
+	if err := json.Unmarshal(dirEntryJSON, &de); err != nil {
+		return "", errors.Wrap(err, "decoding DirEntry")
+	}
+
+	if de.Name == "" {
+		return "", errors.New("DirEntry has no name")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.getLocked(parentID); !ok {
+		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	}
+
+	if _, ok := s.childIDLocked(parentID, de.Name); ok {
+		return "", errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", de.Name, parentID)
+	}
+
+	rec := &Record{
+		ID:       s.nextIDLocked(),
+		ParentID: parentID,
+		Name:     de.Name,
+		Type:     de.Type,
+		Base:     append(json.RawMessage(nil), dirEntryJSON...),
+		// BaseParentID intentionally left empty: see the doc comment above.
+	}
+
+	s.putRecordLocked(rec)
+	s.setChildLocked(parentID, de.Name, rec.ID)
+
+	return rec.ID, nil
+}
+
 // CreateFile creates a new local file under parentID with the given content.
 // The content is durable in the delta area before the metadata is visible.
 func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.FileMode, modTime time.Time) (string, error) {
@@ -1172,7 +1235,12 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 
 	s.removeChildLocked(rec.ParentID, rec.Name)
 
-	if rec.Base == nil {
+	if rec.Base == nil || rec.BaseParentID == "" {
+		// No real prior placement in this store to mask: either a purely local
+		// record (Base == nil), or a Graft (Base != nil but BaseParentID left
+		// empty — prompts/069) deleted before its own first snapshot. Tombstoning
+		// at BaseParentID "" would plant a permanent, un-clearable garbage
+		// tombstone under a parent ID that names nothing.
 		s.deleteRecordLocked(itemID)
 		return nil
 	}

@@ -885,3 +885,165 @@ func TestReconcileKeepsNewestGeneration(t *testing.T) {
 		t.Errorf("superseded generation not cleaned up: %v", err)
 	}
 }
+
+// TestGraftTracksAsModified is the store-level regression test for
+// prompts/069: unlike Register (which lazily faults in an ALREADY-base child
+// at exactly the placement it's registering, so BaseParentID==ParentID is
+// correct), Graft places a DirEntry at a placement that was never part of
+// this store's own base snapshot. The record must land Modified()==true — in
+// the modified set and DirtyCount, so the next real snapshot actually
+// captures it and cmd/actionaudit's diff-vs-log correlation doesn't report it
+// UNEXPLAINED — while staying Dirty==false, so the uploader's
+// HasDirEntryOrNil short-circuit still reuses the object by reference (no
+// re-hash, no re-upload).
+func TestGraftTracksAsModified(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	id, err := s.Graft(RootID, []byte(`{"name":"grafted.txt","type":"f","obj":"kgrafted"}`))
+	if err != nil {
+		t.Fatalf("Graft: %v", err)
+	}
+
+	rec, ok := s.Get(id)
+	if !ok {
+		t.Fatal("grafted record not found")
+	}
+	if rec.Dirty {
+		t.Error("grafted record is Dirty; put-back must land clean (CleanReuse)")
+	}
+	if rec.Base == nil {
+		t.Error("grafted record has no Base; the uploader's short-circuit needs it")
+	}
+	if !rec.Modified() {
+		t.Error("grafted record not Modified(); it would be silently excluded from upload/actionaudit tracking (prompts/069)")
+	}
+
+	if got := s.DirtyCount(); got != 1 {
+		t.Errorf("DirtyCount() = %d, want 1", got)
+	}
+
+	found := false
+
+	for _, m := range s.ModifiedRecords() {
+		if m.ID == id {
+			found = true
+		}
+	}
+
+	if !found {
+		t.Errorf("ModifiedRecords() = %v; missing grafted %q", s.ModifiedRecords(), id)
+	}
+
+	if gotID, ok := s.ChildID(RootID, "grafted.txt"); !ok || gotID != id {
+		t.Errorf("ChildID(root, grafted.txt) = %q, %v; want %q", gotID, ok, id)
+	}
+}
+
+// TestGraftClearsModifiedAfterCommit confirms the classification fix is a
+// pure tracking correction, not a permanent DirtyCount leak: once a real
+// snapshot captures the grafted placement, it goes clean exactly like any
+// other Moved/renamed record (design.md §5.2).
+func TestGraftClearsModifiedAfterCommit(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	id, err := s.Graft(RootID, []byte(`{"name":"grafted.txt","type":"f","obj":"kgrafted"}`))
+	if err != nil {
+		t.Fatalf("Graft: %v", err)
+	}
+
+	base := json.RawMessage(`{"name":"grafted.txt","type":"f","obj":"kgrafted"}`)
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	rec, ok := s.Get(id)
+	if !ok {
+		t.Fatal("record lost after commit")
+	}
+	if rec.Modified() {
+		t.Errorf("grafted record still Modified() after its snapshot committed: %+v", rec)
+	}
+	if rec.ParentID != rec.BaseParentID {
+		t.Errorf("BaseParentID = %q, want it to now match ParentID %q", rec.BaseParentID, rec.ParentID)
+	}
+	if got := s.DirtyCount(); got != 0 {
+		t.Errorf("DirtyCount() after commit = %d, want 0", got)
+	}
+}
+
+// TestGraftRejectsCollidingName distinguishes Graft from Register: Register's
+// lazy-fault semantics return the EXISTING id when (parent, name) is already
+// known (correct there — enumeration re-discovering an already-registered
+// base child). A fresh graft target must never coalesce with an unrelated
+// live item that way, since opPutBackAccept has already disambiguated the
+// name before calling — a collision here would only mean a race, and should
+// surface as an error like CreateFile/CreateDir, not silently return someone
+// else's item ID.
+func TestGraftRejectsCollidingName(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	if _, err := s.CreateFile(RootID, "taken.txt", strings.NewReader("x"), 0o644, time.Now()); err != nil {
+		t.Fatalf("CreateFile: %v", err)
+	}
+
+	_, err := s.Graft(RootID, []byte(`{"name":"taken.txt","type":"f","obj":"kgrafted"}`))
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("Graft into a colliding name = %v, want ErrAlreadyExists", err)
+	}
+}
+
+// TestGraftUnknownParentRejected mirrors Register/CreateFile/CreateDir's
+// ErrParentNotFound handling (session/ops.go maps it to
+// NSFileProviderError.noSuchItem) — notably including a caller passing a
+// historical (.snapshots-rooted) item ID as a graft target.
+func TestGraftUnknownParentRejected(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	_, err := s.Graft("no-such-parent", []byte(`{"name":"grafted.txt","type":"f","obj":"kgrafted"}`))
+	if !errors.Is(err, ErrParentNotFound) {
+		t.Errorf("Graft into unknown parent = %v, want ErrParentNotFound", err)
+	}
+}
+
+// TestGraftDeleteBeforeSnapshotDoesNotLeakTombstone is the regression test
+// for the edge case Graft's empty-BaseParentID sentinel creates in Delete: a
+// grafted record deleted before its own first snapshot must disappear
+// outright, not become a tombstone masking BaseParentID=="" — a directory ID
+// that names nothing. Delete's ordinary "return to base placement and
+// tombstone it there" path would otherwise plant that tombstone permanently:
+// nothing ever queries tombstones under a "" parent, so it would never be
+// cleared by rebaseDir's lineage check — a store leak, one Record plus one
+// bucketTombstones entry per delete-before-snapshot graft.
+func TestGraftDeleteBeforeSnapshotDoesNotLeakTombstone(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	id, err := s.Graft(RootID, []byte(`{"name":"grafted.txt","type":"f","obj":"kgrafted"}`))
+	if err != nil {
+		t.Fatalf("Graft: %v", err)
+	}
+
+	if err := s.Delete(id, false); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if _, ok := s.Get(id); ok {
+		t.Error("deleted grafted record still present")
+	}
+
+	if _, ok := s.ChildID(RootID, "grafted.txt"); ok {
+		t.Error("deleted grafted record still resolves under its parent")
+	}
+
+	if got := s.DirtyCount(); got != 0 {
+		t.Errorf("DirtyCount() after deleting an un-snapshotted graft = %d, want 0 (no leftover phantom tombstone)", got)
+	}
+
+	if ts := s.TombstonesUnder(RootID); ts["grafted.txt"] {
+		t.Error("a tombstone for grafted.txt exists under root; nothing there needs masking")
+	}
+}

@@ -13,6 +13,7 @@ package session
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 )
@@ -65,6 +66,88 @@ func TestUnsnapshottedFileReportedDirty(t *testing.T) {
 
 	if it := getItem(t, m, handle, newID); it.Dirty {
 		t.Errorf("file still reported dirty after a snapshot captured it; it would stay non-evictable forever")
+	}
+}
+
+// TestFreshGraftIsSafeToEvictBeforeItsOwnSnapshot is prompts/069's dedicated
+// eviction-safety check for put-back grafts (that issue's task list left this
+// as an open decision; the Findings section already worked out the answer).
+// Unlike TestUnsnapshottedFileReportedDirty above, a freshly grafted item
+// correctly stays Dirty==false — so Finder's isUploaded maps to true and the
+// OS may evict it — even though prompts/069's fix now tracks it
+// Modified()==true because its PLACEMENT hasn't yet been captured by this
+// domain's own next snapshot. That is not a regression of the
+// eviction-safety invariant: the CONTENT the invariant protects is already a
+// durable repository object (rec.Base's ObjectID) before the graft ever
+// happens, so eviction can only discard a local materialized copy that
+// content.ensure/fetchContents can re-fetch by reference at any time — there
+// is no un-snapshotted byte anywhere that only this domain's store holds.
+// This test proves that second half directly: content.ensure succeeds and
+// returns byte-correct data for a graft that has never been through this
+// domain's own CreateSnapshot.
+func TestFreshGraftIsSafeToEvictBeforeItsOwnSnapshot(t *testing.T) {
+	m := NewManager()
+
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot) // no automatic snapshot
+
+	const content = "put me back and evict me\n"
+
+	tmp := writeTemp(t, content)
+	created := putResult(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "evictme.txt", "type": "f", "contentPath": tmp},
+	}))
+
+	snap, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "manual", s.rec)
+	if err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	// Remove the live copy so the graft lands with no clashing live item.
+	call(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": created.ID},
+	})
+
+	pinnedHandle := openPinned(t, m, s.source, snap.Manifest.ID)
+
+	histFile, ok := enumerate(t, m, pinnedHandle, "root")["evictme.txt"]
+	if !ok {
+		t.Fatal("evictme.txt not found in the pinned manifest")
+	}
+
+	graft := putBack(t, m, pinnedHandle, handle, histFile.ID)
+
+	// The eviction-relevant flag: still clean, so Finder may evict it.
+	if it := getItem(t, m, handle, graft.ID); it.Dirty {
+		t.Errorf("freshly grafted item reported dirty=true; want false (it is content-clean, not locally edited)")
+	}
+
+	// Confirm there is really nothing at risk: no local delta content backs
+	// this record at all — everything comes from the repository.
+	if rec, _ := s.st.Get(graft.ID); rec.ContentFile != "" {
+		t.Fatalf("grafted record unexpectedly carries local delta content: %+v", rec)
+	}
+
+	// Prove reification (what a re-materialize-after-eviction would do) works
+	// with no snapshot of THIS domain ever having captured the placement.
+	out := contentEnsure(t, m, handle, graft.ID, 0, int64(len(content)))
+
+	cached, err := os.Open(out.CachePath)
+	if err != nil {
+		t.Fatalf("opening content.ensure cache file: %v", err)
+	}
+	defer cached.Close() //nolint:errcheck
+
+	buf := make([]byte, len(content))
+	if _, err := cached.ReadAt(buf, 0); err != nil {
+		t.Fatalf("reading cache file: %v", err)
+	}
+
+	if string(buf) != content {
+		t.Errorf("content.ensure content = %q, want %q", buf, content)
 	}
 }
 

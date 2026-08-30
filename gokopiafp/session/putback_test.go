@@ -25,6 +25,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,16 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 		t.Errorf("fetch events = %d (was %d); put-back must materialize nothing", got, fetchBefore)
 	}
 
+	// prompts/069: the graft must be tracked in the store's own modified/
+	// DirtyCount accounting immediately after accept — this is the
+	// classification gap Store.Graft (not Register) exists to fix.
+	if rec, ok := s.st.Get(graft.ID); !ok || !rec.Modified() {
+		t.Errorf("grafted record not Modified() right after accept: %+v, ok=%v", rec, ok)
+	}
+	if got := s.st.DirtyCount(); got == 0 {
+		t.Error("DirtyCount() == 0 right after put-back accept; the graft is invisible to modified tracking (prompts/069)")
+	}
+
 	// The graft is announced to Finder (the destination domain) through the
 	// working-set change feed (per-directory enumerateChanges is a no-op), so
 	// it must be marked changed there.
@@ -169,6 +180,15 @@ func TestPutBackGraftsWithoutMaterialization(t *testing.T) {
 	}
 	if snap2.Counters.CleanReuses == 0 {
 		t.Error("CleanReuses = 0; the put-back file should have been reused by reference")
+	}
+
+	// prompts/069: cmd/actionaudit correlates its repo diff against exactly
+	// this "[snapshot] modified going into upload" log line
+	// (createsnapshot.go) — without it, the graft's appearance in the new
+	// manifest has no logged cause and actionaudit reports it UNEXPLAINED,
+	// which is the original live symptom this whole fix exists for.
+	if want := fmt.Sprintf("id=%q", graft.ID); !strings.Contains(statsLog.Snapshot().String(), want) {
+		t.Errorf("no %q in the snapshot log for the grafted item; cmd/actionaudit would report it UNEXPLAINED", want)
 	}
 }
 
