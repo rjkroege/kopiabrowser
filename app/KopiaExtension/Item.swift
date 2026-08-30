@@ -55,6 +55,14 @@ final class Item: NSObject, NSFileProviderItemProtocol {
         ffi.type == "f" ? NSNumber(value: ffi.size) : nil
     }
 
+    /// Required for any item declaring contentType .symbolicLink
+    /// (NSFileProviderItem.h) — without it, fileproviderd bounces
+    /// fetch-content with NSFeatureUnsupportedError before ever calling
+    /// into the extension (prompts/065).
+    var symlinkTargetPath: String? {
+        ffi.type == "s" ? ffi.symlinkTarget : nil
+    }
+
     var contentModificationDate: Date? { ffi.modTime }
 
     /// Upload (snapshot) state (design followup P2). A dirty item has local

@@ -150,6 +150,11 @@ public struct FFIItem: Codable {
     public let uploading: Bool?
     public let version: String
     public let underGit: Bool?
+    /// Link target for type == "s" (prompts/065). Required for
+    /// Item.symlinkTargetPath: without it, a .symbolicLink-typed item's
+    /// fetch-content is bounced by fileproviderd with
+    /// NSFeatureUnsupportedError before the extension is ever called.
+    public let symlinkTarget: String?
 }
 
 public struct RepoOpenArgs: Encodable {

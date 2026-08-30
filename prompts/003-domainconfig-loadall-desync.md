@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: bug
 created: 2026-07-31
-updated: 2026-08-12
+updated: 2026-08-30
 tags: [domainconfig, filesystem-persistence]
 ---
 
@@ -29,7 +29,14 @@ long-lived process never re-checks `DomainConfig.find(id:)`.
   (`DomainModel.swift`'s `addDomain`/`removeDomain`/`removeDomains`, and the
   `--reset-domains` scripting hook in `KopiaBrowserApp.swift`) — none were
   obviously exercised by the session that found this, so the mechanism is
-  still genuinely unknown.
+  still genuinely unknown. Note while auditing: there's a **fourth**
+  domain-removal path, `--remove-domain-id`, that calls
+  `NSFileProviderManager.remove` directly and never touches
+  `DomainConfig.saveAll` at all — found 2026-08-30, filed separately as
+  [[070-remove-domain-id-leaves-stale-domainconfig]] since its symptom
+  (stale entries left behind) is the opposite of this issue's (the whole
+  key going empty), but it's the same file/call-site family this audit
+  needs to cover.
 - Check whether it shares a cause with
   [[002-test-suite-clobbered-shared-kopia-config]] the next time either
   comes up.

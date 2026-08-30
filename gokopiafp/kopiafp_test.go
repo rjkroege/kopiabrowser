@@ -335,6 +335,46 @@ func TestReadDirRejectsFile(t *testing.T) {
 	}
 }
 
+// TestReadSymlinkTarget covers prompts/065: Item.swift's
+// symlinkTargetPath needs this method to serve any .symbolicLink-typed
+// item, or fileproviderd bounces fetch-content with
+// NSFeatureUnsupportedError before ever calling into the extension.
+func TestReadSymlinkTarget(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	entry := lookup(t, ctx, r, latest.RootEntry, "link-to-readme")
+
+	target, err := r.ReadSymlink(ctx, entry)
+	if err != nil {
+		t.Fatalf("ReadSymlink: %v", err)
+	}
+
+	const want = "README.txt"
+	if target != want {
+		t.Errorf("target = %q, want %q", target, want)
+	}
+}
+
+func TestReadSymlinkRejectsFile(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	entry := lookup(t, ctx, r, latest.RootEntry, "README.txt")
+
+	if _, err := r.ReadSymlink(ctx, entry); err == nil {
+		t.Error("ReadSymlink on a file succeeded, want error")
+	}
+}
+
 func TestUniqueIDStableAndNonEmpty(t *testing.T) {
 	_, r := openTestRepo(t)
 

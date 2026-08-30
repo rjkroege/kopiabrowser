@@ -48,6 +48,12 @@ type Item struct {
 	// store ancestor walk (underGitLive, below) — itemFromRecordLive is the
 	// live-tree equivalent of the pre-prompts/054 historical tree already setting it.
 	UnderGit bool `json:"underGit,omitempty"`
+	// SymlinkTarget is the link target for a Type=="s" item — Item.swift's
+	// NSFileProviderItem.symlinkTargetPath (prompts/065: without it, macOS
+	// refuses fetch-content on a .symbolicLink-typed item with
+	// NSFeatureUnsupportedError, never even calling into the extension).
+	// Empty for every other type.
+	SymlinkTarget string `json:"symlinkTarget,omitempty"`
 }
 
 func itemFromRecord(rec store.Record) Item {
@@ -78,9 +84,18 @@ func itemFromRecord(rec store.Record) Item {
 // instead of the bare itemFromRecord so Spotlight-visible live-tree items
 // get the same generic-content-type treatment already applied to the
 // historical tree.
-func (s *Session) itemFromRecordLive(rec store.Record) Item {
+func (s *Session) itemFromRecordLive(ctx context.Context, rec store.Record) Item {
 	it := itemFromRecord(rec)
 	it.UnderGit = s.underGitLive(rec.ParentID)
+
+	if it.Type == string(snapshot.EntryTypeSymlink) && !rec.Dirty && rec.Base != nil {
+		target, err := s.repo.ReadSymlink(ctx, rec.Base)
+		if err != nil {
+			log.Printf("[%s] symlink target read failed: id=%q name=%q: %v", tag, rec.ID, rec.Name, err)
+		} else {
+			it.SymlinkTarget = target
+		}
+	}
 
 	return it
 }
@@ -118,9 +133,11 @@ func (s *Session) underGitLive(parentID string) bool {
 	return under
 }
 
-// itemFromDirEntry shapes a freshly registered base child.
-func itemFromDirEntry(id, parentID string, de *snapshot.DirEntry) Item {
-	return Item{
+// itemFromDirEntry shapes a freshly registered base child. dirEntryJSON is
+// the raw encoding of de, needed alongside it to read a symlink's target
+// (prompts/065) — not present in de's own metadata fields.
+func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de *snapshot.DirEntry, dirEntryJSON []byte) Item {
+	it := Item{
 		ID:      id,
 		Parent:  parentID,
 		Name:    de.Name,
@@ -129,6 +146,17 @@ func itemFromDirEntry(id, parentID string, de *snapshot.DirEntry) Item {
 		ModTime: de.ModTime.ToTime(),
 		Version: de.ObjectID.String(),
 	}
+
+	if de.Type == snapshot.EntryTypeSymlink {
+		target, err := s.repo.ReadSymlink(ctx, dirEntryJSON)
+		if err != nil {
+			log.Printf("[%s] symlink target read failed: id=%q name=%q: %v", tag, id, de.Name, err)
+		} else {
+			it.SymlinkTarget = target
+		}
+	}
+
+	return it
 }
 
 // ---------------------------------------------------------------- repo ops
@@ -433,7 +461,7 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 
 	s.rec.Record(stats.OpEvent{Op: "item.get"})
 
-	return okResponse(map[string]any{"item": s.markUploading(s.itemFromRecordLive(rec))})
+	return okResponse(map[string]any{"item": s.markUploading(s.itemFromRecordLive(ctx, rec))})
 }
 
 // opContentEnsure backs content.ensure (prompts/018-prefetch-cache.md): materialize
@@ -508,7 +536,7 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	byName := map[string]Item{}
 
 	for _, kid := range s.st.ChildrenOf(a.ItemID) {
-		byName[kid.Name] = s.markUploading(s.itemFromRecordLive(kid))
+		byName[kid.Name] = s.markUploading(s.itemFromRecordLive(ctx, kid))
 	}
 
 	if rec.Base != nil {
@@ -553,7 +581,7 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 					return errResponse(CodeOpFailed, "registering %q: %v", de.Name, rerr)
 				}
 
-				byName[de.Name] = itemFromDirEntry(id, a.ItemID, de)
+				byName[de.Name] = s.itemFromDirEntry(ctx, id, a.ItemID, de, childJSON)
 			}
 
 			if err := s.st.MarkEnumerated(a.ItemID, objID); err != nil {
@@ -590,7 +618,7 @@ func (s *Session) opRepoPoll(ctx context.Context) []byte {
 	return okResponse(res)
 }
 
-func (s *Session) opItemCreate(args json.RawMessage) []byte {
+func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte {
 	if s.readOnly {
 		return errResponse(CodeReadOnly, "domain is read-only")
 	}
@@ -687,10 +715,10 @@ func (s *Session) opItemCreate(args json.RawMessage) []byte {
 
 	rec, _ := s.st.Get(id)
 
-	return okResponse(map[string]any{"item": s.itemFromRecordLive(rec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
 }
 
-func (s *Session) opItemModify(args json.RawMessage) []byte {
+func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte {
 	if s.readOnly {
 		return errResponse(CodeReadOnly, "domain is read-only")
 	}
@@ -783,7 +811,7 @@ func (s *Session) opItemModify(args json.RawMessage) []byte {
 
 	rec, _ = s.st.Get(a.ItemID)
 
-	return okResponse(map[string]any{"item": s.itemFromRecordLive(rec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
 }
 
 func (s *Session) opItemDelete(args json.RawMessage) []byte {

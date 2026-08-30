@@ -1,0 +1,86 @@
+---
+id: 070
+title: "--remove-domain-id scripting hook unregisters from NSFileProviderManager but never prunes the matching DomainConfig entry"
+status: backlog
+priority: low
+type: bug
+created: 2026-08-30
+updated: 2026-08-30
+tags: [domainconfig, scripting-hooks, cleanup]
+---
+
+## Goal
+
+Make `--remove-domain-id` (or a paired hook) keep `DomainConfig` in sync
+with `NSFileProviderManager`, so a domain removed this way doesn't leave a
+dead entry behind.
+
+## Context
+
+Found live during [[065-fetchcontents-feature-not-supported-cluster]]'s
+investigation (2026-08-30): quiescing the live "a" domain for inspection
+required `--remove-domain-id` (runbook.md §6), then `--add-domain` to
+restore it. Repeated twice in one session (once for `kvdump` access, once
+to rebuild with the fix) left **three** stale `displayName:"a"` entries in
+`DomainConfig` — one per removed-but-never-pruned ID — alongside the one
+live entry.
+
+Root cause is narrow and already known, not a mystery like
+[[003-domainconfig-loadall-desync]] (that issue is about `DomainConfig`
+going unexpectedly *empty*; this is the opposite — entries that should be
+gone but aren't): `KopiaBrowserApp.applyScriptingHooks`'s
+`--remove-domain-id` path (`app/KopiaBrowser/KopiaBrowserApp.swift`) calls
+`NSFileProviderManager.remove(domain)` directly and nothing else. Only the
+UI-driven `DomainModel.removeDomain(_:)` (`app/KopiaBrowser/DomainModel.swift`)
+calls `DomainConfig.saveAll` in its completion handler to keep the two in
+sync. `--reset-domains` also correctly calls `saveAll([])`. So of the
+scripting hooks that touch domain removal, `--remove-domain-id` alone is
+inconsistent with the other two — clearly an oversight, not a deliberate
+design split (its own doc comment: "Targets the identifier directly rather
+than going through `getDomainsWithCompletionHandler`" explains why it
+doesn't use the UI path's discovery mechanism, but doesn't address config
+cleanup, which is orthogonal to that reasoning).
+
+Cosmetic, not corrupting: `fileproviderd` has no record of the dead IDs,
+so nothing mistakes them for live domains. But it makes the domain list
+misleading (three "a" entries, only one real) and means the next
+`--reload-domains` iterates dead config entries, presumably hitting
+whatever error path `DomainModel.reloadExtension` takes for an ID
+`NSFileProviderManager` doesn't recognize (not yet observed/characterized
+in this session — worth checking when fixing this).
+
+## Task
+
+- Either: extend `--remove-domain-id` to also filter the matching entry
+  out of `DomainConfig.loadAll()` before `saveAll`, mirroring
+  `removeDomain(_:)`'s completion-handler logic (identifier-based match,
+  since `--remove-domain-id` takes a raw identifier, not a `DomainConfig`
+  value).
+- Or: leave `--remove-domain-id` as a low-level/raw tool (its own doc
+  comment already frames it as being for "broken/orphaned registrations"
+  where a clean `DomainConfig` entry may not even exist) and instead add
+  a note to runbook.md §6 that any *routine* quiesce-and-restore workflow
+  (e.g. for `kvdump` access) should prefer a config-aware path, or clean
+  up the stale entry manually afterward.
+- Either way, characterize what `--reload-domains`/`DomainModel
+  .reloadExtension` actually does when handed a dead ID from a stale
+  config entry — silent no-op, logged error, or something worse.
+
+## Acceptance criteria
+
+- [ ] A `--remove-domain-id` + `--add-domain` cycle (the exact sequence
+      used in [[065]]'s investigation) leaves `DomainConfig` with exactly
+      the entries that are actually registered — no stale duplicates.
+- [ ] `--reload-domains`'s behavior against a stale config entry (if this
+      is fixed by documentation instead of code) is characterized and
+      written up, not left as an open question.
+
+## Notes
+
+Found opportunistically, not chased to a fix in the session that found
+it — three low-priority stale entries were left in place on the live
+machine's `DomainConfig` as of 2026-08-30 (`displayName:"a"`, ids
+`8DF6CB0A-...`, `4B867930-...`, `C8998144-...`, all pointing to
+long-gone domains). Safe to leave; clean up via the app's own domain
+list UI (its remove button uses the config-aware path) next time it's
+open, or when fixing this issue.

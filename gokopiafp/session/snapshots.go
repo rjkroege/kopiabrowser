@@ -362,7 +362,7 @@ func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, err
 			continue
 		}
 
-		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(rec)))
+		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(ctx, rec)))
 	}
 
 	out.Removed = s.drainItemRemovals()

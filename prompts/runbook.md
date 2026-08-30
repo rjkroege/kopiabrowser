@@ -800,6 +800,28 @@ make clean
 - `repo.poll` and `changes.since` return `unimplemented` until P6.
 - Linking the archive needs `-framework CoreFoundation -framework Security
   -lresolv` (see the `smoke` Makefile target for the working recipe).
+- **`make app` succeeding does not guarantee fileproviderd runs the binary
+  you just built.** ExtensionKit resolves `Provider.appex` via
+  LaunchServices' registered path for `org.liqui.kopiabrowser`, not
+  "whichever instance most recently called `NSFileProviderManager.add`".
+  If a rebuilt fix doesn't seem to take effect, check
+  `ps aux | grep Provider.appex` for the actual running binary's path — if
+  it isn't `<repo>/app/build/Debug/...`, a stale copy is registered
+  (confirmed live 2026-08-30: a two-day-old
+  `~/Library/Developer/Xcode/DerivedData/KopiaBrowser-.../Build/Products/Debug/...`
+  copy kept running after a successful `make app`, alongside a leftover
+  scratchpad test build from an earlier session — `lsregister -dump | grep
+  -A2 "path:.*KopiaBrowser.app"` showed all three). Fix:
+  ```sh
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister
+  $LSREGISTER -u <stale-path>/KopiaBrowser.app   # once per stale copy
+  $LSREGISTER -f -R -trusted app/build/Debug/KopiaBrowser.app
+  ```
+  then remove and re-add any live domain so its extension re-resolves.
+  Confirm with `strings <running Provider.appex path>/.../KopiaExtension
+  | grep <a symbol only in your fix>` before trusting a rebuild-and-retest
+  cycle — see [[065-fetchcontents-feature-not-supported-cluster]] for the
+  full incident.
 
 ## 8. Pointing the tool at your own repository (any backend, incl. Storj)
 

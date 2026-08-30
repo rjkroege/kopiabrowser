@@ -156,7 +156,7 @@ func (s *Session) opPutBackAccept(ctx context.Context, args json.RawMessage) []b
 		if id, found, ferr := s.resolveOrFaultChild(ctx, destParent, de.Name); ferr == nil && found {
 			if drec, ok := s.st.Get(id); ok && !drec.Dirty && drec.Base != nil {
 				if bde, e := gokopiafp.DecodeDirEntry(drec.Base); e == nil && bde.ObjectID.String() == de.ObjectID.String() {
-					return okResponse(map[string]any{"item": s.itemFromRecordLive(drec)})
+					return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, drec)})
 				}
 			}
 		}
@@ -192,7 +192,7 @@ func (s *Session) opPutBackAccept(ctx context.Context, args json.RawMessage) []b
 
 	destRec, _ := s.st.Get(id)
 
-	return okResponse(map[string]any{"item": s.itemFromRecordLive(destRec)})
+	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, destRec)})
 }
 
 // pathOf returns id's slash-separated path from the store root (not

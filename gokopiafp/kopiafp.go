@@ -300,3 +300,29 @@ func (r *Repo) ReadFile(ctx context.Context, dirEntryJSON []byte, offset int64, 
 
 	return n, errors.Wrapf(err, "reading %q", de.Name)
 }
+
+// ReadSymlink returns the target path of the symlink described by
+// dirEntryJSON. NSFileProviderItem.symlinkTargetPath (prompts/065) needs
+// this for any item advertising contentType .symbolicLink — unlike a
+// regular file's size/mtime/objectID, a symlink's target isn't in the
+// DirEntry manifest metadata itself, so populating it requires this
+// separate repo round trip (mirroring overlay.go's cleanSymlink.Readlink).
+func (r *Repo) ReadSymlink(ctx context.Context, dirEntryJSON []byte) (string, error) {
+	de, err := DecodeDirEntry(dirEntryJSON)
+	if err != nil {
+		return "", err
+	}
+
+	if de.Type != snapshot.EntryTypeSymlink {
+		return "", errors.Errorf("ReadSymlink on non-symlink entry %q (type %q)", de.Name, de.Type)
+	}
+
+	sym, ok := snapshotfs.EntryFromDirEntry(r.read, de).(fs.Symlink)
+	if !ok {
+		return "", errors.Errorf("entry %q did not yield a symlink", de.Name)
+	}
+
+	target, err := sym.Readlink(ctx)
+
+	return target, errors.Wrapf(err, "reading symlink target %q", de.Name)
+}

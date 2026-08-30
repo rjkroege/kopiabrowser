@@ -52,12 +52,13 @@ import (
 var fakeEpoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 type fakeRepo struct {
-	mu     sync.Mutex
-	files  map[string][]byte        // ObjectID -> file bytes
-	dirs   map[string][][]byte      // ObjectID -> child DirEntry JSON, sorted by name
-	snaps  []gokopiafp.ManifestInfo // append order == chronological
-	culled map[string]bool          // manifest IDs a simulated maintenance pass removed
-	seq    int                      // snapshot counter (also the deterministic clock)
+	mu       sync.Mutex
+	files    map[string][]byte        // ObjectID -> file bytes
+	dirs     map[string][][]byte      // ObjectID -> child DirEntry JSON, sorted by name
+	symlinks map[string]string        // ObjectID -> link target
+	snaps    []gokopiafp.ManifestInfo // append order == chronological
+	culled   map[string]bool          // manifest IDs a simulated maintenance pass removed
+	seq      int                      // snapshot counter (also the deterministic clock)
 
 	// Error injection for op-layer error-branch tests (ops_test.go). Zero value
 	// (nil) never changes behavior for any existing test.
@@ -90,6 +91,7 @@ func newFakeRepo() *fakeRepo {
 	return &fakeRepo{
 		files:        map[string][]byte{},
 		dirs:         map[string][][]byte{},
+		symlinks:     map[string]string{},
 		culled:       map[string]bool{},
 		readDirCalls: map[string]int{},
 		readCeiling:  -1,
@@ -216,6 +218,25 @@ func (f *fakeRepo) ReadFile(_ context.Context, deJSON []byte, offset int64, buf 
 		return 0, nil
 	}
 	return copy(buf, content[offset:]), nil
+}
+
+func (f *fakeRepo) ReadSymlink(_ context.Context, deJSON []byte) (string, error) {
+	de, err := gokopiafp.DecodeDirEntry(deJSON)
+	if err != nil {
+		return "", err
+	}
+	if de.Type != snapshot.EntryTypeSymlink {
+		return "", errors.Errorf("ReadSymlink on non-symlink %q", de.Name)
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	target, ok := f.symlinks[de.ObjectID.String()]
+	if !ok {
+		return "", errors.Errorf("symlink object %q not in repo (culled?)", de.ObjectID.String())
+	}
+	return target, nil
 }
 
 func (f *fakeRepo) ManifestRoot(_ context.Context, manifestID string) ([]byte, error) {

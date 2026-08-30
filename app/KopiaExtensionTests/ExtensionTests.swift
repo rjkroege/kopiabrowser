@@ -26,7 +26,8 @@ final class ExtensionTests: XCTestCase {
 
     private func template(name: String, type: String = "f", parent: String = "root") -> Item {
         Item(FFIItem(id: "template", parent: parent, name: name, type: type, size: 0,
-                     modTime: Date(), dirty: nil, uploading: nil, version: "", underGit: nil))
+                     modTime: Date(), dirty: nil, uploading: nil, version: "", underGit: nil,
+                     symlinkTarget: nil))
     }
 
     // MARK: init / session / invalidate
@@ -260,7 +261,8 @@ final class ExtensionTests: XCTestCase {
         // target store row via item.itemIdentifier, not by name.
         let newName = "renamed-\(UUID().uuidString).txt"
         let renameTemplate = Item(FFIItem(id: createdItem.ffi.id, parent: "root", name: newName, type: "f", size: 0,
-                                          modTime: Date(), dirty: nil, uploading: nil, version: "", underGit: nil))
+                                          modTime: Date(), dirty: nil, uploading: nil, version: "", underGit: nil,
+                                          symlinkTarget: nil))
         let renameExp = expectation(description: "rename")
         _ = ext.modifyItem(renameTemplate, baseVersion: dummyVersion,
                            changedFields: [.filename], contents: nil, request: NSFileProviderRequest()) { item, _, _, error in
@@ -273,7 +275,8 @@ final class ExtensionTests: XCTestCase {
         // modify: reparent only, addressed via the ITEM's own identifier so
         // Extension.modifyItem resolves the right store row (createdItem.itemIdentifier).
         let reparentTemplate = Item(FFIItem(id: createdItem.ffi.id, parent: dirItem.ffi.id, name: newName,
-                                            type: "f", size: 0, modTime: Date(), dirty: nil, uploading: nil, version: "", underGit: nil))
+                                            type: "f", size: 0, modTime: Date(), dirty: nil, uploading: nil,
+                                            version: "", underGit: nil, symlinkTarget: nil))
         let reparentExp = expectation(description: "reparent")
         _ = ext.modifyItem(reparentTemplate, baseVersion: dummyVersion, changedFields: [.parentItemIdentifier],
                            contents: nil, request: NSFileProviderRequest()) { item, _, _, error in

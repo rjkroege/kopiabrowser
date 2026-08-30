@@ -14,9 +14,10 @@ final class ItemMappingTests: XCTestCase {
                      type: String = "f", size: Int64 = 10,
                      modTime: Date = Date(timeIntervalSince1970: 1_000_000),
                      dirty: Bool? = nil, uploading: Bool? = nil, version: String = "v1",
-                     underGit: Bool? = nil) -> FFIItem {
+                     underGit: Bool? = nil, symlinkTarget: String? = nil) -> FFIItem {
         FFIItem(id: id, parent: parent, name: name, type: type, size: size, modTime: modTime,
-                dirty: dirty, uploading: uploading, version: version, underGit: underGit)
+                dirty: dirty, uploading: uploading, version: version, underGit: underGit,
+                symlinkTarget: symlinkTarget)
     }
 
     // MARK: contentType

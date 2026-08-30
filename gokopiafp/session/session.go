@@ -72,6 +72,7 @@ const (
 type repoBackend interface {
 	ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error)
 	ReadFile(ctx context.Context, deJSON []byte, offset int64, buf []byte) (int, error)
+	ReadSymlink(ctx context.Context, deJSON []byte) (string, error)
 	ManifestRoot(ctx context.Context, manifestID string) ([]byte, error)
 	LoadManifestInfo(ctx context.Context, manifestID string) (gokopiafp.ManifestInfo, error)
 	ListSnapshotManifests(ctx context.Context, source string) ([]gokopiafp.ManifestInfo, error)
@@ -464,9 +465,9 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 	case "dir.enumerate":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDirEnumerate(ctx, req.Args) })
 	case "item.create":
-		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemCreate(req.Args) })
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemCreate(ctx, req.Args) })
 	case "item.modify":
-		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemModify(req.Args) })
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemModify(ctx, req.Args) })
 	case "item.delete":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemDelete(req.Args) })
 	case "history.putback.resolve":
@@ -733,7 +734,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	return okResponse(map[string]any{
 		"handle":       handle,
-		"root":         s.itemFromRecordLive(root),
+		"root":         s.itemFromRecordLive(ctx, root),
 		"baseManifest": st.GetMeta("baseManifest"),
 		"readOnly":     a.ReadOnly,
 	})
