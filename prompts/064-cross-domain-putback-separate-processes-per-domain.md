@@ -1,11 +1,11 @@
 ---
 id: 064
 title: "Cross-domain put-back cannot work live: fileproviderd hosts each domain in its own OS process, so Manager.readWriteSibling's in-memory sibling lookup can never find the other domain's session"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-08-27
-updated: 2026-08-28
+updated: 2026-08-30
 tags: [putback, cross-domain, ipc, fileproviderd, architecture, mangos, distributed-notifications, nsfileproviderservicing]
 ---
 
@@ -694,16 +694,22 @@ Whichever direction is chosen, update:
 - [x] 062's deferred live-check box is completed: closed 2026-08-28 by
       [[063-ui-for-cross-domain-putback-send-extension]]'s app-based Put
       Back, confirmed live end to end.
-- [ ] `cmd/actionaudit` acceptance box: **run 2026-08-28**, not clean (5
+- [x] `cmd/actionaudit` acceptance box: **run 2026-08-28**, not clean (5
       missing, 3 unexplained) — but root-caused as a distinct bug (put-back
       grafts bypass the store's `modified` tracking via `Store.Register`
       reuse), filed as [[069-putback-graft-bypasses-modified-tracking]], not
       a reopening of this issue's own process-boundary fix. Stays open
-      until 069 lands and a fresh run is clean.
-- [ ] `prompts/054`'s cross-domain-putback acceptance criterion is finally
+      until 069 lands and a fresh run is clean. **2026-08-30: closed.** 069
+      landed and was live-verified the same day: a real cross-domain
+      put-back (through this issue's own direction-7 `getService`/XPC path)
+      logged correctly and a `-source`-scoped `cmd/actionaudit` run came
+      back 0 unexplained, 0 mismatch.
+- [x] `prompts/054`'s cross-domain-putback acceptance criterion is finally
       closed, or explicitly re-scoped if the chosen direction changes what
       "cross-domain put-back" means (e.g. always-materialize). **Still
       open**, blocked on 069 for the same `cmd/actionaudit`-clean reason.
+      **2026-08-30: closed** — see 054's own acceptance criteria, now
+      checked.
 
 ## Notes
 

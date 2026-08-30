@@ -1,11 +1,11 @@
 ---
 id: 062
 title: "Fix cross-domain put-back: recreated missing directories never surface to Finder; sibling-not-open failure reported as a generic connection error"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-08-27
-updated: 2026-08-27
+updated: 2026-08-30
 tags: [putback, cross-domain, working-set, error-mapping, fileproviderd]
 ---
 
@@ -205,13 +205,17 @@ already in that file:
       path-preserving grafts) confirmed live end to end — the first live
       (non-`go test`) caller of `tipDirForPath`'s missing-hierarchy
       recreation, per that issue's own updated acceptance criteria.
-- [ ] `gokopiafp/cmd/actionaudit` run against the live domain after this
+- [x] `gokopiafp/cmd/actionaudit` run against the live domain after this
       lands, per 054's still-open acceptance criterion for cross-domain
       put-back. **Run 2026-08-28** (`-since` scoped to today, against the
       live Archive r/w domain) — not clean: 5 missing, 3 unexplained.
       Root-caused as a distinct, previously-undiscovered bug (not 046/047)
       and filed as [[069-putback-graft-bypasses-modified-tracking]]. Stays
-      open until 069 lands and a fresh run is clean.
+      open until 069 lands and a fresh run is clean. **2026-08-30: closed.**
+      069 landed and was live-verified the same day (fresh put-back,
+      `-source`-scoped `cmd/actionaudit`: 0 unexplained, 0 mismatch — see
+      069's own Notes for the full cross-check, including the `-source`
+      scoping gotcha this repository's shared-single-repo setup requires).
 
 ## Notes
 

@@ -1,11 +1,11 @@
 ---
 id: 054
 title: "Delete `.snapshots/` entirely; browse history by mounting one chosen snapshot as its own ephemeral read-only domain"
-status: in-progress
+status: done
 priority: high
 type: refactor
 created: 2026-08-18
-updated: 2026-08-27
+updated: 2026-08-30
 tags: [snapshots, spotlight, indexing, fileproviderd, reconciliation, domain-model]
 ---
 
@@ -182,7 +182,7 @@ always-show-every-retained-snapshot subtree.
       `Extension.session()` checks `DomainSession.isPinned` before starting
       the timer; `Session.poll`/`rebaseToLatest` also short-circuit
       Go-side as defense in depth).
-- [ ] `history.putback` works cross-domain: grafting an item from a
+- [x] `history.putback` works cross-domain: grafting an item from a
       pinned-manifest domain into its sibling r/w domain's store produces a
       `CleanReuse` record (no re-hash, no re-upload) identical to what
       today's same-domain putback produces — confirmed by
@@ -213,7 +213,16 @@ always-show-every-retained-snapshot subtree.
       046/047. This box stays open until 069 lands and a fresh
       `cmd/actionaudit` run is clean — do NOT close on the strength of a
       successful live graft alone; the graft working is necessary but not
-      sufficient, exactly what today's run demonstrated.**
+      sufficient, exactly what today's run demonstrated.** **2026-08-30:
+      closed.** [[069-putback-graft-bypasses-modified-tracking]] landed
+      (`Store.Graft` replaces the `Register` reuse) and was live-verified
+      the same day: a real cross-domain put-back (from "Pictures @ Dec 25,
+      2024" pinned into the "a" r/w domain) now logs `[snapshot] modified
+      going into upload` for the graft, and a `-source`-scoped
+      `cmd/actionaudit` run afterward came back **0 UNEXPLAINED, 0
+      MISMATCH** (the one MISSING finding was a `-store`-unavailable
+      path-resolution artifact, confirmed via a direct `kopia diff`
+      cross-check, not a real gap). Checked above.
 - [x] Existing `.snapshots` tests (`historical_test.go`,
       `touched_containers_test.go`, `write_test.go`'s
       `TestWriteIntoHistoryRejected`) are replaced with pinned-manifest-domain
