@@ -1,11 +1,11 @@
 ---
 id: 048
 title: "`.snapshots/` should not exist by default: make history browsing an explicit, separately-created read-only domain scoped to chosen snapshots, with a cross-domain put-back"
-status: backlog
+status: moot
 priority: high
 type: refactor
 created: 2026-08-17
-updated: 2026-08-17
+updated: 2026-08-30
 tags: [snapshots, spotlight, indexing, fileproviderd, reconciliation, domain-model]
 ---
 
@@ -133,6 +133,16 @@ Four pieces, per the user's own framing of the fix:
 
 ## Notes
 
+- **Moot, 2026-08-30**: [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]]
+  was implemented and is now `status: done`, exactly the "if 054 is
+  implemented, this issue should be closed as superseded" call the
+  2026-08-18 note below already made. 054 removes the `.snapshots/<ts>/`
+  shape this issue's own proposal would have kept (just companion-domained
+  and subset-scoped) entirely — a normal domain has no `.snapshots` entry
+  at all, exposure/indexing cost is a non-issue by construction, and
+  cross-domain put-back (this issue's Task 4) shipped via 054/062/064/069.
+  Closed as superseded, not done — the fix that landed is 054's design, not
+  this issue's own.
 - **Status update, 2026-08-21**: the acute reconciliation-storm symptom this
   issue was originally motivated by is resolved — see
   [[053-eisdir-contentpath-retry-storm]] and [[049-snapshots-spotlight-mitigation-cheap-tactics]],
