@@ -1,11 +1,11 @@
 ---
 id: 001
 title: Reorganize prompts/ into one issue file per work item, per always.md
-status: in-progress
+status: done
 priority: high
 type: refactor
 created: 2026-08-12
-updated: 2026-08-12
+updated: 2026-08-30
 tags: [meta, prompts, process]
 ---
 
@@ -118,8 +118,12 @@ uniform date; `updated` is 2026-08-12 (this rewrite) throughout.
       items — [[006-item-get-dominates-storm-call-volume]] and the
       Makefile-bundling pull-out — that the original proposal's table
       hadn't caught).
-- [ ] User review of branch `better-prompts` (this is the outstanding gate
-      before anything here is committed).
+- [x] User review of branch `better-prompts` (this is the outstanding gate
+      before anything here is committed). **Closed 2026-08-30**: the reorg
+      commit (`50c51385`, "Reorganize prompts/ into one issue file per work
+      item") has been on `main` since, and every issue branch worked since
+      — including this repo's ongoing `NNN-kebab-slug.md` convention split
+      further to 069 and beyond — is proof the review/merge gate passed.
 
 ## Notes
 
