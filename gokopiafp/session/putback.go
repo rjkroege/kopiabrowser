@@ -70,10 +70,6 @@ func (s *Session) opPutBackResolve(args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "history.putback.resolve needs itemID")
 	}
 
-	if a.ItemID == store.RootID {
-		return errResponse(CodeInvalidRequest, "the domain root has no single destination to restore to")
-	}
-
 	rec, ok := s.st.Get(a.ItemID)
 	if !ok || rec.Tombstone {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
@@ -89,6 +85,26 @@ func (s *Session) opPutBackResolve(args json.RawMessage) []byte {
 	de, err := gokopiafp.DecodeDirEntry(rec.Base)
 	if err != nil {
 		return errResponse(CodeOpFailed, "decoding %q: %v", a.ItemID, err)
+	}
+
+	if a.ItemID == store.RootID {
+		// A directory root has no single destination to restore to — put-back
+		// only makes sense for a specific item within it. A FILE (or symlink)
+		// root is different: the entire snapshot IS that one item (prompts/061,
+		// a source whose kopia snapshot root is a single non-directory path),
+		// so the root itself is exactly what "Put Back…" means there. dirPath
+		// is "" (the destination's own top level) since a root item has no
+		// parent chain to walk.
+		if de.Type == snapshot.EntryTypeDirectory {
+			return errResponse(CodeInvalidRequest, "the domain root has no single destination to restore to")
+		}
+
+		deJSON, eerr := gokopiafp.EncodeDirEntry(de)
+		if eerr != nil {
+			return errResponse(CodeOpFailed, "encoding entry: %v", eerr)
+		}
+
+		return okResponse(map[string]any{"dirPath": "", "dirEntry": string(deJSON)})
 	}
 
 	dirPath, err := s.pathOf(rec.ParentID)

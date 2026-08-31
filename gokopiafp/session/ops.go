@@ -295,18 +295,23 @@ func (m *Manager) opRepoSources(ctx context.Context, args json.RawMessage) []byt
 	type sourceOut struct {
 		Source         string    `json:"source"`
 		LatestSnapshot time.Time `json:"latestSnapshot"`
+		// RootType is the latest snapshot's root DirEntry type ("f"/"d"/"s"),
+		// decoded via gokopiafp.DecodeDirEntry — lets Swift recognize a
+		// file-rooted source (prompts/061) without attempting, and failing, a
+		// directory enumeration against it first.
+		RootType string `json:"rootType"`
 	}
 
-	latest := map[string]time.Time{}
+	latest := map[string]gokopiafp.ManifestInfo{}
 	for _, info := range infos {
-		if info.StartTime.After(latest[info.Source]) {
-			latest[info.Source] = info.StartTime
+		if info.StartTime.After(latest[info.Source].StartTime) {
+			latest[info.Source] = info
 		}
 	}
 
 	out := make([]sourceOut, 0, len(latest))
-	for src, t := range latest {
-		out = append(out, sourceOut{Source: src, LatestSnapshot: t})
+	for src, info := range latest {
+		out = append(out, sourceOut{Source: src, LatestSnapshot: info.StartTime, RootType: rootTypeOf(info.RootEntry)})
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Source < out[j].Source })
@@ -345,12 +350,28 @@ type manifestOut struct {
 	ID        string    `json:"id"`
 	Source    string    `json:"source"`
 	StartTime time.Time `json:"startTime"`
+	// RootType is this manifest's root DirEntry type ("f"/"d"/"s") — see
+	// sourceOut.RootType above for why (prompts/061).
+	RootType string `json:"rootType"`
+}
+
+// rootTypeOf decodes a manifest's placeholder-compatible root DirEntry JSON
+// (gokopiafp.ManifestInfo.RootEntry) down to just its entry-type letter,
+// tolerating a decode failure (empty string) rather than failing the whole
+// listing over one bad manifest.
+func rootTypeOf(rootEntry []byte) string {
+	de, err := gokopiafp.DecodeDirEntry(rootEntry)
+	if err != nil {
+		return ""
+	}
+
+	return string(de.Type)
 }
 
 func manifestsOut(infos []gokopiafp.ManifestInfo) []manifestOut {
 	out := make([]manifestOut, 0, len(infos))
 	for _, m := range infos {
-		out = append(out, manifestOut{ID: m.ID, Source: m.Source, StartTime: m.StartTime})
+		out = append(out, manifestOut{ID: m.ID, Source: m.Source, StartTime: m.StartTime, RootType: rootTypeOf(m.RootEntry)})
 	}
 
 	return out
@@ -385,7 +406,9 @@ func (s *Session) opSnapshotLatest(ctx context.Context, args json.RawMessage) []
 		return errResponse(CodeOpFailed, "latest snapshot: %v", err)
 	}
 
-	return okResponse(map[string]any{"manifest": manifestOut{ID: info.ID, Source: info.Source, StartTime: info.StartTime}})
+	return okResponse(map[string]any{"manifest": manifestOut{
+		ID: info.ID, Source: info.Source, StartTime: info.StartTime, RootType: rootTypeOf(info.RootEntry),
+	}})
 }
 
 func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.RawMessage) []byte {
@@ -430,7 +453,10 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	})
 
 	return okResponse(map[string]any{
-		"manifest": manifestOut{ID: res.Manifest.ID, Source: res.Manifest.Source, StartTime: res.Manifest.StartTime},
+		"manifest": manifestOut{
+			ID: res.Manifest.ID, Source: res.Manifest.Source, StartTime: res.Manifest.StartTime,
+			RootType: rootTypeOf(res.Manifest.RootEntry),
+		},
 		"counters": res.Counters,
 	})
 }

@@ -26,11 +26,15 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats/statstest"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 // openPinned opens a read-only session pinned to manifestID for source,
@@ -272,6 +276,117 @@ func TestPutBackRejectsWrongSessionKind(t *testing.T) {
 		"op": "history.putback.accept", "handle": roHandle,
 		"args": map[string]any{"dirPath": resolved.DirPath, "dirEntry": resolved.DirEntry},
 	}, CodeReadOnly)
+}
+
+// TestPutBackResolveRootStillRejectedForDirectoryRootedSource is a
+// regression check for the ordinary case opPutBackResolve's RootID guard
+// exists for: an ordinary directory-rooted domain has no single destination
+// to put its whole root back to (prompts/061's fix only widened the guard
+// for a file/symlink root, not removed it).
+func TestPutBackResolveRootStillRejectedForDirectoryRootedSource(t *testing.T) {
+	m := NewManager()
+
+	roHandle := openSession(t, m, true)
+	callExpectError(t, m, map[string]any{
+		"op": "history.putback.resolve", "handle": roHandle,
+		"args": map[string]any{"itemID": "root"},
+	}, CodeInvalidRequest)
+}
+
+// TestPutBackResolveRootAllowedForFileRootedSource covers prompts/061's
+// workaround for a kopia source whose snapshot root is a single file, not a
+// directory (060's finding): such a domain can never be mounted (root
+// enumeration always calls ReadDir), so the picker's only way to restore it
+// is to resolve the root item itself, and (for the materialize/download
+// fallback path) to read the root item's content directly. Store.Hydrate
+// used to force-set the RootID Record's Type to "d" regardless of the
+// entry's real type; opPutBackResolve was fixed to key off the decoded
+// rec.Base DirEntry instead (never trusting rec.Type for the root), but
+// Manager.Read — the kfp_read path FileRootedPutBack.swift's materialize
+// fallback drives — DOES trust rec.Type (`rec.Type != "f"` ->
+// ReadErrNotFile), so it kept failing live ("read--4: kfp_read failed with
+// -4") until Store.Hydrate itself was fixed to set the root Record's Type
+// from the DirEntry's own Type instead of hardcoding directory. This test
+// covers both the resolve and the read path against the same file-rooted
+// store.
+func TestPutBackResolveRootAllowedForFileRootedSource(t *testing.T) {
+	m := NewManager()
+
+	// Borrow a real, repo-format-valid DirEntry (ObjectID and all) from an
+	// existing fixture file rather than hand-fabricating one — only the
+	// Type/Name are what this test cares about.
+	roHandle := openSession(t, m, true)
+	roRoot := enumerate(t, m, roHandle, "root")
+	fileItem, ok := roRoot["README.txt"]
+	if !ok {
+		t.Fatal("fixture missing README.txt")
+	}
+
+	ros, ok := m.session(roHandle)
+	if !ok {
+		t.Fatal("no session")
+	}
+
+	rec, ok := ros.st.Get(fileItem.ID)
+	if !ok || rec.Base == nil {
+		t.Fatal("README.txt has no base DirEntry")
+	}
+
+	de, err := gokopiafp.DecodeDirEntry(rec.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	de.Name = "single-file-source-root"
+
+	deJSON, err := gokopiafp.EncodeDirEntry(de)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(t.TempDir(), stats.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if err := st.Hydrate(deJSON, "fake-file-rooted-manifest", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	m.mu.Lock()
+	m.next++
+	fileHandle := m.next
+	// repo/rec borrowed from the real session opened above (roHandle) — this
+	// store's root DirEntry references a real object in that same
+	// repository, and Manager.Read needs both a repoBackend to stream
+	// content from and a stats.Recorder to log the fetch.
+	m.sessions[fileHandle] = &Session{st: st, readOnly: true, repo: ros.repo, rec: ros.rec}
+	m.mu.Unlock()
+
+	resolved := resolvePutBack(t, m, fileHandle, "root")
+	if resolved.DirPath != "" {
+		t.Errorf("dirPath = %q, want empty (destination top level)", resolved.DirPath)
+	}
+	if resolved.DirEntry == "" {
+		t.Error("dirEntry is empty")
+	}
+
+	// The materialize/download fallback path (FileRootedPutBack.swift) reads
+	// the root item's content directly via kfp_read/Manager.Read — this must
+	// not return ReadErrNotFile the way it did before Store.Hydrate was
+	// fixed to stop hardcoding the root Record's Type to directory.
+	want, err := os.ReadFile(testRepoDir + "/source/README.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buf := make([]byte, len(want)+16)
+
+	n := m.Read(fileHandle, "root", 0, buf)
+	if n != int64(len(want)) || string(buf[:n]) != string(want) {
+		t.Errorf("Read(file-rooted root) = %d bytes %q, want %d bytes matching README.txt", n, buf[:max(n, 0)], len(want))
+	}
 }
 
 func TestPutBackMissingItemID(t *testing.T) {

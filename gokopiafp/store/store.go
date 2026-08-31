@@ -829,13 +829,28 @@ func (s *Store) nextIDLocked() string {
 // Hydrate installs the base snapshot root (placeholder-compatible DirEntry
 // JSON). Idempotent; the root item has the fixed ID RootID. manifestTime is
 // manifestID's own StartTime — see metaBaseManifestTime.
+//
+// The root's Type is taken from the DirEntry itself, not hardcoded to
+// directory: kopia allows snapshotting a single file (prompts/061), and a
+// mismatched rec.Type here is exactly what made Manager.Read wrongly reject
+// reading such a root ("read--4: kfp_read failed with -4",
+// session.ReadErrNotFile — that check trusts rec.Type, which this used to
+// force to "d" unconditionally). An empty/unrecognized Type in the JSON
+// (shouldn't happen for a real manifest) falls back to directory, matching
+// the old unconditional behavior.
 func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string, manifestTime time.Time) error {
 	var de struct {
-		Name string `json:"name"`
+		Name string             `json:"name"`
+		Type snapshot.EntryType `json:"type"`
 	}
 
 	if err := json.Unmarshal(rootDirEntryJSON, &de); err != nil {
 		return errors.Wrap(err, "decoding root DirEntry")
+	}
+
+	rootType := de.Type
+	if rootType == "" {
+		rootType = snapshot.EntryTypeDirectory
 	}
 
 	s.mu.Lock()
@@ -843,7 +858,7 @@ func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string, manifestTime
 
 	rec, ok := s.getLocked(RootID)
 	if !ok {
-		rec = Record{ID: RootID, Type: string(snapshot.EntryTypeDirectory)}
+		rec = Record{ID: RootID, Type: string(rootType)}
 	}
 
 	rec.Name = de.Name

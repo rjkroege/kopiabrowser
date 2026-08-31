@@ -226,12 +226,21 @@ public struct ManifestOut: Decodable, Identifiable {
     public let id: String
     public let source: String
     public let startTime: Date
+    /// This manifest's root DirEntry type ("f"/"d"/"s") — lets the picker
+    /// recognize a file-rooted source (prompts/061: kopia allows
+    /// snapshotting a single file, which can never be mounted — 060's
+    /// ReadDir finding) without attempting, and failing, a directory
+    /// enumeration first.
+    public let rootType: String
 
-    public init(id: String, source: String, startTime: Date) {
+    public init(id: String, source: String, startTime: Date, rootType: String) {
         self.id = id
         self.source = source
         self.startTime = startTime
+        self.rootType = rootType
     }
+
+    public var isFile: Bool { rootType == "f" }
 }
 
 public struct SnapshotListResult: Decodable {
@@ -244,7 +253,12 @@ public struct SnapshotListResult: Decodable {
 public struct SourceOut: Decodable, Identifiable {
     public let source: String
     public let latestSnapshot: Date
+    /// The latest snapshot's root DirEntry type ("f"/"d"/"s") — see
+    /// ManifestOut.rootType.
+    public let rootType: String
     public var id: String { source }
+
+    public var isFile: Bool { rootType == "f" }
 }
 
 public struct RepoSourcesResult: Decodable {

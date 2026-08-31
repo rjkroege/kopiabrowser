@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/repo/blob/filesystem"
@@ -136,6 +137,12 @@ func TestOpSnapshotListAndLatest(t *testing.T) {
 		if mf.ID == "" || mf.Source != testSource || mf.StartTime.IsZero() {
 			t.Errorf("manifest entry looks wrong: %+v", mf)
 		}
+		// testSource's fixture manifests are all directory-rooted (prompts/061:
+		// rootType lets Swift tell a file-rooted source apart without a failed
+		// ReadDir).
+		if mf.RootType != "d" {
+			t.Errorf("manifest %s rootType = %q, want \"d\"", mf.ID, mf.RootType)
+		}
 	}
 
 	latestRes := call(t, m, map[string]any{"op": "snapshot.latest", "handle": handle, "args": map[string]any{}})
@@ -150,6 +157,9 @@ func TestOpSnapshotListAndLatest(t *testing.T) {
 
 	if latest.Manifest.ID == "" || latest.Manifest.Source != testSource {
 		t.Errorf("snapshot.latest result looks wrong: %+v", latest.Manifest)
+	}
+	if latest.Manifest.RootType != "d" {
+		t.Errorf("snapshot.latest rootType = %q, want \"d\"", latest.Manifest.RootType)
 	}
 
 	// explicit source arg (sourceArg's non-fallback branch); an unknown source
@@ -169,6 +179,48 @@ func TestOpSnapshotListAndLatest(t *testing.T) {
 
 	if len(empty.Manifests) != 0 {
 		t.Errorf("snapshot.list with unknown source returned %d manifests, want 0", len(empty.Manifests))
+	}
+}
+
+// TestOpRepoSourcesReportsRootType covers prompts/061's rootType field on
+// repo.sources — the picker's discovery listing needs this to recognize a
+// file-rooted source without a session even being open yet.
+func TestOpRepoSourcesReportsRootType(t *testing.T) {
+	m := NewManager()
+
+	res := call(t, m, map[string]any{
+		"op": "repo.sources",
+		"args": map[string]any{"configPath": testConfig, "password": testPassword},
+	})
+
+	var listed struct {
+		Sources []struct {
+			Source         string    `json:"source"`
+			LatestSnapshot time.Time `json:"latestSnapshot"`
+			RootType       string    `json:"rootType"`
+		} `json:"sources"`
+	}
+
+	if err := json.Unmarshal(res, &listed); err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+
+	for _, src := range listed.Sources {
+		if src.Source != testSource {
+			continue
+		}
+
+		found = true
+
+		if src.RootType != "d" {
+			t.Errorf("source %s rootType = %q, want \"d\"", src.Source, src.RootType)
+		}
+	}
+
+	if !found {
+		t.Fatalf("repo.sources didn't list %s: %+v", testSource, listed.Sources)
 	}
 }
 

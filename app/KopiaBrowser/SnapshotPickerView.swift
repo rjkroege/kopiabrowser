@@ -8,6 +8,7 @@
 // DomainModel.addRestoreDomain). It is now the app's whole window content
 // (ContentView), not a tab.
 
+import AppKit
 import KopiaExtension
 import SwiftUI
 
@@ -20,6 +21,12 @@ struct SnapshotPickerView: View {
     private struct PickerSource: Identifiable {
         let source: String
         var config: DomainConfig?
+        /// True when the source's latest (or currently-displayed) snapshot's
+        /// root is a single file, not a directory (prompts/061) — such a
+        /// source can never be mounted (060's ReadDir finding), so the
+        /// picker offers a distinct icon and a direct "Put Back…" instead of
+        /// the usual mount toggles.
+        var isFile: Bool = false
         var id: String { source }
 
         var displayName: String {
@@ -46,14 +53,27 @@ struct SnapshotPickerView: View {
     /// Editable r/w mount name per source; only overridden once the user edits it.
     @State private var mountNames: [String: String] = [:]
 
+    /// prompts/061's "Put Back…" flow (file-rooted source, no live mount to
+    /// browse to) — live while a download to an ordinary filesystem
+    /// destination is in flight; nil for the (near-instant) cheap graft path.
+    @State private var putBackProgress: Progress?
+    /// Last Put Back outcome (success or failure), shown until dismissed or
+    /// replaced by the next attempt.
+    @State private var putBackStatus: String?
+
     private var pickerSources: [PickerSource] {
         var bySource: [String: PickerSource] = [:]
 
         for src in repoSources {
-            bySource[src.source] = PickerSource(source: src.source, config: nil)
+            bySource[src.source] = PickerSource(source: src.source, config: nil, isFile: src.isFile)
         }
         for cfg in model.domains where cfg.pinnedManifestID == nil {
-            bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg)
+            // A domain can only exist for a source that was mountable in the
+            // first place, so isFile is always false here in practice — but
+            // preserve repoSources' answer if both exist rather than
+            // silently defaulting to false.
+            let isFile = bySource[cfg.source]?.isFile ?? false
+            bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg, isFile: isFile)
         }
 
         return bySource.values.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
@@ -74,6 +94,22 @@ struct SnapshotPickerView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Color.white)
+
+            if let putBackProgress {
+                HStack(spacing: 10) {
+                    ProgressView(putBackProgress).controlSize(.small).frame(width: 160)
+                    Text("Putting back…").font(.callout).foregroundStyle(.secondary)
+                }
+                .padding()
+            } else if let putBackStatus {
+                HStack {
+                    Text(putBackStatus).font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Dismiss") { self.putBackStatus = nil }
+                        .buttonStyle(.plain)
+                }
+                .padding()
+            }
 
             if loadingSources {
                 HStack {
@@ -217,24 +253,31 @@ struct SnapshotPickerView: View {
             }
             .buttonStyle(.plain)
 
-            Image(systemName: "externaldrive.fill")
+            // "lock.doc" (prompts/061): closest real SF Symbol to the "single
+            // file, history only, no live mount" idea — a file-rooted source
+            // can never be mounted at all (060's ReadDir finding).
+            Image(systemName: row.isFile ? "lock.doc" : "externaldrive.fill")
             VStack(alignment: .leading) {
                 HStack(spacing: 4) {
                     Text(row.displayName).bold()
-                    Text("read/write")
-                        .italic()
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    if !row.isFile {
+                        Text("read/write")
+                            .italic()
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Text(row.source).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            TextField("Mount name", text: mountNameBinding(row))
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 200)
-            Toggle("Mount read-write", isOn: readWriteBinding(row))
-                .toggleStyle(.switch)
-                .labelsHidden()
+            if !row.isFile {
+                TextField("Mount name", text: mountNameBinding(row))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+                Toggle("Mount read-write", isOn: readWriteBinding(row))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
         }
         .padding(.vertical, 2)
     }
@@ -247,9 +290,13 @@ struct SnapshotPickerView: View {
                 Text(snapshot.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Toggle("Mount read-only", isOn: readOnlyBinding(snapshot, row: row))
-                .toggleStyle(.switch)
-                .labelsHidden()
+            if snapshot.isFile {
+                Button("Put Back…") { startFilePutBack(snapshot: snapshot, row: row) }
+            } else {
+                Toggle("Mount read-only", isOn: readOnlyBinding(snapshot, row: row))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
         }
         .padding(.leading, 28)
         .padding(.vertical, 2)
@@ -284,6 +331,53 @@ struct SnapshotPickerView: View {
                     model.removeDomain(existing)
                 }
             })
+    }
+
+    /// prompts/061: presents the destination picker for a file-rooted
+    /// source's "Put Back…" button — an NSOpenPanel restricted to
+    /// directories, its action button relabeled to match the wording of the
+    /// existing Finder-facing "Put Back" custom action.
+    private func startFilePutBack(snapshot: ManifestOut, row: PickerSource) {
+        let panel = NSOpenPanel()
+        panel.title = "Put Back"
+        panel.message = "Choose where to put back “\(row.displayName)”."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Put Back"
+
+        panel.begin { response in
+            guard response == .OK, let destinationURL = panel.urls.first else { return }
+            runFilePutBack(source: row.source, snapshot: snapshot, destinationURL: destinationURL)
+        }
+    }
+
+    /// Runs off the main actor (Task.detached, same pattern PutBackView's
+    /// own runPutBack uses) since both the cross-process graft and the
+    /// content download can each take real time.
+    private func runFilePutBack(source: String, snapshot: ManifestOut, destinationURL: URL) {
+        putBackStatus = nil
+        let progress = Progress(totalUnitCount: 1)
+        putBackProgress = progress
+        let rwDomains = model.domains.filter { !$0.readOnly }
+
+        Task.detached {
+            do {
+                let message = try await FileRootedPutBack.run(
+                    source: source, manifest: snapshot, destinationURL: destinationURL,
+                    rwDomains: rwDomains, progress: progress)
+                await MainActor.run {
+                    putBackProgress = nil
+                    putBackStatus = message
+                }
+            } catch {
+                await MainActor.run {
+                    putBackProgress = nil
+                    putBackStatus = "Put Back failed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 
     private func mountNameBinding(_ row: PickerSource) -> Binding<String> {
