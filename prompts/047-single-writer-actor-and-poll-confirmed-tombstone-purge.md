@@ -1,11 +1,11 @@
 ---
 id: 047
 title: "Concurrent uploads within a single session can resurrect a committed delete with no external writer; fix by routing all repo writes/polls through one actor goroutine and purging tombstones only once a poll confirms them"
-status: fixed-pending-live-verification
+status: done
 priority: high
 type: bug
 created: 2026-08-16
-updated: 2026-08-16
+updated: 2026-08-31
 tags: [rebase, tombstone, concurrency, actor, snapshot-upload, data-loss]
 ---
 
@@ -178,12 +178,13 @@ extra synchronization):
       implementation found a wall-clock recency check structurally cannot
       provide (a stale second writer's commit has no bound on how late it
       can arrive).
-- [ ] Live-domain note (carried over from 046): continue treating any
-      delete performed in Finder on the live domain as unverified — this
-      has landed in `gokopiafp` and is green under `go test -race ./...`,
-      but has **not yet been deployed** to the running extension (`make app`
-      + reload; not done this session — see Implementation below) or
-      re-verified live via `actionaudit`.
+- [x] Live-domain note (carried over from 046): deployed live 2026-08-30
+      (069's rebuild+reload). Re-verified 2026-08-31 — not via `actionaudit`
+      (still can't get a lock on a live domain's `store.bbolt`, see the
+      Implementation note below) but via a full disposable-domain replication
+      of 046's precise two-writer mechanism against the running extension;
+      see [[project_046_second_writer_resurrection]]. Deletes on the live
+      domain are no longer treated as unverified.
 
 ## Notes
 
@@ -318,4 +319,7 @@ log noise, not resurrection risk). Regression test:
 `TestRenameTombstoneStopsCountingAsModifiedOnceCommitted`
 (`gokopiafp/store/store_test.go`), confirmed red against the pre-fix
 ordering before restoring the fix. `go test -race ./...` clean again after
-this fix; not yet redeployed as of this writing.
+this fix. **Redeployed 2026-08-30** (069's rebuild+reload) — confirmed
+present in the running build's source (`Record.Modified()`'s `Tombstone`
+check precedes the `Dirty || Base == nil` check, `gokopiafp/store/store.go`)
+during 2026-08-31's live verification of the rest of this issue.

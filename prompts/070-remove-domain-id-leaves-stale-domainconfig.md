@@ -91,3 +91,15 @@ exact same three stale IDs are still present in `DomainConfig`, alongside
 the one genuinely live `a` entry (`017E977D-...` at that time — confirmed
 against `fileproviderctl dump`'s obfuscated identifier). Nothing pruned
 them in the interim; still just cosmetic.
+
+**Drift cleared to zero 2026-08-31, as a side effect, not a fix.**
+[[project_046_second_writer_resurrection]]'s live replication needed both
+production domains taken fully offline; `--reset-domains` was used instead
+of `--remove-domain-id` (it enumerates only what `NSFileProviderManager`
+actually has registered, then wipes `DomainConfig` to `[]`), which
+incidentally removed all four accumulated stale `"a"` entries along with
+the two live ones. `DomainConfig` was down to zero stale entries
+immediately after. **This is not the fix** — `--remove-domain-id` itself is
+untouched and will start accumulating drift again the next time it (rather
+than `--reset-domains` or the UI's `removeDomain(_:)`) is used to quiesce a
+single domain. Root cause and task below are still open.

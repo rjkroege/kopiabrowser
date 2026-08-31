@@ -1,11 +1,11 @@
 ---
 id: 046
 title: "A genuinely-newer manifest from a second writer whose own copy predates a committed delete silently resurrects it"
-status: fixed-pending-live-verification
+status: done
 priority: high
 type: bug
 created: 2026-08-15
-updated: 2026-08-16
+updated: 2026-08-31
 tags: [rebase, tombstone, delete, resurrection, data-loss]
 ---
 
@@ -132,6 +132,28 @@ same as 034 got):
 	- the internal boltdb view of the tree. Call it M
 - conceptually... these are bit like git clones. Each one has a series of 
 versions. I.e. R1 R2 etc. where given any Ri, Rj, then j>i means Rj is newer.
+## Live verification (2026-08-31)
+
+Replicated the precise two-writer mechanism live — not just the simpler
+single-session case 047's Implementation section spot-checked on 08-16 —
+using the disposable `tools/testsnap.sh`/KopiaTest harness (production "a"
+and "Pictures" were taken fully offline for the duration, per this
+architecture's single shared repo config; see [[project_live_domain_topology]]
+for how that was done and restored):
+
+1. Deleted `media/photo-01.jpg` in the mounted KopiaTest domain (writer A);
+   committed as manifest `58b7ba29...`.
+2. Ran `kopia snapshot create` directly against the untouched on-disk `$SRC`
+   fixture (writer B, bypassing KopiaBrowser entirely) — produced manifest
+   `c4857c54...`, timestamped *after* the delete but built from content that
+   never saw it (root object identical to the pre-delete pristine manifest).
+3. Triggered a poll/rebase (`testsnap.sh refresh`).
+
+Result: the file stayed deleted. `os_log` showed `conflict.detected` for
+that exact item (`i35`) — delete-wins, matching the design. No resurrection.
+This closes the "broad delete-focused live re-check still outstanding" gap
+noted in [[project_046_second_writer_resurrection]].
+
 - fileprovider tells KopiaBrowser  about how the finder tree has changed
 	- move, delete, write events
 	- each such event has a corresponding Fi, Fi+1, Fi+2, 
