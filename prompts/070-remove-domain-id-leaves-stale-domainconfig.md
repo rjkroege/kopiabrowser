@@ -1,11 +1,11 @@
 ---
 id: 070
 title: "--remove-domain-id scripting hook unregisters from NSFileProviderManager but never prunes the matching DomainConfig entry"
-status: backlog
+status: done
 priority: low
 type: bug
 created: 2026-08-30
-updated: 2026-08-30
+updated: 2026-08-31
 tags: [domainconfig, scripting-hooks, cleanup]
 ---
 
@@ -103,3 +103,28 @@ immediately after. **This is not the fix** — `--remove-domain-id` itself is
 untouched and will start accumulating drift again the next time it (rather
 than `--reset-domains` or the UI's `removeDomain(_:)`) is used to quiesce a
 single domain. Root cause and task below are still open.
+
+**Fixed 2026-08-31** (`d67069d6`, done alongside
+[[071-domainmodel-stale-toggle-state]] under the same "notify running
+providers of config changes" umbrella): `--remove-domain-id`'s completion
+handler now calls `DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id
+!= identifier })` on success — identifier-based match, mirroring
+`removeDomain(_:)`. It also now gets 071's `.domainConfigChanged` broadcast
+for free, so a live `DomainModel` picks up the removal without needing a
+relaunch.
+
+Not done: the acceptance criterion asking to characterize
+`--reload-domains`/`reloadExtension`'s behavior against a stale/dead config
+entry was not chased — no longer directly relevant now that the stale-entry
+case this would trigger from doesn't accumulate, but still an open question
+if raised some other way (e.g. a domain removed by hand outside the app).
+Live-verified indirectly, not directly: this session's restart uncovered and
+fixed a *different*, pre-existing production drift (a domain present in
+`NSFileProviderManager` but missing from `DomainConfig`, from an unrelated
+stuck `--add-domain` invocation, not from `--remove-domain-id`) — the exact
+shape of drift this fix prevents, but not the same code path. The
+`--remove-domain-id` path itself was verified by code reading and the
+existing test suite (`make test-swift-app`, 26/26 green), not a fresh live
+`--remove-domain-id` + `--add-domain` repro cycle against a live domain — an
+unrelated-repo scratch/test domain repro was judged not worth the
+disruption today.

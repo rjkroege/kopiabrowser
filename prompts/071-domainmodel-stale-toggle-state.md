@@ -1,7 +1,7 @@
 ---
 id: 071
 title: "DomainModel.domains is captured once at construction and never re-synced, so an already-open window's source-toggle can show a mounted domain as off"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-08-31
@@ -123,3 +123,31 @@ normal UI interaction (not just the CLI scripting hooks) and its outcome —
 an accidental duplicate read-write domain for a source that already has
 one — is a plausible contributor to the very ID-churn pattern
 [[project_live_domain_topology]] already tracks as a live nuisance.
+
+**Fixed 2026-08-31** (`d67069d6`, alongside [[070]]): `DomainConfig.saveAll`
+now posts a `.domainConfigChanged` notification on every persist; `DomainModel`
+observes it, plus `NSApplication.didBecomeActiveNotification` as a foreground
+fallback, and resyncs `domains = DomainConfig.loadAll()` on either — the first
+"candidates, roughly in order of simplicity" bullet, not the
+`UserDefaults`-observer or scripting-hook-reuse alternatives. Chosen because
+`DomainConfig.saveAll` is already the one place every add/remove path (UI and
+every scripting hook) funnels through, so it's a single choke point rather
+than a new subsystem. `addDomain` also gained the idempotency guard the task
+asked for at minimum: rejects a duplicate `(source, readOnly,
+pinnedManifestID)` triple instead of registering a second domain, with a
+status-message no-op instead.
+
+Live-verified 2026-08-31, but via full app restarts, not an in-window
+external-change repro: this session's restart (see [[070]]'s closing note)
+surfaced a real production gap where `DomainConfig` had lost the live "a"
+domain entirely; after reconciling it and restarting, both domains'
+toggles displayed correctly. The acceptance criterion's specific claim — an
+*already-open* window self-healing via the notification/foreground path
+*without* a relaunch — was not separately exercised live this session (would
+need an external change landing while a window stays open, e.g. via
+`--add-test-domain`'s isolated KopiaTest fixture; not attempted today to
+avoid further disruption to the two live production domains). Verified
+instead by code reading (the observer closures are unconditional and
+reachable) and `make test-swift-app` (26/26 green, no new dedicated test for
+the observer or the duplicate-add guard — worth adding if this area gets
+touched again).
