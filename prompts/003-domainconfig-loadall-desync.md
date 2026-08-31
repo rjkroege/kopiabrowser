@@ -1,11 +1,11 @@
 ---
 id: 003
 title: "DomainConfig.loadAll() desync, root cause unknown"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-07-31
-updated: 2026-08-30
+updated: 2026-08-31
 tags: [domainconfig, filesystem-persistence]
 ---
 
@@ -56,3 +56,46 @@ Unresolved as of 2026-08-12. No repro steps beyond "found empty, unclear
 why" — treat any future sighting as a chance to gather the missing evidence
 (what ran immediately before, unified log around the `saveAll`/plist-write
 time).
+
+**Closed 2026-08-31** via the acceptance criteria's OR clause — instrumentation
+landed, not a root-cause finding. Root cause of the original 2026-07-31 empty
+finding is still genuinely unknown; nothing here explains that specific past
+occurrence.
+
+- `DomainConfig.saveAll` (`app/Shared/SharedConstants.swift`) gained an
+  `intentionalClear: Bool = false` parameter. Any call that clears a
+  previously non-empty `domains` key without it set now logs at `.fault`
+  with a full `Thread.callStackSymbols` trace via a dedicated `Logger`
+  (subsystem `org.liqui.kopiabrowser`, category `domainconfig`), plus fires a
+  new `DomainConfig.onUnexpectedClear` closure (nil in production) so tests
+  can observe the same event synchronously without `OSLogStore`. The next
+  occurrence — whatever its actual mechanism — will leave a stack trace
+  identifying which call site did it, rather than being silently discovered
+  empty.
+- The only call site that legitimately wipes everything —
+  `KopiaBrowserApp.swift`'s `--reset-domains` scripting hook — now passes
+  `intentionalClear: true` and is exempted from the log/hook. Every other
+  call site (`DomainModel.addDomain`/`removeDomain`/`removeDomains`,
+  `--remove-domain-id`) is left unmarked on purpose: a legitimate
+  last-domain removal through those paths *will* still log, but the stack
+  trace itself (naming `DomainModel.removeDomain`, say) is what lets a
+  future reader tell "expected" from "mystery" — the point was evidence, not
+  a perfect true/false classification.
+- The call-site audit the original task asked for is now a standing
+  regression test (`testEveryDomainConfigSaveAllCallSiteInProductionCodeIsAccountedFor`,
+  `app/KopiaExtensionTests/SharedConstantsTests.swift`) instead of a one-time
+  read: it scans `app/` for every `DomainConfig.saveAll(` call site outside
+  `*Tests/` directories and fails if one appears outside the known
+  allowlist (`DomainModel.swift`, `KopiaBrowserApp.swift`) — this is exactly
+  how [[070-remove-domain-id-leaves-stale-domainconfig]] found the fourth,
+  previously-unaudited path; a fifth won't go unnoticed the same way again.
+- Two more tests (`testSaveAllLogsUnexpectedClearWhenNonEmptyStoreGoesEmptyWithoutIntentionalClear`,
+  `testSaveAllIntentionalClearSuppressesTheUnexpectedClearHook`, same file)
+  verify the guard actually fires/suppresses correctly.
+- All three new tests pass; full suites green (`make test-swift` 110/110,
+  `make test-swift-app` 26/26) — no regression to the three legitimate call
+  sites, satisfying the second acceptance criterion.
+- Still open, informally: whether this shares a cause with
+  [[002-test-suite-clobbered-shared-kopia-config]]. No new evidence either
+  way; re-open or file fresh if a future occurrence's stack trace suggests a
+  link.

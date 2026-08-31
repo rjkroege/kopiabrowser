@@ -35,7 +35,7 @@ struct KopiaBrowserApp: App {
                 for domain in domains {
                     NSFileProviderManager.remove(domain) { _ in }
                 }
-                DomainConfig.saveAll([])
+                DomainConfig.saveAll([], intentionalClear: true)
             }
         }
 

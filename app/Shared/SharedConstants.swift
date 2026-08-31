@@ -3,6 +3,7 @@
 // read (prompts/design.md §4, §8).
 
 import Foundation
+import os
 
 public enum Shared {
     /// The App Group container shared by app and extension. Team-prefixed
@@ -130,7 +131,33 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
         return configs
     }
 
-    public static func saveAll(_ configs: [DomainConfig]) {
+    private static let log = Logger(subsystem: "org.liqui.kopiabrowser", category: "domainconfig")
+
+    /// Test hook (prompts/003): fires synchronously, with the same stack trace
+    /// as the unified-log write below, whenever `saveAll` is about to clear a
+    /// previously non-empty `domains` key without `intentionalClear`. Nil in
+    /// production — the `.fault` log entry is the persistent record; this
+    /// closure just lets a test observe the same event without needing
+    /// `OSLogStore`.
+    public static var onUnexpectedClear: ((_ stack: [String]) -> Void)?
+
+    /// - Parameter intentionalClear: set by a caller that means to wipe every
+    ///   domain on purpose (currently only `--reset-domains`). Any other call
+    ///   that clears a previously non-empty store is logged at `.fault` with a
+    ///   stack trace instead of silently succeeding, so a future recurrence of
+    ///   [[003-domainconfig-loadall-desync]] (`domains` found unexpectedly
+    ///   empty, cause unknown) leaves evidence of who did it instead of just
+    ///   being discovered empty after the fact. Legitimate user-driven removals
+    ///   (e.g. `removeDomain` on someone's last domain) still log — the stack
+    ///   trace is what tells a reader "expected" from "mystery", not the mere
+    ///   presence of the entry.
+    public static func saveAll(_ configs: [DomainConfig], intentionalClear: Bool = false) {
+        if configs.isEmpty, !intentionalClear, !loadAll().isEmpty {
+            let stack = Thread.callStackSymbols
+            log.fault("saveAll: clearing a non-empty domains key without intentionalClear:\n\(stack.joined(separator: "\n"), privacy: .public)")
+            onUnexpectedClear?(stack)
+        }
+
         if let data = try? JSONEncoder().encode(configs) {
             Shared.defaults.set(data, forKey: Shared.domainsKey)
         }

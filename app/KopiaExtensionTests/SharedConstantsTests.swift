@@ -46,6 +46,78 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertNil(DomainConfig.find(id: "no-such-id-\(UUID().uuidString)"))
     }
 
+    // MARK: saveAll unexpected-clear guard (prompts/003)
+
+    func testSaveAllLogsUnexpectedClearWhenNonEmptyStoreGoesEmptyWithoutIntentionalClear() {
+        let id = "sharedconstants-clear-test-\(UUID().uuidString)"
+        DomainConfig.saveAll([DomainConfig(id: id, displayName: "Test", source: "test@x:/y")])
+
+        var capturedStack: [String]?
+        DomainConfig.onUnexpectedClear = { capturedStack = $0 }
+        defer {
+            DomainConfig.onUnexpectedClear = nil
+            // Leave the suite empty again without re-tripping the guard.
+            DomainConfig.saveAll([], intentionalClear: true)
+        }
+
+        DomainConfig.saveAll([]) // no intentionalClear — the mystery-clear shape prompts/003 describes
+
+        XCTAssertNotNil(capturedStack, "clearing a non-empty store without intentionalClear should fire the hook")
+        XCTAssertFalse(capturedStack?.isEmpty ?? true, "the hook should carry a non-trivial stack trace")
+    }
+
+    func testSaveAllIntentionalClearSuppressesTheUnexpectedClearHook() {
+        let id = "sharedconstants-clear-test-\(UUID().uuidString)"
+        DomainConfig.saveAll([DomainConfig(id: id, displayName: "Test", source: "test@x:/y")])
+
+        var fired = false
+        DomainConfig.onUnexpectedClear = { _ in fired = true }
+        defer { DomainConfig.onUnexpectedClear = nil }
+
+        DomainConfig.saveAll([], intentionalClear: true) // the known --reset-domains shape
+
+        XCTAssertFalse(fired, "the known-intentional reset path (--reset-domains) must not be flagged as a mystery clear")
+    }
+
+    func testEveryDomainConfigSaveAllCallSiteInProductionCodeIsAccountedFor() {
+        // Regression guard for prompts/003: the original audit found three call
+        // sites in DomainModel.swift plus the --reset-domains scripting hook in
+        // KopiaBrowserApp.swift; prompts/070 later found a *fourth*, unaudited
+        // removal path (--remove-domain-id) that the original audit missed
+        // entirely. This makes that audit permanent instead of one-time: a new
+        // saveAll call site anywhere in production code must be added here
+        // deliberately, after checking whether it can ever clear a non-empty
+        // store outside a deliberate, user-visible action.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // KopiaExtensionTests
+            .deletingLastPathComponent() // app
+            .deletingLastPathComponent() // repo root
+        let appRoot = repoRoot.appendingPathComponent("app")
+
+        let knownCallSites: Set<String> = [
+            "app/KopiaBrowser/DomainModel.swift",
+            "app/KopiaBrowser/KopiaBrowserApp.swift",
+        ]
+
+        var found: Set<String> = []
+        let enumerator = FileManager.default.enumerator(
+            at: appRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift", !url.path.contains("Tests/") else { continue }
+            guard let contents = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            if contents.contains("DomainConfig.saveAll(") {
+                found.insert(url.path.replacingOccurrences(of: repoRoot.path + "/", with: ""))
+            }
+        }
+
+        XCTAssertEqual(found, knownCallSites, """
+            A DomainConfig.saveAll call site appeared outside the audited set — \
+            difference: \(found.symmetricDifference(knownCallSites)). Audit it per \
+            prompts/003 (can it ever write an empty array outside a deliberate, \
+            user-visible clear?), then add it to knownCallSites here.
+            """)
+    }
+
     // MARK: Shared path helpers
 
     func testStateDirIncludesDomainsAndDomainID() {
