@@ -91,6 +91,13 @@ public enum Shared {
     public static let putBackServiceName = "org.liqui.kopiabrowser.service.putback"
 }
 
+extension Notification.Name {
+    /// Posted whenever `DomainConfig.saveAll` persists a change, so any live
+    /// `DomainModel` — including one in another process, or a throwaway
+    /// instance a scripting hook constructed — can resync (prompts/071).
+    public static let domainConfigChanged = Notification.Name("org.liqui.kopiabrowser.domainConfigChanged")
+}
+
 /// One FileProvider domain ↔ one (repository, snapshot source) pair.
 public struct DomainConfig: Codable, Identifiable, Equatable {
     public var id: String
@@ -127,6 +134,7 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
         if let data = try? JSONEncoder().encode(configs) {
             Shared.defaults.set(data, forKey: Shared.domainsKey)
         }
+        NotificationCenter.default.post(name: .domainConfigChanged, object: nil)
     }
 
     public static func find(id: String) -> DomainConfig? {

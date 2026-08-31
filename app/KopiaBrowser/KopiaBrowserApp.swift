@@ -61,6 +61,11 @@ struct KopiaBrowserApp: App {
                     appLog.error("remove-domain-id \(identifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 } else {
                     appLog.info("remove-domain-id \(identifier, privacy: .public) succeeded")
+                    // prompts/070: mirror removeDomain(_:)'s completion-handler
+                    // logic so this raw-identifier path doesn't leave a stale
+                    // DomainConfig entry behind — identifier-based match since
+                    // --remove-domain-id takes a raw identifier, not a config.
+                    DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != identifier })
                 }
             }
         }

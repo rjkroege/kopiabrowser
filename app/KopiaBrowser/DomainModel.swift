@@ -2,6 +2,7 @@
 // (repository, source) pair; configs persist in the app-group defaults so
 // the extension can find its repository settings.
 
+import AppKit
 import FileProvider
 import Foundation
 import KopiaExtension
@@ -24,6 +25,12 @@ final class DomainModel: ObservableObject {
         var stage: String
         let requestId: String
     }
+
+    /// Tokens for the resync observers registered in `init` (prompts/071):
+    /// removed in `deinit` so the throwaway `DomainModel()` instances the
+    /// scripting hooks construct don't leak an observer per process launch.
+    private var domainConfigObserver: NSObjectProtocol?
+    private var didBecomeActiveObserver: NSObjectProtocol?
 
     init() {
         // Capture the Go archive's stderr (connection diagnostics, panics) into
@@ -50,6 +57,27 @@ final class DomainModel: ObservableObject {
             Task { @MainActor in self?.handleConnectEvent(json) }
         }
         KopiaFFI.installEventCallback()
+
+        // Resync `domains` from persisted DomainConfig whenever it changes
+        // out from under this instance — another window's DomainModel, a
+        // scripting hook's throwaway DomainModel in the same process, or (via
+        // the foreground fallback) a scripting hook that ran in a separate
+        // process launch (prompts/071).
+        domainConfigObserver = NotificationCenter.default.addObserver(
+            forName: .domainConfigChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.domains = DomainConfig.loadAll()
+        }
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.domains = DomainConfig.loadAll()
+        }
+    }
+
+    deinit {
+        if let domainConfigObserver { NotificationCenter.default.removeObserver(domainConfigObserver) }
+        if let didBecomeActiveObserver { NotificationCenter.default.removeObserver(didBecomeActiveObserver) }
     }
 
     private func handleConnectEvent(_ json: String) {
@@ -461,6 +489,18 @@ final class DomainModel: ObservableObject {
     // MARK: domains
 
     func addDomain(displayName: String, source: String, readOnly: Bool, pinnedManifestID: String? = nil) {
+        // Idempotency guard (prompts/071): a stale toggle in SnapshotPickerView
+        // can turn "on" a row that already has a matching domain (e.g. added by
+        // a scripting hook this instance hasn't heard about yet); without this,
+        // that produces a second, duplicate domain for the same source instead
+        // of a no-op.
+        guard !domains.contains(where: {
+            $0.source == source && $0.readOnly == readOnly && $0.pinnedManifestID == pinnedManifestID
+        }) else {
+            statusMessage = "\(displayName) is already mounted for this source"
+            return
+        }
+
         let config = DomainConfig(displayName: displayName, source: source, readOnly: readOnly,
                                   pinnedManifestID: pinnedManifestID)
         let domain = NSFileProviderDomain(
