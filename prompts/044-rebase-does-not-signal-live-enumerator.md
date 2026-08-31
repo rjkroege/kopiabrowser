@@ -1,7 +1,7 @@
 ---
 id: 044
 title: "rebaseToLatest never signals FileProvider's per-container enumerator: externally-added content stays invisible in the live Finder view even after the store registers it correctly"
-status: fixed
+status: done
 priority: high
 type: bug
 created: 2026-08-14
