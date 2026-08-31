@@ -1,11 +1,11 @@
 ---
 id: 044
 title: "rebaseToLatest never signals FileProvider's per-container enumerator: externally-added content stays invisible in the live Finder view even after the store registers it correctly"
-status: backlog
+status: fixed
 priority: high
 type: bug
 created: 2026-08-14
-updated: 2026-08-14
+updated: 2026-08-30
 tags: [rebase, fileprovider, signalEnumerator, staleness]
 ---
 
@@ -86,32 +86,92 @@ acceptable way to even test a hypothesis here, let alone a real fix. The
 verify with `fileproviderctl dump` before relying on it for anything on a
 live personal-data domain.
 
-## Task — not started
+## Task — fixed in code 2026-08-15, live verification still outstanding
 
-- Confirm exactly what NSFileProviderManager API is needed to signal a
-  specific container (`signalEnumerator(for: NSFileProviderItemIdentifier,
-  completionHandler:)` against `_people`'s own identifier, most likely) and
-  wire it into `rebaseToLatest`'s result handling — likely alongside (or
-  instead of) the existing `.workingSet` signal, scoped to the parent
-  directories of `res.Updated`/`res.Added` items (probably de-duplicated:
-  one signal per distinct changed container, not per item).
-- Reproduce this safely first: use the P0 test repository
-  (`tools/mkrepo.sh`, `testSource`/`testRepoDir` — the fixture
-  `gokopiafp/kopiafp_test.go`'s `openTestRepo` already uses) or a disposable
-  `--add-test-domain`, never the live production domain, to drive an
-  external snapshot addition through `rebaseToLatest` and confirm today's
-  behavior (store updates, live enumeration doesn't) before and after a fix.
-- Decide whether the fix belongs in Go (`gokopiafp/session`, exposed through
-  the FFI as a new signal/callback the Swift side already polls) or in
-  Swift (`Extension.swift`, reacting to the existing `didUpdate`/stats event
-  stream) — whichever avoids adding a new FFI surface if the existing event
-  channel already carries enough information.
-- Once a fix lands, re-verify live: does `pim/_people` (still short 3
-  children as of this issue's filing) pick up `alice`/`carol`/
-  `random-contacts` without a restart?
+Landed in `972fd8e3` ("gokopiafp+app: signal FileProvider's per-container
+enumerator on rebase (issue 044)"):
+
+- `gokopiafp/rebase.go`: `Rebase` now computes and returns
+  `RebaseResult.TouchedContainers` — the live-tree directory IDs whose
+  listing actually changed (child added/removed/updated), de-duplicated.
+- `gokopiafp/session/session.go` + `snapshots.go`: `rebaseToLatest` calls
+  `s.markContainersTouched(res.TouchedContainers...)`; `workingSetChanges`
+  drains them into `WorkingSetChanges.TouchedContainers`, carried over the
+  existing `workingset.changes` FFI op (no new FFI surface needed — this
+  answers the Task's open "Go vs Swift" question: threaded through the
+  event channel Swift already polls).
+- `app/KopiaExtension/Enumerator.swift:102-111`:
+  `WorkingSetEnumerator.enumerateChanges` calls
+  `NSFileProviderManager(for:).signalEnumerator(for: DomainSession.fpID(id))`
+  once per touched container, alongside (not instead of) the existing
+  `.workingSet` signal.
+- Reproduced and covered against the real P0 fixture, not the live domain:
+  `gokopiafp/session/touched_containers_test.go` (end-to-end through the
+  exact JSON boundary Swift decodes) and `rebase_dirty_sibling_test.go`
+  (a locally-dirty sibling doesn't suppress the signal for an unrelated
+  external addition in the same directory).
+
+**Live-verified 2026-08-30.** Domain ID re-resolved fresh
+(`017E977D-2734-4082-8631-F796EF9A70A0` — the old ID from this issue's
+filing had churned, as [[project_live_domain_topology]] warned it would;
+confirmed against `fileproviderctl dump`'s obfuscated identifier, not
+assumed). Confirmed the *running* `KopiaExtension.framework` (built
+2026-08-30 06:53, currently loaded by both live `Provider.appex` processes)
+actually contains the fix (`strings` showed `markContainersTouched`,
+`drainContainersTouched`, and the exact log format string
+`"workingSet.changes: signaling %ld touched container(s)"`) before trusting
+any live behavior to it.
+
+Baseline: `pim/_people` still showed exactly the same 5 children as at this
+issue's original filing (`bob`/`imessages`/`oscar`/`parents`/`sybil`,
+still missing `alice`/`carol`/`random-contacts` — that specific historical
+gap is unrelated to this fix and was not separately investigated here).
+Attached `log stream` (category `extension`) and a `tail -f` on the Go
+stats log *before* any change, per the runbook's "log show gotcha" (a
+post-hoc `log show` can silently drop lines under volume).
+
+A genuine external addition landed at the source (not synthetically driven
+through the local `kopia` CLI against the production repo, which
+[[always.md]] restricts to read-only inquiry — `/a` is independently
+written by other real tools per prompts/045, so a natural external change
+was simply waited for). The next scheduled poll caught it cleanly:
+
+```
+stats poll {"count":36,"added":1,"removed":1,...,"base":"ecfe2813...","latest":"2a7bad77..."}
+stats rebase {"prevManifest":"ecfe2813...","manifest":"2a7bad77...","updated":2,"added":1,"removed":0,"conflicts":0}
+workingSet.changes: +3 -0
+workingSet.changes: signaling 3 touched container(s)
+```
+
+Immediately after, `ls -a` on the live mount's `pim/_people` showed the new
+`puddle.md` — appeared with **zero** restart or manual "Reload Extension",
+and `fileproviderctl dump` confirmed `stream reset: no` across all three
+domains' reconciliation entries at the time. This is the exact acceptance
+criterion from this issue's Task section, satisfied end-to-end on the real
+production domain, not just the P0 fixture.
+
+Reconfirmed along the way, already known (`cmd/actionaudit/main.go:403-409`
+and its `TestLoadItemsReturnsPromptlyAgainstALiveWriteLock` regression test
+already document and handle this — not a new finding): **`kvdump` cannot
+read a live domain's `store.bbolt` while the domain is actively mounted**
+— `session/store.go` opens it with an exclusive (non-`ReadOnly`)
+`bolt.Options{Timeout: 5*time.Second}` for the entire life of the session,
+so a concurrent `ReadOnly` open just times out with an error rather than
+hanging. `kvdump` itself has no such `Timeout` guard (`cmd/kvdump/main.go`
+passes a plain 3s `Timeout`, same posture, so it also fails fast rather
+than hangs — it simply cannot succeed while the domain is live either way).
+Confirms the store side of a live investigation has to go through the
+extension's own stats log (`rebase`/`poll` events already carry
+`updated`/`added`/`removed` counts) rather than `kvdump`, for as long as
+the domain stays mounted.
 
 ## Notes
 
+- The unconfirmed questions from the original filing (whether `.workingSet`
+  signaling has any incidental effect on live re-enumeration; whether some
+  other background trigger would eventually catch this up) were never
+  separately resolved — the fix sidesteps them by signaling the specific
+  container explicitly rather than relying on either.
 - Independent of [[042-kopia-paths-diff-pim-divergence-not-staleness]]'s own
   fix (the `rebaseDir` `AdvanceBase`-ordering correction, done): that fix
   makes `store.bbolt`'s own bookkeeping self-healing under interruption, but

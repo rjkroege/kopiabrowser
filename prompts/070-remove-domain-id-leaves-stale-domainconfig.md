@@ -84,3 +84,10 @@ machine's `DomainConfig` as of 2026-08-30 (`displayName:"a"`, ids
 long-gone domains). Safe to leave; clean up via the app's own domain
 list UI (its remove button uses the config-aware path) next time it's
 open, or when fixing this issue.
+
+Re-observed unchanged later the same day (2026-08-30, during
+[[044-rebase-does-not-signal-live-enumerator]]'s live verification): the
+exact same three stale IDs are still present in `DomainConfig`, alongside
+the one genuinely live `a` entry (`017E977D-...` at that time — confirmed
+against `fileproviderctl dump`'s obfuscated identifier). Nothing pruned
+them in the interim; still just cosmetic.
