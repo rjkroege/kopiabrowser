@@ -1,11 +1,11 @@
 ---
 id: 060
 title: "Document UI<->extension state communication; root-cause why the freshly-added \"kopiaindexer\" domain never produced a working mount"
-status: backlog
+status: done
 priority: high
 type: bug
 created: 2026-08-27
-updated: 2026-08-27
+updated: 2026-08-31
 tags: [fileproviderd, domain-model, reconciliation, picker, process-hygiene]
 ---
 
@@ -59,6 +59,8 @@ container, each read independently and on its own schedule:
    is no mechanism for a *running* `Extension`/`DomainSession` instance to
    learn that its own config changed after it opened (readOnly flip,
    pinnedManifestID, displayName) — it would need to be re-opened.
+   (Re-verified 2026-08-31: `app/KopiaExtension/DomainSession.swift:70`,
+   line drifted by 3 from the original `:67` citation but same call.)
 2. **The kopia config + cache + credentials, also in the App Group
    container** (`Shared.kopiaConfigPath`, `kopia/cache/`,
    `credentials/<account>` — runbook §1). Same pattern: the app writes
@@ -187,37 +189,94 @@ that touches the live domain.
 - [ ] Decide and implement the product answer to Finding 1's open question
       (filter file-rooted sources out of discovery, or make them browsable
       some other way) — not attempted in this issue, which is diagnosis +
-      tracking only.
-- [ ] Write a short section into `runbook.md` (or expand §0) warning that
+      tracking only. **Decided and deferred 2026-08-27→filed as
+      `prompts/061-single-file-source-put-back-workaround.md`** (distinct
+      picker icon + direct "Put Back" to a chosen destination); 061 is its
+      own tracked issue, still `status: backlog` as of 2026-08-31 —
+      implementation is out of scope for this issue.
+- [x] Write a short section into `runbook.md` (or expand §0) warning that
       running any `xcodebuild test` scheme with a `TEST_HOST` (i.e.
       `test-swift-app`) while a real domain is live risks exactly Finding
       2's process-identity confusion, and how to check for it
       (`fileproviderctl dump <domain>`, look at the `alive (<pid>) via
       ExtensionKit` line's PID, `ps -p` it, confirm the path is
       `app/build/Debug` or `.../Release`, not `DerivedData`).
-- [ ] Once confirmed safe (user's call, live domain), correct Finding 2 via
+      Done via `prompts/062`'s 2026-08-27 session — see `runbook.md`
+      lines 78-101 ("Gotcha: reload can silently keep serving a stale
+      build...").
+- [x] Once confirmed safe (user's call, live domain), correct Finding 2 via
       the graceful path (quit app, relaunch intended build, Reload
       Extension) and re-verify via `fileproviderctl dump` that the `alive`
-      PID's path is the intended one.
-- [ ] Long-run watch on `Archive`'s 51,800-entry reconciliation state,
-      per `skills-reconciliation-monitoring.md`'s pattern, to establish
-      whether it drains, holds flat, or grows — feeds the Finding 2
-      resolution above (want a clean baseline read on the *intended* build
-      before concluding anything about the 51,800 number itself, since
-      right now it's a reading from the wrong binary).
+      PID's path is the intended one. Self-resolved by ordinary
+      subsequent rebuild/reload cycles (047's 2026-08-30 deploy, 065's
+      2026-08-30 fix deploy) rather than a dedicated corrective step under
+      this issue — re-verified live 2026-08-31, see Resolution below.
+- [x] Long-run watch on `Archive`'s 51,800-entry reconciliation state —
+      superseded: that reading was from the stray DerivedData binary
+      (Finding 2). The domain (renamed "a" since) has been through
+      multiple full rebuild/redeploy/offline-backup cycles since
+      (047 on 2026-08-30, a full offline/backup cycle on 2026-08-31 for
+      046's live two-writer replication test) and reads a flat, healthy
+      15-entry reconciliation on the intended binary as of 2026-08-31 (see
+      Resolution) — no multi-hour watch re-run under this issue; the
+      "clean baseline read on the intended build" this task wanted is now
+      in hand.
 
 ## Acceptance criteria
 
-- [ ] This file's "How the UI and extension communicate domain state today"
+- [x] This file's "How the UI and extension communicate domain state today"
       section is accurate against current code (re-verify file:line
       citations before relying on them elsewhere — written same-day).
-- [ ] The file-rooted-source product decision (Finding 1) is made and
+      Re-verified 2026-08-31: one citation had drifted
+      (`DomainSession.swift:67`→`:70`, corrected above), the
+      `gokopiafp/kopiafp.go:226-234` citation still exact. The Notes
+      section's picker-drift claim needed a correction, added above,
+      pointing at `prompts/071`.
+- [x] The file-rooted-source product decision (Finding 1) is made and
       either implemented or explicitly deferred with a reason, not left
       silently broken the way it is today (a permanent throttle-retry loop
-      with no user-visible explanation).
-- [ ] `fileproviderctl dump` on `Archive` shows the `alive (<pid>)` line's
+      with no user-visible explanation). Deferred to `prompts/061`, which
+      exists and is tracked (still unimplemented).
+- [x] `fileproviderctl dump` on `Archive` shows the `alive (<pid>)` line's
       PID resolving to `app/build/Debug/Provider.appex` or
       `app/build/Release/Provider.appex`, not a `DerivedData` path.
+      Confirmed 2026-08-31, see Resolution.
+
+## Resolution (2026-08-31)
+
+Closed out the three remaining Task items via live re-verification, no code
+change needed for Findings 2/docs; Finding 1's fix is intentionally
+deferred to `prompts/061`.
+
+- **Communication doc (acceptance criterion 1)**: re-checked every
+  file:line citation against current code. Only
+  `app/KopiaExtension/DomainSession.swift`'s `open` had drifted (line 67 →
+  70, ordinary code churn, same call). `gokopiafp/kopiafp.go:226-234`
+  still matches exactly — `readDirWith`'s non-directory-root rejection is
+  unchanged, so Finding 1's root cause is still live in the code (expected;
+  061 hasn't landed yet). Found and fixed one stale general claim in Notes
+  (picker toggle drift — see correction above, `prompts/071`).
+- **Finding 2 (process identity)**: current live domains, checked via
+  `ps aux` and `fileproviderctl dump <uuid>` (wrapped-timeout pattern,
+  `skills-reconciliation-monitoring.md`):
+  - `"a"` (renamed from `Archive`, UUID `C700CB8C-8DF4-4D46-91CE-A8217A4C8445`):
+    alive PID 69024 → `/Users/rjkroege/tools/kopiabrowser/app/build/Debug/
+    KopiaBrowser.app/Contents/PlugIns/Provider.appex/Contents/MacOS/Provider`.
+    `stream reset: no`, reconciliation flat at 15 entries.
+  - `"Pictures"` (UUID `4B496FEF-E4A3-46C4-A718-EAAF80828F55`): alive PID
+    74938 → same `app/build/Debug/Provider.appex` path. `stream reset: no`,
+    reconciliation flat at 8 entries.
+  Both resolve to the intended `app/build/Debug` binary, neither to
+  DerivedData. The 2026-08-27 stray-binary state no longer exists — it was
+  superseded by ordinary rebuild/reload activity across 047 and 065's
+  sessions (2026-08-30), not a dedicated fix under this issue.
+- **Finding 1 (file-rooted source)**: decision (distinct picker treatment +
+  direct put-back, not a discovery filter or a pseudo-directory hack) was
+  already made 2026-08-27 and filed as `prompts/061`. Implementation stays
+  out of scope here; 061 remains backlog.
+
+Remaining open work from this issue lives entirely in `prompts/061`
+(Finding 1's fix). This file is closed.
 
 ## Notes
 
@@ -233,6 +292,17 @@ that touches the live domain.
   domains' toggle-relevant fields matched. The gap this issue is about is
   entirely on the *extension* side (Finding 1) and the *which-binary-runs*
   side (Finding 2), not the picker's own state rendering.
+  **Correction (2026-08-31):** the "cannot drift" claim above was only
+  true for the single-`DomainModel`-instance case checked at the time.
+  `prompts/071-domainmodel-stale-toggle-state.md` (filed 2026-08-31) found
+  a real drift path: `DomainModel.domains` is read once at
+  `@Published var domains: [DomainConfig] = DomainConfig.loadAll()`
+  construction and never re-synced, so a second writer (a CLI scripting
+  hook's own throwaway `DomainModel()`, or in principle a second window)
+  can change persisted `DomainConfig` state that an already-open window's
+  toggle keeps rendering stale until relaunch — and flipping the stale
+  toggle back "on" creates a duplicate domain. Not a contradiction of the
+  single-instance check above, but the general claim needed this caveat.
 - Related but distinct from `prompts/046`/`047` (delete-resurrection races)
   and `prompts/053` (EISDIR retry storm) — same *family* of symptom
   (permanent throttled retry loop from a classification the Go/Swift error
