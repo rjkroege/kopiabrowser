@@ -31,6 +31,42 @@ private final class EnumerationObserverSpy: NSObject, NSFileProviderEnumerationO
     }
 }
 
+/// Distinct from `EnumerationObserverSpy` rather than a settable property on
+/// it: an `@objc optional` protocol member's presence is fixed by whether the
+/// concrete class implements it at all (`respondsToSelector`), not by any
+/// runtime flag — `EnumerationObserverSpy` deliberately omits
+/// `suggestedPageSize` so existing tests keep exercising the "observer
+/// doesn't implement it" fallback path (prompts/073's `defaultPageSize`).
+/// This subclass exists only for the "honors a real suggestedPageSize" test.
+private final class PagedEnumerationObserverSpy: NSObject, NSFileProviderEnumerationObserver {
+    var enumerated: [NSFileProviderItem] = []
+    var finishedPage: NSFileProviderPage??
+    var error: Error?
+    var didEnumerateCallCounts: [Int] = []
+    let suggestedPageSize: Int
+    let expectation: XCTestExpectation
+
+    init(_ expectation: XCTestExpectation, suggestedPageSize: Int) {
+        self.expectation = expectation
+        self.suggestedPageSize = suggestedPageSize
+    }
+
+    func didEnumerate(_ updatedItems: [NSFileProviderItem]) {
+        enumerated += updatedItems
+        didEnumerateCallCounts.append(updatedItems.count)
+    }
+
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?) {
+        finishedPage = .some(nextPage)
+        expectation.fulfill()
+    }
+
+    func finishEnumeratingWithError(_ error: Error) {
+        self.error = error
+        expectation.fulfill()
+    }
+}
+
 private final class ChangeObserverSpy: NSObject, NSFileProviderChangeObserver {
     var updated: [NSFileProviderItem] = []
     var deletedIdentifiers: [NSFileProviderItemIdentifier] = []
@@ -107,26 +143,26 @@ final class EnumeratorTests: XCTestCase {
     // MARK: Pagination (prompts/073)
 
     func testEnumerationPagingSlicesAndComputesNextPage() {
-        let items = Array(0..<(DirectoryEnumerator.maxPageSize * 2 + 5))
+        let items = Array(0..<(DirectoryEnumerator.defaultPageSize * 2 + 5))
 
-        let (page1, next1) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.maxPageSize)
-        XCTAssertEqual(page1.count, DirectoryEnumerator.maxPageSize)
-        XCTAssertEqual(Array(page1), Array(0..<DirectoryEnumerator.maxPageSize))
+        let (page1, next1) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.defaultPageSize)
+        XCTAssertEqual(page1.count, DirectoryEnumerator.defaultPageSize)
+        XCTAssertEqual(Array(page1), Array(0..<DirectoryEnumerator.defaultPageSize))
         guard let next1 else { return XCTFail("expected a next page after the first full page") }
 
-        let (page2, next2) = EnumerationPaging.page(items, from: next1, pageSize: DirectoryEnumerator.maxPageSize)
-        XCTAssertEqual(page2.count, DirectoryEnumerator.maxPageSize)
-        XCTAssertEqual(Array(page2), Array(DirectoryEnumerator.maxPageSize..<(DirectoryEnumerator.maxPageSize * 2)))
+        let (page2, next2) = EnumerationPaging.page(items, from: next1, pageSize: DirectoryEnumerator.defaultPageSize)
+        XCTAssertEqual(page2.count, DirectoryEnumerator.defaultPageSize)
+        XCTAssertEqual(Array(page2), Array(DirectoryEnumerator.defaultPageSize..<(DirectoryEnumerator.defaultPageSize * 2)))
         guard let next2 else { return XCTFail("expected a next page after the second full page") }
 
-        let (page3, next3) = EnumerationPaging.page(items, from: next2, pageSize: DirectoryEnumerator.maxPageSize)
-        XCTAssertEqual(Array(page3), Array((DirectoryEnumerator.maxPageSize * 2)..<items.count))
+        let (page3, next3) = EnumerationPaging.page(items, from: next2, pageSize: DirectoryEnumerator.defaultPageSize)
+        XCTAssertEqual(Array(page3), Array((DirectoryEnumerator.defaultPageSize * 2)..<items.count))
         XCTAssertNil(next3, "the final, partial page must report no further continuation")
     }
 
     func testEnumerationPagingSmallerThanOnePageReturnsEverythingWithNilNextPage() {
         let items = Array(0..<10)
-        let (chunk, next) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.maxPageSize)
+        let (chunk, next) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.defaultPageSize)
         XCTAssertEqual(Array(chunk), items)
         XCTAssertNil(next)
     }
@@ -136,7 +172,7 @@ final class EnumeratorTests: XCTestCase {
         // A page that isn't one of our own 8-byte offsets (e.g. the system's
         // initial-page sentinels) must be treated as "start at 0", not crash
         // or skip items.
-        let (chunk, _) = EnumerationPaging.page(items, from: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage, pageSize: DirectoryEnumerator.maxPageSize)
+        let (chunk, _) = EnumerationPaging.page(items, from: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage, pageSize: DirectoryEnumerator.defaultPageSize)
         XCTAssertEqual(Array(chunk), items)
     }
 
@@ -148,7 +184,7 @@ final class EnumeratorTests: XCTestCase {
         let dir = try session.createItem(.init(parentID: "root", name: "swifttest-paged-\(UUID().uuidString)", type: "d"))
         defer { try? session.deleteItem(dir.id, recursive: true) }
 
-        let childCount = DirectoryEnumerator.maxPageSize + 5
+        let childCount = DirectoryEnumerator.defaultPageSize + 5
         for i in 0..<childCount {
             _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
         }
@@ -161,7 +197,7 @@ final class EnumeratorTests: XCTestCase {
         wait(for: [exp1], timeout: 30)
 
         XCTAssertNil(spy1.error)
-        XCTAssertEqual(spy1.enumerated.count, DirectoryEnumerator.maxPageSize, "one didEnumerate call must never exceed the fixed page size")
+        XCTAssertEqual(spy1.enumerated.count, DirectoryEnumerator.defaultPageSize, "one didEnumerate call must never exceed the fixed page size")
         guard case .some(.some(let nextPage)) = spy1.finishedPage else {
             return XCTFail("a directory larger than one page must report a non-nil next page")
         }
@@ -177,6 +213,76 @@ final class EnumeratorTests: XCTestCase {
 
         let allNames = Set((spy1.enumerated + spy2.enumerated).map { $0.filename })
         XCTAssertEqual(allNames.count, childCount, "every child must be enumerated exactly once across both pages")
+    }
+
+    func testDirectoryEnumeratorHonorsObserverSuggestedPageSize() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-suggested-\(UUID().uuidString)", type: "d"))
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let childCount = 10
+        for i in 0..<childCount {
+            _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
+        }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+        let exp = expectation(description: "enumerateItems")
+        let spy = PagedEnumerationObserverSpy(exp, suggestedPageSize: 3)
+        enumerator.enumerateItems(for: spy, startingAt: NSFileProviderPage(Data()))
+        wait(for: [exp], timeout: 5)
+
+        XCTAssertNil(spy.error)
+        XCTAssertEqual(spy.didEnumerateCallCounts, [3], "a page of a 10-item directory must respect the observer's suggestedPageSize of 3, not the 2000 default")
+        guard case .some(.some) = spy.finishedPage else {
+            return XCTFail("a directory larger than the suggested page size must report a non-nil next page")
+        }
+    }
+
+    func testDirectoryEnumeratorCachesItemsAcrossPagesWithinOneEnumeration() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-cached-\(UUID().uuidString)", type: "d"))
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let childCount = DirectoryEnumerator.defaultPageSize + 5
+        for i in 0..<childCount {
+            _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
+        }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+
+        let exp1 = expectation(description: "enumerateItems page 1")
+        let spy1 = EnumerationObserverSpy(exp1)
+        enumerator.enumerateItems(for: spy1, startingAt: NSFileProviderPage(Data()))
+        wait(for: [exp1], timeout: 30)
+        guard case .some(.some(let nextPage)) = spy1.finishedPage else {
+            return XCTFail("a directory larger than one page must report a non-nil next page")
+        }
+
+        // Create a new child *after* page 1 was fetched but *before* page 2 is
+        // requested, against the same (still-open) enumeration. "~" sorts
+        // after every other character these fixtures use, so this item is
+        // guaranteed to land last in a fresh fetch regardless of the store's
+        // iteration order — if caching is working, page 2 must never see it
+        // (it was fetched from Go before this item existed); if the cache
+        // were bypassed and each page re-fetched from Go instead, this item
+        // would appear in page 2's tail slice.
+        let lateItem = try session.createItem(.init(parentID: dir.id, name: "~late", type: "d"))
+        defer { try? session.deleteItem(lateItem.id, recursive: false) }
+
+        let exp2 = expectation(description: "enumerateItems page 2")
+        let spy2 = EnumerationObserverSpy(exp2)
+        enumerator.enumerateItems(for: spy2, startingAt: nextPage)
+        wait(for: [exp2], timeout: 30)
+
+        XCTAssertNil(spy2.error)
+        XCTAssertFalse(spy2.enumerated.contains { $0.filename == "~late" }, "a page fetched after this enumeration's item list was cached must not see a directory child created afterward")
+        XCTAssertEqual(spy2.enumerated.count, 5, "the cached snapshot's remainder is unaffected by the later create")
     }
 
     func testDirectoryEnumeratorUnknownContainerFinishesWithError() throws {

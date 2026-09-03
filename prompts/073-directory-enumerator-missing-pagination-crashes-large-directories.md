@@ -125,6 +125,12 @@ actual crash site.
 
 ## Notes
 
+- **Update, same day**: the initial fix (fixed 2,000-item pages, no use of
+  `suggestedPageSize`) has been superseded by a second pass — see "Follow-up:
+  honor `suggestedPageSize` + cache across pages" below. The two paragraphs
+  immediately below describe the *original* reasoning, kept for the record;
+  the second bullet's premise turned out to be wrong (corrected below rather
+  than deleted, since the correction is itself worth keeping).
 - This is a Swift-layer-only fix. It does not add real Go-side pageToken
   support (design.md §3-Q2's `dir.enumerate (containerID, pageToken)` stays
   unimplemented) — every page still re-fetches the *entire* child list from
@@ -134,10 +140,60 @@ actual crash site.
   once — no worse a guarantee than the single-call version had (which had no
   atomicity story either), and acceptable per design.md §6's own framing of
   this as Swift-layer paging, not a stronger cross-call consistency
-  requirement.
-- Picking a fixed page size instead of reading `suggestedPageSize` is a
+  requirement. **Superseded**: the follow-up below caches the fetched array
+  per enumeration instance, which incidentally fixes this too — every page of
+  one enumeration now sees the same consistent snapshot.
+- ~~Picking a fixed page size instead of reading `suggestedPageSize` is a
   deliberate simplification: the property is `@optional` in the ObjC
   protocol, and Swift's bridging of an unimplemented `@optional` property
-  read is not something to gamble a crash-fix on. If this proves too
-  conservative (excess round trips on legitimately huge directories) or too
-  loose, revisit with live numbers rather than guessing.
+  read is not something to gamble a crash-fix on.~~ **Wrong, corrected same
+  day**: an `@optional` ObjC protocol property bridges into Swift as
+  `Optional` at the access site (`observer.suggestedPageSize: Int?`) — safe
+  to read directly, not a runtime risk. Confirmed via the SDK header
+  (`NSFileProviderEnumerating.h`) and live compilation. See the follow-up.
+
+### Follow-up: honor `suggestedPageSize` + cache across pages
+
+Same day, after the initial fix landed. Two changes to `DirectoryEnumerator`:
+
+1. **Read `observer.suggestedPageSize`** (clamped to `[1, hardCapPageSize]`,
+   falling back to `defaultPageSize` (2,000) when the observer doesn't
+   implement it or returns ≤0) instead of always using a fixed 2,000 —
+   matches Apple's documented intent ("the enumeration will guarantee the
+   best user experience possible" by respecting it) rather than just staying
+   under the hard cap.
+2. **Cache the fetched child array on the `DirectoryEnumerator` instance**
+   (cleared in `invalidate()`) instead of re-fetching from Go on every page.
+   Necessary once (1) is real: `suggestedPageSize` is typically small
+   (~200, inferred from the observed 20,000 = 100× ceiling), and without
+   caching a large directory would re-transfer its *entire* child list from
+   Go on every ~200-item page — O(pages × directory size) instead of
+   O(directory size). One `DirectoryEnumerator` instance serves every page of
+   one enumeration (the system calls `enumerator(for:)` once, then
+   `enumerateItems` repeatedly against that instance until `invalidate()`),
+   so instance-lifetime caching is the correct scope. Mutation of the cache
+   is confined to a private serial `DispatchQueue` (replacing the previous
+   `DispatchQueue.global()`) since nothing in our code enforces the
+   framework's documented sequential-pagination contract on its own.
+
+New tests: `testDirectoryEnumeratorHonorsObserverSuggestedPageSize` (a spy
+returning `suggestedPageSize = 3` against a 10-item directory asserts each
+`didEnumerate` call carries exactly 3 items) and
+`testDirectoryEnumeratorCachesItemsAcrossPagesWithinOneEnumeration` (creates
+an item *between* fetching page 1 and requesting page 2 of the same
+enumeration; asserts the new item is invisible to page 2, proving the cache
+— not a fresh fetch — served it). Full suite: 116/116 passing.
+
+**Environmental finding surfaced while verifying this, not part of the fix
+itself**: the caching test's first run took 452 seconds (vs. ~15s expected)
+because `TestDomainHarness.makeDomain()` — ordinary test-domain registration
+via the OS FileProvider APIs — stalled waiting on the system `fileproviderd`
+daemon, which was pegged at 200%+ CPU servicing an unrelated, already-live
+problem on domain "a": a permanently-failing `item.create` retry loop
+(`MainMenu.nib`/`BlotDocument.nib`/`BlotPreferences.nib` under parent
+`i892505`, error `writing delta content: read .../wharf/wharf/propagate/<N>:
+is a directory`, confirmed active since at least 2026-09-02 17:51 and still
+firing at the time of writing). This is independent proof that bug is
+serious enough to be starving the daemon machine-wide, not just slowly
+churning domain "a"'s own reconciliation count. Worth its own issue file if
+pursued — not filed as part of 073 since it's an unrelated root cause.

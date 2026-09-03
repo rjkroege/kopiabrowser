@@ -48,13 +48,30 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     let ext: Extension
     let container: NSFileProviderItemIdentifier
 
-    /// Comfortably under the system's hard cap of 100x suggestedPageSize
-    /// (observed live as exactly 20,000 — the crash this fixes,
-    /// prompts/073). Fixed rather than read from the observer's `@optional`
-    /// `suggestedPageSize`: that property isn't guaranteed implemented, and
-    /// an unimplemented `@optional` ObjC property isn't something to gamble
-    /// a crash-fix on.
-    static let maxPageSize = 2000
+    /// Fallback when the observer doesn't supply `suggestedPageSize` (its
+    /// `@optional` ObjC declaration bridges to `Int?` in Swift — genuinely
+    /// absent sometimes, not a crash risk to read) and a defensive ceiling
+    /// on whatever value it does supply. Both comfortably under the system's
+    /// hard cap of 100x suggestedPageSize (observed live as exactly 20,000 —
+    /// the crash prompts/073 fixes).
+    static let defaultPageSize = 2000
+    static let hardCapPageSize = 19_999
+
+    /// One `DirectoryEnumerator` instance serves every page of one
+    /// enumeration (the system calls `enumerator(for:)` once, then
+    /// `enumerateItems` repeatedly against that same instance until
+    /// `invalidate()`), so caching the fetched child list here — instead of
+    /// re-fetching the whole thing from Go on every page — turns pagination
+    /// from O(pages x directory size) back into O(directory size), and as a
+    /// bonus gives every page of one enumeration a consistent snapshot
+    /// (previously each page's independent refetch could in principle skip
+    /// or repeat an item mutated mid-enumeration). Mutated only from
+    /// `queue` below, never the global concurrent queue, since the
+    /// framework's own pagination contract (sequential: wait for
+    /// `finishEnumerating(upTo:)` before requesting the next page) isn't
+    /// something our code enforces on its own.
+    private var cachedItems: [FFIItem]?
+    private let queue = DispatchQueue(label: "org.liqui.kopiabrowser.enumerator")
 
     init(ext: Extension, container: NSFileProviderItemIdentifier) {
         self.ext = ext
@@ -62,14 +79,27 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
         super.init()
     }
 
-    func invalidate() {}
+    func invalidate() {
+        queue.async { self.cachedItems = nil }
+    }
+
+    private static func pageSize(for observer: NSFileProviderEnumerationObserver) -> Int {
+        guard let suggested = observer.suggestedPageSize, suggested > 0 else { return defaultPageSize }
+        return min(suggested, hardCapPageSize)
+    }
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         extLog.info("dir.enumerateItems start container=\(self.container.rawValue, privacy: .public) offset=\(page.offset())")
-        DispatchQueue.global().async {
+        queue.async {
             do {
-                let items = try self.ext.session().enumerate(container: self.container)
-                let (chunk, nextPage) = EnumerationPaging.page(items, from: page, pageSize: Self.maxPageSize)
+                let items: [FFIItem]
+                if let cached = self.cachedItems {
+                    items = cached
+                } else {
+                    items = try self.ext.session().enumerate(container: self.container)
+                    self.cachedItems = items
+                }
+                let (chunk, nextPage) = EnumerationPaging.page(items, from: page, pageSize: Self.pageSize(for: observer))
                 if !chunk.isEmpty {
                     observer.didEnumerate(chunk.map(self.ext.makeItem))
                 }
