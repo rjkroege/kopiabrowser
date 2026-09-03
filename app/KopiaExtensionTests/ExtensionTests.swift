@@ -220,6 +220,44 @@ final class ExtensionTests: XCTestCase {
         XCTAssertTrue(extRO.makeItem(rootRO).readOnlyDomain)
     }
 
+    // MARK: createItem type detection (prompts/074)
+
+    /// Reproduces the live fault: a real on-disk directory whose UTType
+    /// inference goes wrong (macOS has no registered UTType for the
+    /// old-style Cocoa nib-bundle extension `.nib`, so `contentType` here
+    /// stands in for any contentType that fails to conform to `.folder` —
+    /// `.data`, deliberately generic, covers that whole class rather than
+    /// depending on `.nib`'s specific dynamic-UTType behavior). Before the
+    /// prompts/074 fix, `Extension.isDirectory` only looked at `contentType`
+    /// and returned `false` here — asking the store to create a *file* from
+    /// a directory's worth of content, which fails permanently downstream
+    /// (EISDIR) and got retried forever live.
+    func testIsDirectoryTrustsRealDirectoryOverMisleadingContentType() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertTrue(Extension.isDirectory(contentType: .data, url: dir),
+                       "a real on-disk directory must be detected as a directory even when contentType wrongly says otherwise")
+    }
+
+    func testIsDirectoryTrustsRealFileOverAnyContentType() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("x".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        XCTAssertFalse(Extension.isDirectory(contentType: .folder, url: file),
+                        "a real on-disk file must not be treated as a directory even when contentType wrongly says .folder")
+    }
+
+    func testIsDirectoryFallsBackToContentTypeWhenNoURL() {
+        // No backing content to stat (e.g. a bare "New Folder" with no
+        // source) — contentType is the only signal available.
+        XCTAssertTrue(Extension.isDirectory(contentType: .folder, url: nil))
+        XCTAssertFalse(Extension.isDirectory(contentType: .data, url: nil))
+        XCTAssertFalse(Extension.isDirectory(contentType: nil, url: nil))
+    }
+
     // MARK: createItem / modifyItem / deleteItem (safe: always ends clean via delete)
 
     func testCreateModifyRenameReparentDeleteRoundTrip() throws {

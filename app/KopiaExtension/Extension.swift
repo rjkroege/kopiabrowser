@@ -6,6 +6,7 @@
 
 import FileProvider
 import Foundation
+import UniformTypeIdentifiers
 
 /// Poll cadence for externally-created/thinned snapshots (design Q4).
 private let pollInterval: TimeInterval = 15 * 60
@@ -336,6 +337,26 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     // MARK: mutations (design §7)
 
+    /// Whether an incoming `createItem` request describes a directory.
+    /// prompts/074: `itemTemplate.contentType?.conforms(to: .folder)` alone
+    /// is unreliable — macOS's UTType machinery can resolve an unfamiliar
+    /// directory extension (e.g. the old-style Cocoa nib-bundle extension
+    /// `.nib`) to a dynamic UTType that conforms to neither `.folder` nor
+    /// even `.directory`. Confirmed live: a real on-disk directory named
+    /// "MainMenu.nib" was asked to be created as `type: "f"`, and the Go
+    /// write path failed permanently (EISDIR) trying to read directory
+    /// content as a file — an un-throttled retry loop that starved
+    /// `fileproviderd` machine-wide for 13+ hours.
+    static func isDirectory(contentType: UTType?, url: URL?) -> Bool {
+        if let url,
+           let values = try? url.resourceValues(forKeys: [.isDirectoryKey]),
+           let isDir = values.isDirectory {
+            return isDir
+        }
+
+        return contentType?.conforms(to: .folder) ?? false
+    }
+
     public func createItem(basedOn itemTemplate: NSFileProviderItem,
                            fields: NSFileProviderItemFields,
                            contents url: URL?,
@@ -346,7 +367,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         queue.async {
             let parentID = DomainSession.storeID(itemTemplate.parentItemIdentifier)
-            let isDir = itemTemplate.contentType?.conforms(to: .folder) ?? false
+            let isDir = Self.isDirectory(contentType: itemTemplate.contentType, url: url)
             extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) dir=\(isDir) hasContent=\(url != nil)")
 
             do {
