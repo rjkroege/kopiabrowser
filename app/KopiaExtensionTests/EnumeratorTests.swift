@@ -104,6 +104,81 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertTrue(spy.enumerated.isEmpty, "the code special-cases !items.isEmpty before calling didEnumerate")
     }
 
+    // MARK: Pagination (prompts/073)
+
+    func testEnumerationPagingSlicesAndComputesNextPage() {
+        let items = Array(0..<(DirectoryEnumerator.maxPageSize * 2 + 5))
+
+        let (page1, next1) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(page1.count, DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(Array(page1), Array(0..<DirectoryEnumerator.maxPageSize))
+        guard let next1 else { return XCTFail("expected a next page after the first full page") }
+
+        let (page2, next2) = EnumerationPaging.page(items, from: next1, pageSize: DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(page2.count, DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(Array(page2), Array(DirectoryEnumerator.maxPageSize..<(DirectoryEnumerator.maxPageSize * 2)))
+        guard let next2 else { return XCTFail("expected a next page after the second full page") }
+
+        let (page3, next3) = EnumerationPaging.page(items, from: next2, pageSize: DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(Array(page3), Array((DirectoryEnumerator.maxPageSize * 2)..<items.count))
+        XCTAssertNil(next3, "the final, partial page must report no further continuation")
+    }
+
+    func testEnumerationPagingSmallerThanOnePageReturnsEverythingWithNilNextPage() {
+        let items = Array(0..<10)
+        let (chunk, next) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(Array(chunk), items)
+        XCTAssertNil(next)
+    }
+
+    func testEnumerationPagingUnrecognizedPageStartsFromZero() {
+        let items = Array(0..<10)
+        // A page that isn't one of our own 8-byte offsets (e.g. the system's
+        // initial-page sentinels) must be treated as "start at 0", not crash
+        // or skip items.
+        let (chunk, _) = EnumerationPaging.page(items, from: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage, pageSize: DirectoryEnumerator.maxPageSize)
+        XCTAssertEqual(Array(chunk), items)
+    }
+
+    func testDirectoryEnumeratorPagesLargeDirectoryAcrossMultipleCalls() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-paged-\(UUID().uuidString)", type: "d"))
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let childCount = DirectoryEnumerator.maxPageSize + 5
+        for i in 0..<childCount {
+            _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
+        }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+
+        let exp1 = expectation(description: "enumerateItems page 1")
+        let spy1 = EnumerationObserverSpy(exp1)
+        enumerator.enumerateItems(for: spy1, startingAt: NSFileProviderPage(Data()))
+        wait(for: [exp1], timeout: 30)
+
+        XCTAssertNil(spy1.error)
+        XCTAssertEqual(spy1.enumerated.count, DirectoryEnumerator.maxPageSize, "one didEnumerate call must never exceed the fixed page size")
+        guard case .some(.some(let nextPage)) = spy1.finishedPage else {
+            return XCTFail("a directory larger than one page must report a non-nil next page")
+        }
+
+        let exp2 = expectation(description: "enumerateItems page 2")
+        let spy2 = EnumerationObserverSpy(exp2)
+        enumerator.enumerateItems(for: spy2, startingAt: nextPage)
+        wait(for: [exp2], timeout: 30)
+
+        XCTAssertNil(spy2.error)
+        XCTAssertEqual(spy2.enumerated.count, 5, "the remainder must land on the second page")
+        XCTAssertEqual(spy2.finishedPage, .some(.none), "the final page must finish with a nil next page")
+
+        let allNames = Set((spy1.enumerated + spy2.enumerated).map { $0.filename })
+        XCTAssertEqual(allNames.count, childCount, "every child must be enumerated exactly once across both pages")
+    }
+
     func testDirectoryEnumeratorUnknownContainerFinishesWithError() throws {
         let ext = try makeExtension()
         defer { TestDomainHarness.teardown(ext.domain) }

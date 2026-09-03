@@ -6,9 +6,55 @@
 
 import FileProvider
 
+/// `NSFileProviderPage` is a system- or provider-defined opaque cursor
+/// (`NSFileProviderEnumerating.h`: max 500 bytes). We encode a plain byte
+/// offset into whatever array is being paged. Anything that doesn't decode
+/// to exactly 8 bytes — including the system's `initialPageSortedByDate`/
+/// `initialPageSortedByName` sentinels — means "start at 0" (mirrors
+/// fruitbasket-example's `NSFileProviderPage(_:)`/`toInt64()`).
+extension NSFileProviderPage {
+    init(offset: Int) {
+        self.init(withUnsafeBytes(of: Int64(offset)) { Data($0) })
+    }
+
+    func offset() -> Int {
+        guard rawValue.count == MemoryLayout<Int64>.size else { return 0 }
+        var v: Int64 = 0
+        _ = withUnsafeMutableBytes(of: &v) { rawValue.copyBytes(to: $0) }
+        return Int(v)
+    }
+}
+
+/// Bounds a single `didEnumerate(_:)` call to a fixed page size, regardless
+/// of how large the source array is. `dir.enumerate` (design.md §3-Q2) has
+/// no server-side pageToken — the whole child list always comes back from
+/// Go/the store in one round trip (cheap: local, already-registered data,
+/// not a fresh repo walk) — so this slices client-side, per design.md §6's
+/// "page in the Swift layer if a directory is huge", which had never been
+/// implemented (prompts/073). A directory mutated between two page fetches
+/// of the same enumeration could in principle see an item skipped or
+/// repeated once — no worse a guarantee than the unbounded single-call
+/// version had, which offered no atomicity either.
+enum EnumerationPaging {
+    static func page<T>(_ items: [T], from page: NSFileProviderPage, pageSize: Int) -> (chunk: ArraySlice<T>, nextPage: NSFileProviderPage?) {
+        let start = min(page.offset(), items.count)
+        let end = min(start + pageSize, items.count)
+        let next = end < items.count ? NSFileProviderPage(offset: end) : nil
+        return (items[start..<end], next)
+    }
+}
+
 final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     let ext: Extension
     let container: NSFileProviderItemIdentifier
+
+    /// Comfortably under the system's hard cap of 100x suggestedPageSize
+    /// (observed live as exactly 20,000 — the crash this fixes,
+    /// prompts/073). Fixed rather than read from the observer's `@optional`
+    /// `suggestedPageSize`: that property isn't guaranteed implemented, and
+    /// an unimplemented `@optional` ObjC property isn't something to gamble
+    /// a crash-fix on.
+    static let maxPageSize = 2000
 
     init(ext: Extension, container: NSFileProviderItemIdentifier) {
         self.ext = ext
@@ -19,15 +65,16 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     func invalidate() {}
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-        extLog.info("dir.enumerateItems start container=\(self.container.rawValue, privacy: .public)")
+        extLog.info("dir.enumerateItems start container=\(self.container.rawValue, privacy: .public) offset=\(page.offset())")
         DispatchQueue.global().async {
             do {
                 let items = try self.ext.session().enumerate(container: self.container)
-                if !items.isEmpty {
-                    observer.didEnumerate(items.map(self.ext.makeItem))
+                let (chunk, nextPage) = EnumerationPaging.page(items, from: page, pageSize: Self.maxPageSize)
+                if !chunk.isEmpty {
+                    observer.didEnumerate(chunk.map(self.ext.makeItem))
                 }
-                observer.finishEnumerating(upTo: nil)
-                extLog.info("dir.enumerateItems done container=\(self.container.rawValue, privacy: .public) count=\(items.count)")
+                observer.finishEnumerating(upTo: nextPage)
+                extLog.info("dir.enumerateItems done container=\(self.container.rawValue, privacy: .public) count=\(chunk.count) total=\(items.count) nextPage=\(nextPage != nil)")
             } catch {
                 extLog.error("dir.enumerateItems failed container=\(self.container.rawValue, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 observer.finishEnumeratingWithError(Extension.mapError(error))
