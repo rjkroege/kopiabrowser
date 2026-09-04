@@ -163,3 +163,18 @@ implementation starts.
 Blocks [[030-kopia-paths-phase2-auth]] (`kopia-paths`'s own Phase 2 auth
 depends on this landing first). Referenced by [[028-kopia-paths-cli]] §12 as
 "the production release" trigger.
+
+**Personal-skill cross-reference, 2026-09-04**: the "is the user logged
+in?" check in the `troubleshooting-checklist` skill
+(`~/.claude/skills/troubleshooting-checklist/SKILL.md`) exists *because of*
+this issue's motivating incident — it's a workaround for exactly the gap
+this issue closes (`.completeFileProtection` / a `kSecAttrAccessibleWhenUnlocked`-class
+Keychain item being unreadable while locked). Once Task A lands with
+`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (and A.0's interim fix
+lands even sooner), credential reads for this project stop depending on
+session-unlock state, and that checklist item stops being relevant *for
+this specific failure mode* — it's still worth keeping in the general
+skill for other Data-Protection-gated resources elsewhere, but this
+project's own auth debugging shouldn't need it once A/A.0 ship. Revisit the
+skill's KopiaBrowser-specific incident note (in its own "Notes" section)
+if this project stops being the motivating example.
