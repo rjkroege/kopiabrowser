@@ -2,10 +2,10 @@
 id: 013
 title: "Release target: Keychain-shared auth + iCloud Keychain sync"
 status: backlog
-priority: medium
+priority: high
 type: feature
 created: 2026-08-07
-updated: 2026-08-12
+updated: 2026-09-04
 tags: [credentialstore, keychain, security, release]
 ---
 
@@ -30,7 +30,70 @@ resolution for what was originally "propose sub-work items for the release
 target to read the kopia auth from keychain, and sync the auth used in
 KopiaBrowser to iCloud keychain" — two separable capabilities below.
 
+**Priority raised to high, 2026-09-04, after a live incident makes the
+urgency concrete.** `CredentialStore.setPassword` (`CredentialStore.swift:44`)
+writes the file with `.completeFileProtection`
+(`Data.write(to:options:)`, `[.atomic, .completeFileProtection]`) — this
+protection class makes the file's encryption key unavailable **for as long
+as the device stays locked**, not just at boot. Domain "a" hit this live:
+the Mac's screen was locked overnight; every `item.create`/session-open call
+for that entire window failed with `"no stored credential for account"` /
+`"no stored repository password"`, from **both** the extension and the app
+process (confirmed identical failure from both — same `CredentialStore`
+code, ruling out an extension-specific sandbox issue). The moment the user
+unlocked the screen (`loginwindow`'s `LWScreenLock startUnlock`, confirmed
+in the unified log at 05:39:02), the very next credential read succeeded
+and a real snapshot committed 26 seconds later (05:39:26) — file-for-file
+proof of the mechanism, not a guess. Matches
+[[project_credentialstore_test_hang]] (a memory note from an earlier
+session), which hit the same `.completeFileProtection`-needs-an-unlocked-
+session cause in a different context (a test hang, not a live outage).
+
+**Why this defeats the point of a FileProvider extension**: it's meant to
+keep materializing/syncing content in the background, including while the
+screen is locked (that's the whole value of a background daemon vs. a
+foreground app). `.completeFileProtection` is the most restrictive Data
+Protection class — appropriate for the most sensitive data, but wrong for
+something a background process must keep reading. This task's own plan
+already specifies the right class for the Keychain replacement (Task A.3
+below, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` — available after
+the *first* unlock post-boot and stays available across subsequent
+locks) — landing A as originally scoped would have prevented this incident
+entirely.
+
+**Scoping gap worth resolving explicitly**: Task A.4 gates the Keychain
+backend to `#if RELEASE_BUILD`, leaving Debug on the file store
+indefinitely — but the live domain in this incident, like all of this
+project's day-to-day development, runs Debug builds (`app/build/Debug` /
+the DerivedData copy), not Release. As scoped, landing A wouldn't actually
+fix the incident that motivated raising this issue's priority. Options: (a)
+extend Task A to both configurations (Keychain sharing has no reason to be
+Release-only, unlike the iCloud-sync half in Task B, which is more clearly
+a release-quality feature), or (b) as a cheap interim mitigation
+independent of the full Keychain migration, change the *existing* file
+store's protection class from `.completeFileProtection` to
+`.completeFileProtectionUnlessOpen` or drop the file-protection option
+entirely (the `0600` POSIX permission bit is already the access control for
+this dev-only store — Data Protection was defense-in-depth, not the
+primary guard) — small, safe, immediately deployable, and orthogonal to
+whether/when the full Keychain work lands.
+
 ## Task
+
+### A.0. Interim mitigation (new, 2026-09-04) — do this first, independent of A/B
+
+Before the full Keychain migration lands, stop the existing file store from
+going dark on every screen lock: change `CredentialStore.setPassword`
+(`CredentialStore.swift:44`) off `.completeFileProtection`. This is a
+one-line, low-risk change orthogonal to the Keychain work — the `0600` POSIX
+permission is the store's actual access control; Data Protection was
+defense-in-depth on top of it, not the primary guard, so relaxing it doesn't
+meaningfully weaken the dev-store's security posture while fixing a
+background-availability bug that currently affects every Debug build (i.e.
+the domain running today). Also resolve the Task A.4 scoping decision below
+(extend Keychain sharing to Debug too, vs. leave Debug on the file store
+permanently) so this interim fix has a defined end state rather than staying
+interim forever.
 
 ### A. Local Keychain sharing (app ↔ extension), gated to the release target
 
