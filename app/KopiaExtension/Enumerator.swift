@@ -42,6 +42,21 @@ enum EnumerationPaging {
         let next = end < items.count ? NSFileProviderPage(offset: end) : nil
         return (items[start..<end], next)
     }
+
+    /// Splits `items` into consecutive slices of at most `size`, for
+    /// `NSFileProviderChangeObserver.didUpdate(_:)`/`didDeleteItems(_:)`,
+    /// which have the same 20,000-item-per-call hard cap `didEnumerate(_:)`
+    /// does (prompts/078: `WorkingSetEnumerator.enumerateChanges` crashed
+    /// live on a >20,000-item change batch from a large reorganization,
+    /// the same assertion prompts/073 fixed for `DirectoryEnumerator`, just
+    /// on the change-feed delivery calls instead of the initial listing).
+    /// Unlike `page(_:from:pageSize:)`, callers may invoke
+    /// `didUpdate`/`didDeleteItems` multiple times before one
+    /// `finishEnumeratingChanges` — no cursor needed.
+    static func chunks<T>(_ items: [T], size: Int) -> [ArraySlice<T>] {
+        guard size > 0, !items.isEmpty else { return items.isEmpty ? [] : [items[...]] }
+        return stride(from: 0, to: items.count, by: size).map { items[$0..<Swift.min($0 + size, items.count)] }
+    }
 }
 
 final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
@@ -83,8 +98,15 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
         queue.async { self.cachedItems = nil }
     }
 
-    private static func pageSize(for observer: NSFileProviderEnumerationObserver) -> Int {
-        guard let suggested = observer.suggestedPageSize, suggested > 0 else { return defaultPageSize }
+    static func pageSize(for observer: NSFileProviderEnumerationObserver) -> Int {
+        resolvedSize(observer.suggestedPageSize)
+    }
+
+    /// Shared with `WorkingSetEnumerator.enumerateChanges`
+    /// (`NSFileProviderChangeObserver.suggestedBatchSize` — a different
+    /// property on a different protocol, same clamp/fallback logic).
+    static func resolvedSize(_ suggested: Int?) -> Int {
+        guard let suggested, suggested > 0 else { return defaultPageSize }
         return min(suggested, hardCapPageSize)
     }
 
@@ -160,12 +182,19 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 let changes = try self.ext.session().workingSetChanges()
                 extLog.info("workingSet.changes: +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)")
 
+                let batchSize = DirectoryEnumerator.resolvedSize(observer.suggestedBatchSize)
+
                 if let added = changes.added, !added.isEmpty {
-                    observer.didUpdate(added.map(self.ext.makeItem))
+                    for chunk in EnumerationPaging.chunks(added, size: batchSize) {
+                        observer.didUpdate(chunk.map(self.ext.makeItem))
+                    }
                 }
 
                 if let removed = changes.removed, !removed.isEmpty {
-                    observer.didDeleteItems(withIdentifiers: removed.map { NSFileProviderItemIdentifier(rawValue: $0) })
+                    let ids = removed.map { NSFileProviderItemIdentifier(rawValue: $0) }
+                    for chunk in EnumerationPaging.chunks(ids, size: batchSize) {
+                        observer.didDeleteItems(withIdentifiers: Array(chunk))
+                    }
                 }
 
                 observer.finishEnumeratingChanges(

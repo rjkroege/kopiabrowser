@@ -95,6 +95,45 @@ private final class ChangeObserverSpy: NSObject, NSFileProviderChangeObserver {
     }
 }
 
+/// Analogous to `PagedEnumerationObserverSpy` but for the change-feed
+/// protocol (`suggestedBatchSize`, not `suggestedPageSize`) — for the
+/// prompts/078 "honors a small batch size" test.
+private final class PagedChangeObserverSpy: NSObject, NSFileProviderChangeObserver {
+    var updated: [NSFileProviderItem] = []
+    var didUpdateCallCounts: [Int] = []
+    var deletedIdentifiers: [NSFileProviderItemIdentifier] = []
+    var finishedAnchor: NSFileProviderSyncAnchor?
+    var moreComing: Bool?
+    var error: Error?
+    let suggestedBatchSize: Int
+    let expectation: XCTestExpectation
+
+    init(_ expectation: XCTestExpectation, suggestedBatchSize: Int) {
+        self.expectation = expectation
+        self.suggestedBatchSize = suggestedBatchSize
+    }
+
+    func didUpdate(_ updatedItems: [NSFileProviderItem]) {
+        updated += updatedItems
+        didUpdateCallCounts.append(updatedItems.count)
+    }
+
+    func didDeleteItems(withIdentifiers deletedItemIdentifiers: [NSFileProviderItemIdentifier]) {
+        self.deletedIdentifiers += deletedItemIdentifiers
+    }
+
+    func finishEnumeratingChanges(upTo anchor: NSFileProviderSyncAnchor, moreComing: Bool) {
+        finishedAnchor = anchor
+        self.moreComing = moreComing
+        expectation.fulfill()
+    }
+
+    func finishEnumeratingWithError(_ error: Error) {
+        self.error = error
+        expectation.fulfill()
+    }
+}
+
 final class EnumeratorTests: XCTestCase {
     private func makeExtension() throws -> Extension {
         Extension(domain: try TestDomainHarness.makeDomain())
@@ -174,6 +213,29 @@ final class EnumeratorTests: XCTestCase {
         // or skip items.
         let (chunk, _) = EnumerationPaging.page(items, from: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage, pageSize: DirectoryEnumerator.defaultPageSize)
         XCTAssertEqual(Array(chunk), items)
+    }
+
+    // MARK: EnumerationPaging.chunks (prompts/078)
+
+    func testChunksSplitsIntoBoundedGroupsCoveringEveryItemExactlyOnce() {
+        let items = Array(0..<10_003)
+        let chunked = EnumerationPaging.chunks(items, size: 2000)
+
+        XCTAssertEqual(chunked.count, 6, "10,003 items at 2,000/chunk needs 6 chunks (5 full + 1 remainder)")
+        XCTAssertEqual(chunked.map(\.count), [2000, 2000, 2000, 2000, 2000, 3])
+        XCTAssertEqual(Array(chunked.joined()), items, "every item covered exactly once, in order")
+    }
+
+    func testChunksSmallerThanSizeReturnsOneChunk() {
+        let items = Array(0..<5)
+        let chunked = EnumerationPaging.chunks(items, size: 2000)
+        XCTAssertEqual(chunked.count, 1)
+        XCTAssertEqual(Array(chunked[0]), items)
+    }
+
+    func testChunksEmptyInputReturnsNoChunks() {
+        let chunked = EnumerationPaging.chunks([Int](), size: 2000)
+        XCTAssertTrue(chunked.isEmpty)
     }
 
     func testDirectoryEnumeratorPagesLargeDirectoryAcrossMultipleCalls() throws {
@@ -351,6 +413,40 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertNil(spy.error)
         XCTAssertTrue(spy.updated.isEmpty)
         XCTAssertTrue(spy.deletedIdentifiers.isEmpty)
+    }
+
+    /// Reproduces the live crash (prompts/078): `WorkingSetEnumerator
+    /// .enumerateChanges` delivered `changes.added` in a single
+    /// `didUpdate(_:)` call, which crashed live once a large reorganization
+    /// pushed a poll's pending-change count past FileProvider's 20,000-item
+    /// per-call cap — the same assertion prompts/073 fixed for
+    /// `DirectoryEnumerator`, just on the change-feed delivery calls
+    /// instead of the initial listing.
+    func testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-changes-\(UUID().uuidString)", type: "d"))
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let childCount = 10
+        for i in 0..<childCount {
+            _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
+        }
+
+        let enumerator = WorkingSetEnumerator(ext: ext)
+        let anchor = NSFileProviderSyncAnchor(Data())
+        let exp = expectation(description: "enumerateChanges")
+        let spy = PagedChangeObserverSpy(exp, suggestedBatchSize: 3)
+        enumerator.enumerateChanges(for: spy, from: anchor)
+        wait(for: [exp], timeout: 10)
+
+        XCTAssertNil(spy.error)
+        XCTAssertTrue(spy.didUpdateCallCounts.allSatisfy { $0 <= 3 },
+                       "no single didUpdate call may exceed the observer's suggestedBatchSize of 3, got \(spy.didUpdateCallCounts)")
+        XCTAssertGreaterThan(spy.didUpdateCallCounts.count, 1,
+                              "more than 3 pending changes (created \(childCount) + their parent) must be delivered across multiple didUpdate calls, not one")
     }
 
     func testWorkingSetEnumeratorCurrentSyncAnchorMatchesSession() throws {
