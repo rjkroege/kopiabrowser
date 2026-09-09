@@ -38,6 +38,149 @@ on that flag to manage indexing either — further confirmation (beyond the
 SDK header text already checked in 080) that whatever iCloud Drive does
 differently, it isn't that.
 
+**Second data point, 2026-09-04 08:00:21**: `spotlightknowledged` (PID 61186,
+a separate Apple Spotlight system daemon, not `fileproviderd` and not our
+extension) was killed by the OS for exceeding its memory high watermark
+(`ReportCrash: PID 61186 exceeded the memory high watermark; Invoking
+ReportMemoryException with corpse`), while `fileproviderd` (PID 59209)
+continued normally through the same window, actively completing real
+upload confirmations for domain "a". Live evidence that the 2.86M-item
+`FPSpotlightIndexer` queue found in
+[[080-measure-fileproviderd-backlog-size-proposal]] is stressing Spotlight's
+own subsystem hard enough for macOS to kill it — not fatal
+(`spotlightknowledged` restarts), and not itself blocking KopiaBrowser, but
+a concrete cost of the current queue size worth weighing in Task 6's
+option (c) ("accepting a large-but-non-blocking queue").
+
+**Third data point, 2026-09-04 — Task 5 answered directly, ground-truth
+verified against iCloud Drive's actual extension binary (not just docs or
+the `Domains.plist` flag).** Located iCloud Drive's real FileProvider
+extension:
+`/System/Library/PrivateFrameworks/CloudDocs.framework/PlugIns/com.apple.CloudDocs.iCloudDriveFileProvider.appex`,
+principal class `ICDFileProviderExtension` (from its `Info.plist`). Dumped
+its Objective-C class metadata (`otool -ov` on the appex's Mach-O
+executable — a real on-disk universal binary, x86_64/arm64e, not a shared-
+cache stub) and extracted its full protocol-conformance list:
+
+`NSFileProviderThumbnailing`, `_NSFileProviderVersionThumbnailing`,
+`_SWFileProviderCollaborationProviding`, `_SWCollaborationActionHandler`,
+`NSFileProviderReplicatedExtension`, `NSFileProviderServicing`,
+`NSFileProviderIncrementalContentFetching`, `_NSFileProviderVersionListing`,
+`NSFileProviderExtension_Private`, `BRICDExtensionInfoDelegate`,
+`NSFileProviderUserInteractionSuppressing`,
+`NSFileProviderKnownFolderSupporting`.
+
+**`NSFileProviderSearching` is not in this list.** iCloud Drive's own
+extension does not implement it — confirms, at the binary level rather
+than just the `SupportsStringSearchRequest: false` domain flag already
+found, that Apple's own reference implementation doesn't use this protocol
+either. Combined with the protocol's actual documented shape (read in
+full this session, `NSFileProviderSearch.h`): `NSFileProviderSearching`'s
+single method, `searchEnumeratorForStringSearchRequest:`, takes an
+`NSFileProviderStringSearchRequest` whose only real content is `.query` —
+*"a plaintext string, representing the query the user entered into the
+system search UI"* — i.e. this protocol exists purely to answer
+interactive, user-typed search queries (Spotlight's search UI or Finder
+search calling into the extension live), not to receive any kind of
+background-indexing hint or control signal. There is no
+"index eagerly/lazily" flag, no content-exclusion parameter, nothing
+indexing-shaped anywhere in this protocol's surface. **Answers this
+issue's original question ("does implementing this let us control whether
+Spotlight attempts to index") directly: no — implementing
+`NSFileProviderSearching` would only add support for interactive search-as-
+you-type against our extension; it has no bearing on the separate
+`FPSpotlightIndexer` background-crawler queue this issue and
+[[080-measure-fileproviderd-backlog-size-proposal]] are about.**
+
+This doesn't rule out Task 5's "entirely private API" possibility for
+*actual* indexing control — `NSFileProviderExtension_Private` is in
+iCloud Drive's conformance list and its methods weren't inspected this
+session (a private, undocumented protocol could plausibly carry
+indexing-related hooks under a name that gives no hint from the protocol
+name alone) — but the specific, named hypothesis this issue set out to
+test (`NSFileProviderSearching`) is now conclusively ruled out, not just
+suspected.
+
+**Fourth data point, same session, immediately following: inspected
+`NSFileProviderExtension_Private` too — also negative, and exhausts
+iCloud Drive's entire protocol surface.** Re-dumped the appex's
+Objective-C metadata restricted to the x86_64 slice (`otool -arch x86_64
+-ov`) — the arm64e slice's selector-name strings didn't resolve under
+`otool -ov`, likely a pointer-authentication artifact; x86_64 resolved
+cleanly. `NSFileProviderExtension_Private`'s full method list (all
+`optionalInstanceMethods`, count 20):
+
+```
+startProvidingItemAtURL:readingOptions:completionHandler:
+movingItemAtURL:requiresProvidingWithDestinationURL:completionHandler:
+_propertiesForItemAtURL:error:
+_defaultApplicationContainerForBundleIdentifier:completionHandler:
+_removeTrashedItemsOlderThanDate:completionHandler:
+_dumpInternalStateToTermDumper:completionHandler:
+_additionalDumpInfoWithCompletionHandler:
+fetchThumbnailsForItemIdentifiers:requestedSize:perThumbnailCompletionHandlerWithType:completionHandler:
+reparentItemWithIdentifier:toParentItemWithIdentifier:completionHandler:
+fetchPublishingURLForItemIdentifier:completionHandler:
+evictItemWithIdentifier:completionHandler:
+changeItem:baseVersion:changedFields:contents:options:completionHandler:
+disconnectWithOptions:completionHandler:
+handleEventsForBackgroundURLSession:completionHandler:
+attemptRecoveryFromError:optionIndex:completionHandler:
+preflightTrashItemWithIdentifier:completionHandler:
+preflightReparentItemWithIdentifier:toParentItemWithIdentifier:completionHandler:
+customPushTopics
+fetchTrashIdentifiersWithCompletionHandler:
+waitForStabilizationWithCompletionHandler:
+```
+
+Reading these: trash lifecycle (`_removeTrashedItemsOlderThanDate:`,
+`preflightTrashItemWithIdentifier:`, `fetchTrashIdentifiersWithCompletionHandler:`),
+reparenting, thumbnails, publishing URLs, eviction, background URL
+sessions, error recovery, disconnect, push topics, stabilization waiting,
+and two that are almost certainly what backs `fileproviderctl dump`
+itself (`_dumpInternalStateToTermDumper:completionHandler:`,
+`_additionalDumpInfoWithCompletionHandler:`). **None are Spotlight- or
+indexing-related.** Between this and the third data point above, every
+protocol iCloud Drive's real extension conforms to — its full 12-protocol
+list, public and private — has now been checked by name and (for the two
+most plausible candidates) by actual method signature, with no indexing
+lever found anywhere. Whatever iCloud Drive does differently (if it does
+anything) is not exposed through any part of the `NSFileProviderReplicatedExtension`-
+family protocol surface at all — it would have to be something structural
+(e.g. how CloudDocs.framework's daemon-side code itself talks to
+`fileproviderd`/Spotlight, invisible to any extension, including ours) or
+it doesn't do anything different and Task 2's "incremental workload, never
+hits this shape" confound is the real explanation. This substantially
+narrows Task 6 toward option (c) (accept the queue, focus on
+non-blocking) unless Task 1-2's live `fileproviderctl dump` comparison
+still turns up something.
+
+**Fifth data point, 2026-09-04 — a concrete mechanical link this issue
+hadn't made explicit.** External research (a user-supplied transcript,
+"Investigating Slow Apple Fileproviderd Performance,"
+`~/Downloads/Investigating Slow Apple Fileproviderd Performance.md`)
+documents that the working-set enumerator **isn't driven by user
+browsing at all — the system pushes it in the background specifically to
+update Spotlight's database** (citing Apple's own "Defining Your File
+Provider's Content" documentation). That's our own
+`WorkingSetEnumerator.enumerateChanges` (`Enumerator.swift`) — the exact
+method whose missing pagination caused issue 078's crash, fixed this
+session. If this framing is accurate, every time Spotlight's indexer
+walks its 2.86M-item queue (Task 0 above), it may be doing so *by
+repeatedly invoking our own working-set enumerator*, not through some
+separate out-of-band mechanism — meaning our own enumerator's
+performance and correctness directly gates how fast Spotlight can drain
+its backlog, and vice versa: a slow/stuck Spotlight queue could mean
+`fileproviderd` keeps re-invoking our enumerator for the same
+still-unindexed working set repeatedly. Not yet confirmed against our own
+logs (would need to check whether `enumerateChanges` call volume/timing
+correlates with `FPSpotlightIndexOneBatchOperation` activity in a fresh
+`fileproviderctl dump`), but this reframes Task 6's option (b) ("a
+different technique discovered via 3-5") — the technique may not be a
+Spotlight-specific API at all, but simply making our own working-set
+enumerator faster/more efficient, which 079's category A/B (FFI overhead,
+`dir.enumerate` cache) already targets for unrelated reasons.
+
 ## Task
 
 All of the following are **read-only, observational** — never modify
@@ -73,16 +216,23 @@ production kopia repository).
    metadata for iCloud Drive content that it doesn't have (or is slower to
    get) for KopiaBrowser content? This probes the *consequence* of whatever
    iCloud Drive does, even without knowing the mechanism.
-5. **Search Apple's public documentation and WWDC material** for
+5. ~~Search Apple's public documentation and WWDC material for
    `NSFileProviderItem` capabilities or `NSFileProviderDomain` settings
-   related to Spotlight/CoreSpotlight specifically (distinct from the
-   `NSFileProviderSearching` interactive-search protocol already ruled out
-   in 080) — the `FPSpotlightIndexer`/`FPSpotlightIndexOneBatchOperation`
-   class names seen in `dump` output aren't in the public SDK headers
-   (checked this session — only `NSFileProviderSearch.h` and the
-   `supportsStringSearchRequest` property are public), so this may be
-   entirely private API with no documented lever at all; confirm that
-   rather than assume it before giving up on a public solution.
+   related to Spotlight/CoreSpotlight specifically~~ — **done, negative,
+   ground-truth verified 2026-09-04**: see the Context section above.
+   `NSFileProviderSearching` (the only public protocol with "search" in
+   its name) is confirmed, by dumping iCloud Drive's actual extension
+   binary's Objective-C protocol conformance list, to be both (a) not
+   implemented by iCloud Drive itself and (b) scoped entirely to
+   interactive user-typed queries per its own header — conclusively
+   unrelated to `FPSpotlightIndexer`'s background crawler, not just
+   unlikely. No other Spotlight/CoreSpotlight-shaped public API surface
+   found in `FileProvider.framework`'s headers. Whatever controls the
+   background indexer (if anything does), it's either genuinely
+   uncontrollable from the FileProvider side, or lives in a private
+   protocol not named after search/indexing (`NSFileProviderExtension_Private`,
+   present in iCloud Drive's conformance list, is the one candidate not
+   yet inspected — its method names weren't dumped this session).
 6. **Only after 1-5**: decide whether the fix is (a) extending 049's
    `.metadata_never_index` coverage to whatever trees aren't covered yet,
    (b) a different technique discovered via 3-5, or (c) accepting that bulk

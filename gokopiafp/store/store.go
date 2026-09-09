@@ -84,6 +84,13 @@ type Record struct {
 	ModTime           time.Time `json:"modTime,omitempty"`
 	Generation        uint64    `json:"gen,omitempty"`
 
+	// SymlinkTarget is a locally-created symlink's link target, held directly
+	// on the record since a symlink has no delta-dir content file (its
+	// "content" is this string, not a byte stream). Only meaningful while
+	// Base is nil (not yet snapshotted) — once committed, the target is read
+	// from the kopia DirEntry instead (see session.itemFromRecordLive).
+	SymlinkTarget string `json:"symlinkTarget,omitempty"`
+
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
 	// children bucket). Empty means never fully listed. Meaningless for files.
@@ -1062,6 +1069,38 @@ func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.Fil
 	rec.Dirty = true
 	rec.ContentFile = contentFile
 	rec.Size = size
+	s.putRecordLocked(rec)
+	s.setChildLocked(parentID, name, rec.ID)
+
+	return rec.ID, nil
+}
+
+// CreateSymlink creates a new local symlink under parentID pointing at
+// target. Unlike CreateFile, the target string is stored directly on the
+// record — no delta-dir content file, since a symlink has no byte content to
+// stage (gokopiafp.overlay's dirtySymlink serves it straight from
+// rec.SymlinkTarget).
+func (s *Store) CreateSymlink(parentID, name, target string, modTime time.Time) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, ok := s.getLocked(parentID); !ok {
+		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	}
+
+	if _, ok := s.childIDLocked(parentID, name); ok {
+		return "", errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", name, parentID)
+	}
+
+	rec := &Record{
+		ID:            s.nextIDLocked(),
+		ParentID:      parentID,
+		Name:          name,
+		Type:          string(snapshot.EntryTypeSymlink),
+		ModTime:       modTime.UTC(),
+		SymlinkTarget: target,
+	}
+
 	s.putRecordLocked(rec)
 	s.setChildLocked(parentID, name, rec.ID)
 

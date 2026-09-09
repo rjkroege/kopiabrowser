@@ -144,9 +144,10 @@ final class DomainSession {
     struct CreateArgs: Encodable {
         let parentID: String
         let name: String
-        let type: String // "f" or "d"
+        let type: String // "f", "d", or "s"
         var contentPath: String?
         var modTime: Date?
+        var symlinkTarget: String?
     }
 
     struct ModifyArgs: Encodable {

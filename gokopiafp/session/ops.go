@@ -88,12 +88,19 @@ func (s *Session) itemFromRecordLive(ctx context.Context, rec store.Record) Item
 	it := itemFromRecord(rec)
 	it.UnderGit = s.underGitLive(rec.ParentID)
 
-	if it.Type == string(snapshot.EntryTypeSymlink) && !rec.Dirty && rec.Base != nil {
-		target, err := s.repo.ReadSymlink(ctx, rec.Base)
-		if err != nil {
-			log.Printf("[%s] symlink target read failed: id=%q name=%q: %v", tag, rec.ID, rec.Name, err)
-		} else {
-			it.SymlinkTarget = target
+	if it.Type == string(snapshot.EntryTypeSymlink) {
+		if rec.Base == nil {
+			// Locally created, not yet snapshotted: the target lives on the
+			// record itself (store.Record.SymlinkTarget), not in a kopia
+			// DirEntry yet.
+			it.SymlinkTarget = rec.SymlinkTarget
+		} else if !rec.Dirty {
+			target, err := s.repo.ReadSymlink(ctx, rec.Base)
+			if err != nil {
+				log.Printf("[%s] symlink target read failed: id=%q name=%q: %v", tag, rec.ID, rec.Name, err)
+			} else {
+				it.SymlinkTarget = target
+			}
 		}
 	}
 
@@ -650,12 +657,13 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	}
 
 	var a struct {
-		ParentID    string    `json:"parentID"`
-		Name        string    `json:"name"`
-		Type        string    `json:"type"` // "f" or "d"
-		ContentPath string    `json:"contentPath,omitempty"`
-		Mode        uint32    `json:"mode,omitempty"`
-		ModTime     time.Time `json:"modTime,omitempty"`
+		ParentID      string    `json:"parentID"`
+		Name          string    `json:"name"`
+		Type          string    `json:"type"` // "f", "d", or "s"
+		ContentPath   string    `json:"contentPath,omitempty"`
+		Mode          uint32    `json:"mode,omitempty"`
+		ModTime       time.Time `json:"modTime,omitempty"`
+		SymlinkTarget string    `json:"symlinkTarget,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
@@ -695,9 +703,16 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 		f.Close() //nolint:errcheck
 
+	case string(snapshot.EntryTypeSymlink):
+		if a.SymlinkTarget == "" {
+			return errResponse(CodeInvalidRequest, "item.create type %q needs symlinkTarget", a.Type)
+		}
+
+		id, err = s.st.CreateSymlink(a.ParentID, a.Name, a.SymlinkTarget, a.ModTime)
+
 	default:
-		return errResponse(CodeInvalidRequest, "item.create type must be %q or %q",
-			snapshot.EntryTypeFile, snapshot.EntryTypeDirectory)
+		return errResponse(CodeInvalidRequest, "item.create type must be %q, %q, or %q",
+			snapshot.EntryTypeFile, snapshot.EntryTypeDirectory, snapshot.EntryTypeSymlink)
 	}
 
 	if err != nil {

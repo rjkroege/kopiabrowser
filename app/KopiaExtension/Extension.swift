@@ -357,6 +357,22 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         return contentType?.conforms(to: .folder) ?? false
     }
 
+    /// Whether an incoming `createItem` request describes a symlink.
+    /// prompts/085 Bug 1: the framework never hands a byte-stream `contents:`
+    /// URL for a symlink template — a symlink's "content" is its target path,
+    /// not a stream — so `url` is always nil here and the old file-branch
+    /// fallback tried (and permanently failed) to open that nil path as file
+    /// content, feeding an unthrottled retry storm. `symlinkTargetPath` is the
+    /// framework-provided signal (same property Item.swift already surfaces
+    /// on the read path, prompts/065) and is authoritative when present.
+    static func isSymlink(contentType: UTType?, symlinkTargetPath: String?) -> Bool {
+        if symlinkTargetPath != nil {
+            return true
+        }
+
+        return contentType?.conforms(to: .symbolicLink) ?? false
+    }
+
     public func createItem(basedOn itemTemplate: NSFileProviderItem,
                            fields: NSFileProviderItemFields,
                            contents url: URL?,
@@ -368,7 +384,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         queue.async {
             let parentID = DomainSession.storeID(itemTemplate.parentItemIdentifier)
             let isDir = Self.isDirectory(contentType: itemTemplate.contentType, url: url)
-            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) dir=\(isDir) hasContent=\(url != nil)")
+            // itemTemplate.symlinkTargetPath is an @optional ObjC protocol
+            // property returning String? — Swift bridges that as String??
+            // (outer optional: accessor present at all; inner: nil target).
+            // Flatten with `?? nil` rather than double-unwrapping by hand.
+            let symlinkTargetPath: String? = itemTemplate.symlinkTargetPath ?? nil
+            let isSymlink = !isDir && Self.isSymlink(contentType: itemTemplate.contentType, symlinkTargetPath: symlinkTargetPath)
+            let type = isDir ? "d" : (isSymlink ? "s" : "f")
+            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil)")
 
             do {
                 let session = try self.session()
@@ -376,9 +399,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let ffi = try session.createItem(.init(
                     parentID: parentID,
                     name: itemTemplate.filename,
-                    type: isDir ? "d" : "f",
+                    type: type,
                     contentPath: url?.path,
-                    modTime: itemTemplate.contentModificationDate ?? nil))
+                    modTime: itemTemplate.contentModificationDate ?? nil,
+                    symlinkTarget: isSymlink ? symlinkTargetPath : nil))
 
                 extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public)")
                 completionHandler(self.makeItem(ffi), [], false, nil)

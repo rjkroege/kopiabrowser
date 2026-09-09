@@ -1,13 +1,30 @@
 ---
 id: 074
 title: "item.create for old-style .nib bundle members permanently EISDIRs and retries forever, starving fileproviderd machine-wide"
-status: backlog
+status: fixed
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-09-03
+updated: 2026-09-08
 tags: [fileprovider, storm, item-create, eisdir, wharf, reconciliation]
 ---
+
+## Status update, 2026-09-08
+
+**Live-verified fixed.** The code fix referenced in this issue (Extension.swift's
+`isDirectory` checking `url.resourceValues(.isDirectoryKey)` before falling
+back to `contentType?.conforms(to: .folder)`) was already present in the tree
+but this issue was never marked closed or re-verified live. Checked directly
+during an unrelated same-day session (`prompts/085`'s symlink-bug fix +
+graceful reload): the exact three `.nib` names this issue names
+(`MainMenu.nib`, `BlotDocument.nib`, `BlotPreferences.nib`, all under the same
+parent `i892505`) appeared in the live log again post-reload, but now fail
+cleanly with `already-exists` (a correctly-classified permanent error from a
+duplicate create against an item that already exists as a directory) instead
+of the old `EISDIR`-driven unthrottled retry. Zero EISDIR occurrences in the
+log window checked. First two acceptance criteria below are satisfied; the
+third (fresh test-domain registration not stalling) and the regression-test
+criterion were not re-verified this session.
 
 ## Goal
 

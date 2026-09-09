@@ -347,6 +347,42 @@ func (f *dirtyFile) Open(_ context.Context) (fs.Reader, error) {
 
 var _ fs.File = (*dirtyFile)(nil)
 
+// dirtySymlink serves a locally created, not-yet-snapshotted symlink. Unlike
+// dirtyFile, its content is the target string held directly on the record
+// (store.Record.SymlinkTarget) — no delta-dir content file is ever created
+// for a symlink write, so there is nothing to freeze or open.
+type dirtySymlink struct {
+	rec store.Record
+}
+
+func (l *dirtySymlink) Name() string       { return l.rec.Name }
+func (l *dirtySymlink) Size() int64        { return int64(len(l.rec.SymlinkTarget)) }
+func (l *dirtySymlink) ModTime() time.Time { return l.rec.ModTime }
+func (l *dirtySymlink) IsDir() bool        { return false }
+func (l *dirtySymlink) Sys() any           { return nil }
+func (l *dirtySymlink) Mode() os.FileMode {
+	m := os.FileMode(0o777)
+	if l.rec.Mode != 0 {
+		m = os.FileMode(l.rec.Mode)
+	}
+
+	return m | os.ModeSymlink
+}
+func (l *dirtySymlink) Owner() fs.OwnerInfo         { return fs.OwnerInfo{} }
+func (l *dirtySymlink) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
+func (l *dirtySymlink) LocalFilesystemPath() string { return "" }
+func (l *dirtySymlink) Close()                      {}
+
+func (l *dirtySymlink) Readlink(_ context.Context) (string, error) {
+	return l.rec.SymlinkTarget, nil
+}
+
+func (l *dirtySymlink) Resolve(_ context.Context) (fs.Entry, error) {
+	return nil, errors.Errorf("cannot resolve unsnapshotted symlink %q", l.rec.Name)
+}
+
+var _ fs.Symlink = (*dirtySymlink)(nil)
+
 // overlayDir is a directory with modifications beneath it: the uploader
 // recurses into it, seeing base children merged with store overrides.
 type overlayDir struct {
@@ -496,6 +532,24 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 		return &overlayDir{ov: ov, rec: rec, baseDE: baseDE}, nil
 	}
 
+	if rec.Type == string(snapshot.EntryTypeSymlink) {
+		if rec.Base == nil {
+			// Locally created, not yet snapshotted: served straight from the
+			// record's stored target, not a delta-dir file (symlinks never get
+			// one — see dirtySymlink and Store.CreateSymlink).
+			return &dirtySymlink{rec: rec}, nil
+		}
+
+		de, err := DecodeDirEntry(rec.Base)
+		if err != nil {
+			return nil, err
+		}
+
+		de.Name = rec.Name
+
+		return &cleanSymlink{deBacked{de}, ov}, nil
+	}
+
 	if rec.Dirty {
 		path := filepath.Join(ov.st.DeltaDir(), rec.ContentFile)
 
@@ -524,10 +578,6 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 	}
 
 	de.Name = rec.Name
-
-	if rec.Type == string(snapshot.EntryTypeSymlink) {
-		return &cleanSymlink{deBacked{de}, ov}, nil
-	}
 
 	return &cleanFile{deBacked{de}, ov}, nil
 }

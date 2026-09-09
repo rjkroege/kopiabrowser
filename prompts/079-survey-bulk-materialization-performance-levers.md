@@ -55,6 +55,50 @@ checkout, VTK archives, a Chromium web-platform-tests fixture tree):
   system daemon), but understanding how much of it scales with *our*
   request volume (vs. being fixed per-item regardless of how we batch)
   matters for prioritizing the levers below.
+- **Precise same-session comparison, 2026-09-04 11:11** (`ps aux`, both
+  processes started ~5:40-5:41am same morning, so wall-clock-comparable):
+  `fileproviderd` at 256.2% instantaneous CPU, 621:58 (≈10h22m) cumulative
+  CPU time over ~5h47m wall time (≈179% average utilization — more than
+  one full core continuously). Our own extension
+  (`Provider.appex`) at 20.5% instantaneous, 56:03 cumulative over
+  ~5h46m wall time (≈16% average). **`fileproviderd` is consuming roughly
+  11x our extension's average CPU** (≈12.5x at the instantaneous reading);
+  `KopiaBrowser.app` (the UI process) is essentially idle throughout
+  (0:03 cumulative). Strengthens category F's framing with real numbers:
+  most of the CPU cost this session has been observing isn't ours to
+  reduce directly, and any of A-E's client-side levers would need to
+  reduce `fileproviderd`'s own per-item reconciliation work (not just our
+  request volume) to move the dominant cost.
+- **`sample`-based profile of `fileproviderd` itself, 2026-09-04 11:15**
+  (`sample 59209 10`, no sudo needed): 7 live threads, ~54,700 leaf-frame
+  samples over 10s. Categorized breakdown by leaf symbol:
+  - **58.4% idle/parked** — `__workq_kernreturn` (worker threads blocked
+    on the GCD workqueue) + `mach_msg2_trap` (the main thread, blocked in
+    `-[NSRunLoop run]` waiting for XPC the entire window — confirmed by
+    its sample count matching the main thread's total sample count
+    almost exactly). Genuinely idle, not compute.
+  - **14.4% disk I/O** — `pread`/`write`/`guarded_pwrite_np`/`madvise`
+    against the live SQLite tracking DB (the `db`/`db-wal` files under
+    `~/Library/Application Support/FileProvider/<instance-uuid>/database/`,
+    see [[080-measure-fileproviderd-backlog-size-proposal]]).
+  - **9.3% SQLite compute** — `sqlite3VdbeExec`, `sqlite3BtreeIndexMoveto`,
+    `vdbeRecordCompareInt`: real query execution (index seeks, record
+    comparisons) against `reconciliation_table`.
+  - **9.2% Swift/ObjC bridging overhead** — `Hasher.combine`,
+    `_NativeDictionary.init`, `swift_dynamicCast`, `objc_retain`/`release`:
+    overhead converting SQLite rows into Swift/ObjC model objects.
+  - **8.7% other** — Foundation/CoreFoundation (NSProgress tracking,
+    string/URL handling).
+
+  Active threads by name: `database` (RW queue), `database RO`,
+  `waiting-items-watching` — consistent with genuine reconciliation work
+  against the multi-million-row table, not a spin loop or a bug. Of the
+  ~42% of sampled time that isn't idle, no single function dominates —
+  it's a fairly even three-way split between disk I/O, SQLite query
+  execution, and Swift↔ObjC bridging. This confirms and quantifies the
+  earlier "genuine SQLite writes, not a spin loop" finding rather than
+  changing it — still not ours to optimize (closed-source daemon), but
+  now with a real breakdown instead of a qualitative impression.
 
 ## Task
 
@@ -129,6 +173,40 @@ Candidate levers, roughly grouped:
   with real concurrency, but this has not been directly measured under
   load this session).
 
+### F0. Ghost/orphaned FileProvider domains sharing the daemon (new, 2026-09-04)
+
+External research (a user-supplied ChatGPT transcript, "Investigating Slow
+Apple Fileproviderd Performance," `~/Downloads/Investigating Slow Apple
+Fileproviderd Performance.md`) documents a well-attested pathology:
+`fileproviderd` is a **single daemon shared by every registered
+provider** on the machine, and dead/uninstalled providers' domains often
+stay registered (`Enabled: true`) forever with no supported purge tool —
+one user reported 574 stale containers and 16+ hours of continuous
+rescans from this alone. **Confirmed live on this machine, 2026-09-04**:
+```
+~/Library/Application Support/FileProvider/org.liqui.fp9.p9provider/Domains.plist
+  NSFileProviderDomainDefaultIdentifier: {Connected: false, Enabled: true}
+~/Library/Application Support/FileProvider/com.example.apple-samplecode.FruitBasketL3UL39T9CD.Provider/Domains.plist
+  NSFileProviderDomainDefaultIdentifier: {Connected: false, Enabled: true}
+```
+`fp9.p9provider` is an old prototype of this same project; FruitBasket is
+Apple's own sample code (referenced early in this project's history as a
+pagination-pattern source, see `Enumerator.swift`'s cursor design). Both
+are still `Enabled`, meaning `fileproviderd` may still periodically try
+to reconcile them even though nothing uses them. Also found a stale
+root-level instance directory,
+`~/Library/Application Support/FileProvider/99FAD67D-806D-4A16-A56C-56D807EA14B2/database/`
+— `db`/`db-wal` untouched since Dec 2024, but `db-shm` touched as
+recently as **Jul 2026** — almost certainly an orphaned per-instance
+tracking DB from an earlier incarnation of our own domain (cf. the
+"4th ID churn" noted in project memory), never cleaned up by domain
+removal. **Not yet acted on** — disabling/removing these needs explicit
+user confirmation (touches state outside this project's own domain) —
+but if daemon-wide load is even partly attributable to housekeeping
+across *all* registered domains rather than purely our own domain's
+reconciliation, this is a real, low-risk, code-free lever worth
+prioritizing over anything in A-E.
+
 ### F. Reduce system-side reconciliation cost (indirect, speculative)
 - Everything in `fileproviderd` itself is out of our control, but the
   *volume* of reconciliation work it does is presumably proportional to
@@ -137,6 +215,49 @@ Candidate levers, roughly grouped:
   whether that also reduces `fileproviderd`'s own CPU burden as a
   side effect, or whether its cost is purely a function of final item
   count regardless of how many client calls it took to get there.
+
+### G. Other leads from the same external research, not yet verified
+
+- **Kernel watchdog kills partial/chunked fetches on high-latency
+  backends.** The transcript describes a documented pathology: full
+  materialization is lenient (OS waits minutes for large downloads), but
+  once partial/range fetching is used, a kernel watchdog treats repeated
+  ~3s-plus chunk stalls as a "stalled drive" and kills the read — making
+  slow/high-latency backends pathologically broken rather than just slow.
+  This is a plausible, **not yet checked**, alternate explanation for this
+  session's original "extreme poor performance downloading .../making/bigtree"
+  symptom (the report that opened this whole investigation) — distinct
+  from the reconciliation-backlog story this issue and 080/081 have been
+  chasing. Our backend is Backblaze B2 over the open internet (a real
+  ~2.5hr B2 DNS outage already happened this project's history, per
+  project memory), so range-fetch stalls under real network conditions
+  are plausible. Worth checking unified-log for kernel-watchdog/timeout
+  kill messages correlated with `fetchContents` calls before assuming
+  this doesn't apply.
+- **Non-convergent feedback loop, ruled unlikely by our own data.** The
+  transcript documents a real Nextcloud bug where Spotlight-triggered
+  re-marking of items as "dataless" never converges (items re-marked ~120
+  times each over 2+ hours, starving all real work). Our own
+  `is_pending` trend chart (published this session, ~3 hours of 5-minute
+  samples) shows the opposite: `is_pending=11` (largest bucket) declining
+  steadily and monotonically, `is_pending=0`/`7` climbing steadily — real
+  net progress, not oscillation. This is reassuring evidence we're *not*
+  in a Nextcloud-style non-convergent loop, worth stating explicitly
+  rather than leaving as an unexamined risk.
+- **"Delete/rebuild the tracking database" is a documented folk fix** for
+  a wedged `fileproviderd` (deleting the per-domain SQLite DB forces a
+  clean rebuild). Given this session's direct, working read-only access
+  to that exact database (see 080), this is now a concretely
+  understood option — but genuinely risky at our scale (millions of
+  rows): a rebuild could as easily re-trigger the same reconciliation
+  storm as fix anything. Documented here as a known lever, explicitly
+  **not recommended** without much more confidence than this survey has
+  reached.
+- **macOS 27 "Golden Gate" shows no evidence of fixing this class of
+  problem** (per the same transcript's follow-up research: no
+  FileProvider-related release notes or framework changelog entries,
+  fresh Nextcloud FileProvider crash reports during the beta as of
+  August 2026). Don't factor "wait for the next OS" into prioritization.
 
 ## Acceptance criteria
 
