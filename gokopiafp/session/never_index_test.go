@@ -71,6 +71,64 @@ func TestGitDirectoryExposesNeverIndexSentinel(t *testing.T) {
 	}
 }
 
+// TestNeverIndexSentinelModifyAndDeleteSucceed answers prompts/085's Bug 2:
+// opItemModify and opItemDelete must treat the synthetic
+// `.metadata_never_index` sentinel the same way opItemGet already does — a
+// benign no-op success, not a spurious `not-found`/`op-failed` error every
+// time something (Spotlight metadata sync, most likely) touches it. Before
+// this fix, item.modify returned CodeNotFound (a one-shot spurious error,
+// not a storm) and item.delete would have fallen through to the same
+// unthrottled-retry-storm misclassification prompts/074/085 already fixed
+// for other triggers, since Store.Delete's "unknown item" error isn't one of
+// opItemDelete's specially-classified permanent codes.
+func TestNeverIndexSentinelModifyAndDeleteSucceed(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	dirResp := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": ".git", "type": "d"},
+	})
+
+	var dirOut struct {
+		Item Item `json:"item"`
+	}
+	if err := json.Unmarshal(dirResp, &dirOut); err != nil {
+		t.Fatalf("decode item.create(.git): %v", err)
+	}
+
+	sentinelID := neverIndexSentinelIDFor(dirOut.Item.ID)
+
+	modifyResp := call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": sentinelID, "newName": "irrelevant.txt"},
+	})
+
+	var modifyOut struct {
+		Item Item `json:"item"`
+	}
+	if err := json.Unmarshal(modifyResp, &modifyOut); err != nil {
+		t.Fatalf("decode item.modify(sentinel): %v", err)
+	}
+
+	if modifyOut.Item.ID != sentinelID || modifyOut.Item.Name != neverIndexSentinelName {
+		t.Errorf("item.modify(sentinel) = %+v, want the unchanged sentinel item", modifyOut.Item)
+	}
+
+	call(t, m, map[string]any{
+		"op": "item.delete", "handle": handle,
+		"args": map[string]any{"itemID": sentinelID},
+	})
+
+	// The sentinel is synthesized fresh on every lookup, not stored — it
+	// must still be there after the no-op "delete".
+	got := itemGet(t, m, handle, sentinelID)
+	if got.ID != sentinelID || got.Name != neverIndexSentinelName {
+		t.Errorf("item.get(sentinel) after delete = %+v, want it still present", got)
+	}
+}
+
 // TestOpWorkingSetDispatch drives the three "workingset.*" ops through
 // Manager.Call itself (not the Session methods directly), so the op-dispatch
 // wiring in session.go's Call switch is exercised — the successor to

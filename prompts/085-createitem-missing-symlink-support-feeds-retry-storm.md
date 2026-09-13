@@ -1,11 +1,11 @@
 ---
 id: 085
 title: "createItem has no symlink support at all (write-path gap, read-path parity exists since prompts/065) — ENOENT-on-empty-contentPath misclassified as transient, feeding an unthrottled retry storm; item.modify also missing item.get's synthetic-sentinel short-circuit"
-status: partially-fixed
+status: done
 priority: high
 type: bug
 created: 2026-09-06
-updated: 2026-09-08
+updated: 2026-09-13
 tags: [fileprovider, storm, item-create, item-modify, symlink, never-index, wharf]
 ---
 
@@ -178,6 +178,40 @@ blocking bug on its own. Still incorrect: the right behavior is a benign
 no-op success (there is nothing real to persist for a synthetic item),
 matching how `opItemGet` already treats it, not an error.
 
+## Resolution — Bug 2 (2026-09-13)
+
+Added the same `isNeverIndexSentinelID` short-circuit `opItemGet` already had
+to both `opItemModify` and `opItemDelete` (`gokopiafp/session/ops.go`):
+- `opItemModify` now returns success (echoing `neverIndexSentinelItemFor`)
+  instead of `CodeNotFound` for a sentinel ID, ignoring whatever fields were
+  requested.
+- `opItemDelete` gained the same check on the Task's suggestion to audit
+  other handlers uniformly: `Store.Delete`'s "unknown item" error for a
+  sentinel ID isn't one of the codes `opItemDelete` classifies as permanent
+  (only `ErrHasChildren` is), so it would have fallen through to generic
+  `CodeOpFailed` → `.serverUnreachable` — the exact misclassification shape
+  Bug 1 and prompts/074 already fixed for other triggers. Reports success
+  (nothing to delete; the sentinel is synthesized fresh on every
+  item.get/dir.enumerate, not stored) instead.
+- `opContentEnsure`/`opDirEnumerate` were checked too: both already return
+  `CodeNotFound` (permanent) for an unknown sentinel ID via their existing
+  `s.st.Get` miss path, so no storm risk there — left unchanged.
+
+New test `TestNeverIndexSentinelModifyAndDeleteSucceed`
+(`gokopiafp/session/never_index_test.go`): creates a `.git` directory,
+calls `item.modify` and `item.delete` against its synthetic sentinel child,
+asserts both succeed, and confirms the sentinel is still present afterward
+(it's synthesized, not deletable). Full `go test ./...` green.
+
+`actionaudit` run against a scratch copy of the live "a" domain's
+`store.bbolt` (`-since "2026/09/12 00:00:00"`): 99 MISSING, 0 UNEXPLAINED,
+0 MISMATCH. All 99 are the same handful of item IDs (`i1537395`, `i1537412`,
+`i3170393`, `i3178885`, plus a few `making/project-a` build-tree tombstones)
+recurring across dozens of consecutive manifests — the exact
+[[088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots]]
+signature, pre-existing and unrelated to this change (confirmed no sentinel
+IDs appear in the findings). Zero new or unexplained findings from this fix.
+
 ## Task
 
 - **Bug 1 (do first, higher impact):**
@@ -209,15 +243,21 @@ matching how `opItemGet` already treats it, not an error.
 
 ## Acceptance criteria
 
-- Copying (or otherwise creating) a symlink-containing directory tree into a
-  live KopiaBrowser-mounted domain no longer produces a repeating
+- [x] Copying (or otherwise creating) a symlink-containing directory tree
+  into a live KopiaBrowser-mounted domain no longer produces a repeating
   `createItem failed ... opening content "": open : no such file or
   directory` loop — either the symlink is created correctly, or it fails
   once with a permanent, correctly-classified error and is never retried.
-- `modifyItem` against a `.metadata_never_index` sentinel item ID succeeds
-  (or is silently ignored) rather than logging `error=not-found` every time.
-- `actionaudit` clean after the fix, per the standard write-path-change
-  verification (`runbook.md` §9).
+  Live-verified 2026-09-08 (see Status update above).
+- [x] `modifyItem` against a `.metadata_never_index` sentinel item ID
+  succeeds (or is silently ignored) rather than logging `error=not-found`
+  every time. Fixed 2026-09-13 (see Resolution above); `opItemDelete` fixed
+  the same way as a uniform sweep of the same gap.
+- [x] `actionaudit` clean-of-new-findings after the fix, per the standard
+  write-path-change verification (`runbook.md` §9) — not clean-of-all-findings
+  (99 pre-existing 088-shaped MISSING entries remain, expected per that
+  issue), but zero UNEXPLAINED/MISMATCH and zero findings touching this
+  change's code path. See Resolution above.
 
 ## Notes
 

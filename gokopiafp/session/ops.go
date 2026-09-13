@@ -776,6 +776,16 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		return errResponse(CodeInvalidRequest, "item.modify needs itemID")
 	}
 
+	if parentID, ok := isNeverIndexSentinelID(a.ItemID); ok {
+		// See opItemGet's identical check (prompts/053/085): a live `.git`
+		// directory's synthetic `.metadata_never_index` child has no store
+		// record and nothing real to persist — a benign no-op success,
+		// echoing the same synthesized item back, rather than a spurious
+		// not-found error every time something (Spotlight metadata sync,
+		// most likely) touches its attributes.
+		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
+	}
+
 	rec, ok := s.st.Get(a.ItemID)
 	if !ok || rec.Tombstone {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
@@ -866,6 +876,18 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	}
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.delete needs itemID")
+	}
+
+	if _, ok := isNeverIndexSentinelID(a.ItemID); ok {
+		// See opItemGet/opItemModify's identical check (prompts/053/085): the
+		// sentinel has no store record, so Store.Delete would otherwise fail
+		// with a generic "unknown item" error that opItemDelete's own error
+		// handling doesn't classify as permanent (only ErrHasChildren is),
+		// which would feed the same unthrottled-retry-storm misclassification
+		// prompts/074/085 fixed for other triggers. Nothing to actually
+		// delete — it's synthesized fresh on every item.get/dir.enumerate —
+		// so report success.
+		return okResponse(map[string]any{})
 	}
 
 	if err := s.st.Delete(a.ItemID, a.Recursive); err != nil {
