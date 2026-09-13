@@ -536,6 +536,43 @@ fileproviderctl evaluate                        # sync-status evaluation
 when Finder shows stale state: it prints per-domain sync anchors, pending
 items, and error queues.
 
+### Diagnosing Provider.appex process-relaunch churn (prompts/087)
+
+If the extension feels sluggish under sustained reconciliation load even
+though `Provider.appex`'s own CPU sample looks idle or fast, check whether
+the *process itself* is being killed and cold-relaunched by `fileproviderd`
+faster than expected — every relaunch pays full process-launch cost
+(sandbox/container/keychain/XPC init) plus a cold `DomainSession.open`
+(`Extension.session()`'s `cachedSession` starts `nil` again), which can look
+like lock contention in a point-in-time `sample` without being one.
+
+```sh
+tools/diagnose.sh relaunches [window]   # default 2h
+```
+
+Prints the count of distinct `Provider` PIDs seen in the window, interval
+stats (min/median/max, and how many intervals were under 2 minutes), and a
+count of `fileproviderd`'s `extension request grace timer ran out` warning
+in the same window (see the caveat the command prints about that specific
+line's reproducibility — it has been observed to not reappear on a later
+`log show` re-query of the same historical window; treat a `0` count as
+inconclusive, and rely on the relaunch-PID interval stats instead).
+
+**Found live, 2026-09-09** (`prompts/087`): `Provider.appex` was relaunched
+on a modal ~85–105s cadence, continuously, for hours under sustained
+`reconciliation_table` backlog-draining load — 85 distinct PIDs over a 4-hour
+window, 66/84 intervals under 2 minutes. Ruled out KopiaBrowser's own
+`pollTimer` (`Extension.swift`, fixed 15-minute interval) as the cause. A
+`sample` of the extension taken *during* one of these ~90s windows can show
+every enumerator/session-lock caller queued for the entire sample with no
+holder ever observed — that's very likely an artifact of sampling squarely
+inside a cold-restart window, not a persistent contention bug: a follow-up
+`sample` taken later, when the process had been alive several minutes past
+its last relaunch, showed no such pileup under comparably busy conditions.
+Still open: what specifically triggers each relaunch (only one instance of
+the grace-timer warning was ever captured directly, and it did not
+reproduce on re-query).
+
 ## 3. Test repository
 
 Created by `tools/mkrepo.sh`; removed by `tools/rmrepo.sh`. Fixture contents,

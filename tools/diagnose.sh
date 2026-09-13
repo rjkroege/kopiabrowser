@@ -16,6 +16,10 @@
 #   tools/diagnose.sh errors [window]   only error/fail/"not registered" lines
 #   tools/diagnose.sh watch             live stream (Ctrl-C to stop)
 #   tools/diagnose.sh crash             newest appex crash + Go stderr log
+#   tools/diagnose.sh relaunches [window]  Provider.appex process-relaunch
+#                                        cadence (prompts/087): distinct PIDs,
+#                                        interval stats, grace-timer count
+#                                        (default 2h)
 #   tools/diagnose.sh                    = stop + start + errors 2m
 #
 # Typical loop: reproduce the failure in Finder, then `tools/diagnose.sh errors`.
@@ -133,6 +137,58 @@ PY
     echo "(crash count: $(ls "$HOME/Library/Logs/DiagnosticReports/"Provider-*.ips 2>/dev/null | wc -l | tr -d ' '))"
 }
 
+# relaunches: prompts/087 found Provider.appex being killed and cold-relaunched
+# by fileproviderd on a ~85-105s modal cadence, sustained for hours under
+# reconciliation-backlog load — a likely bigger cost than any lock contention
+# inside a single long-lived process, since every relaunch pays full
+# cold-start (sandbox/container/XPC init + DomainSession.open) again. This
+# reproduces the PID-counting + interval + grace-timer-count analysis that
+# investigation did by hand, so it doesn't need to be hand-assembled each time
+# it's checked again.
+relaunches() {
+    local window="${1:-2h}"
+    echo "=== Provider.appex relaunch cadence, last $window ==="
+    "$LOG" show --predicate 'process == "Provider"' --style compact --last "$window" 2>/dev/null \
+        | grep -oE '^[0-9-]+ [0-9:.]+ .{1,3} Provider\[[0-9]+' \
+        | awk '{ts=$1" "$2; match($0,/Provider\[[0-9]+/); pid=substr($0,RSTART+9,RLENGTH-9); if(!(pid in seen)){print ts, pid; seen[pid]=1}}' \
+        > /tmp/kb_relaunches.$$.txt
+    local n
+    n=$(wc -l < /tmp/kb_relaunches.$$.txt | tr -d ' ')
+    echo "distinct Provider PIDs seen: $n"
+    if [ "$n" -lt 2 ]; then
+        echo "(fewer than 2 relaunches in this window — nothing to compute intervals from)"
+        rm -f /tmp/kb_relaunches.$$.txt
+    else
+        /usr/bin/python3 - /tmp/kb_relaunches.$$.txt <<'PY'
+import datetime, sys
+lines = open(sys.argv[1]).read().strip().split("\n")
+deltas = []
+prev = None
+for l in lines:
+    ts, pid = l.rsplit(" ", 1)
+    t = datetime.datetime.strptime(ts, "%Y-%m-%d %H:%M:%S.%f")
+    if prev is not None:
+        deltas.append((t - prev).total_seconds())
+    prev = t
+deltas.sort()
+n = len(deltas)
+print(f"intervals: n={n}  min={deltas[0]:.0f}s  median={deltas[n//2]:.0f}s  max={deltas[-1]:.0f}s")
+under_2min = sum(1 for d in deltas if d < 120)
+print(f"  {under_2min}/{n} intervals were under 2 minutes")
+PY
+        rm -f /tmp/kb_relaunches.$$.txt
+    fi
+    echo
+    echo "=== 'extension request grace timer ran out' occurrences, last $window ==="
+    "$LOG" show --predicate 'process == "fileproviderd"' --style compact --last "$window" 2>/dev/null \
+        | grep -c "grace timer ran out" || true
+    echo "(note: this specific WARNING-level line has been observed to NOT"
+    echo " reappear on a later re-query of the same historical window in this"
+    echo " environment — treat a 0 here as inconclusive, not as proof no"
+    echo " grace-timer expiry happened; cross-check against the relaunch-PID"
+    echo " count above, which is the more reliable signal.)"
+}
+
 case "${1:-}" in
     stop)    stop ;;
     crash)   crash ;;
@@ -141,6 +197,7 @@ case "${1:-}" in
     rebuild) stop; ( cd "$ROOT" && make app ); reload_extension; start; verify_fresh ;;
     logs)    logs "${2:-}" ;;
     errors)  errors "${2:-}" ;;
+    relaunches) relaunches "${2:-}" ;;
     watch)   echo "streaming (Ctrl-C to stop)…"; "$LOG" stream --level debug --predicate "$PRED" --style compact ;;
     "")      stop; reload_extension; start; verify_fresh; echo; echo "reproduce the failure in Finder, then: tools/diagnose.sh errors"; ;;
     *)       echo "unknown: $1"; sed -n '2,20p' "$0"; exit 2 ;;
