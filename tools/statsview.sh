@@ -20,11 +20,34 @@ fi
 FILE=$1
 QUERY=${2:-kinds}
 
-# Emit one JSON value per stats event, with "kind" and "logtime" injected. The
-# standard logger prefixes only the header line with a timestamp; the indented
-# JSON that follows is raw, so continuation lines are passed through verbatim.
+# Emit one JSON value per stats event, with "kind" and "logtime" injected.
+# Two on-disk formats both occur in the wild and are both handled here:
+#   - compact, single-line: "TIMESTAMP stats KIND {...}" (what the running
+#     extension actually emits in production, confirmed 2026-09-13 against a
+#     live log — despite design.md §9.1's pretty-printed example);
+#   - pretty-printed, multi-line: a "TIMESTAMP stats KIND" header line, a
+#     bare "{" line, indented fields, a bare "}" line. Kept in case a build
+#     or logging mode ever produces this form again.
 extract() {
     awk '
+    # Compact single-line form.
+    /(^|[[:space:]])stats [a-z_]+ \{.*\}[[:space:]]*$/ {
+        line = $0
+        si = index(line, "stats ")
+        logtime = (si > 1) ? substr(line, 1, si - 2) : ""
+        rest = substr(line, si + 6)
+        sp = index(rest, " ")
+        kind = substr(rest, 1, sp - 1)
+        json = substr(rest, sp + 1)
+        inner = substr(json, 2, length(json) - 2)
+        if (inner == "") {
+            printf "{\"kind\":\"%s\",\"logtime\":\"%s\"}\n", kind, logtime
+        } else {
+            printf "{\"kind\":\"%s\",\"logtime\":\"%s\",%s}\n", kind, logtime, inner
+        }
+        next
+    }
+    # Pretty-printed multi-line form: header line ends right after the kind.
     /(^|[[:space:]])stats [a-z_]+$/ {
         i = index($0, "stats ")
         logtime = (i > 1) ? substr($0, 1, i - 2) : ""
