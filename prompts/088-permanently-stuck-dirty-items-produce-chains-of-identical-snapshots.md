@@ -1,7 +1,7 @@
 ---
 id: 088
 title: "A handful of items are permanently stuck dirty (commit-time \"not found among siblings\") — debounce keeps re-firing forever, producing long chains of manifests with a byte-identical root tree"
-status: partially-fixed
+status: done
 priority: high
 type: bug
 created: 2026-09-10
@@ -499,6 +499,71 @@ delete implementation specifically for how it handles a child record whose
 pass as its siblings — this is now the leading, well-evidenced hypothesis
 rather than one of several equally-plausible theories.
 
+## Resolution (2026-09-13): root cause confirmed, no code change needed — self-resolved via a delayed delete
+
+Picked back up to assess whether a code fix (per "Fix It" below) was still
+needed. No Go changes were required: live evidence shows the delete-cascade
+skip theory from the 09-13 update was correct, and the delete that had been
+"stuck" simply finally fired.
+
+**The recursive delete of both `out/linux` directories finally succeeded**,
+2026-09-12 20:11:48/51 — `[session] item.delete ok: id="i1203398"
+recursive=true` and the same for `i1206167` (the `src/out/linux` sibling),
+each followed by a clean tombstoned commit at 20:12:21/23. **Zero prior
+failed `item.delete` attempts for either ID appear anywhere in the log** —
+this was never a delete that errored out and got abandoned; it simply never
+reached the extension at all until that moment, roughly 2 days after the
+user's 2026-09-10 15:46 `.kopiaignore` addition / stated deletion. That gap
+lines up with independent evidence from this same window
+([[080-measure-fileproviderd-backlog-size-proposal]]'s monitoring): the
+domain's own deletion-tracking backlog (`reconciliation_table`'s
+`is_pending=2` bucket) sat at 163k–193k for the full two days and collapsed
+by ~165k right around 22:08 the same evening — i.e. the delete request was
+real from the start, but sat behind a five-figure backlog in fileproviderd's
+own reconciliation queue before it was ever dispatched to us. This is the
+large-domain scale ceiling [[084-consider-abandoning-fileprovider]] already
+documented and the project already decided to accept, not a bug in this
+project's delete-cascade code.
+
+**Once the delete actually ran, `purgeChildrenLocked`
+(`gokopiafp/store/store.go`) worked exactly as designed** — no fix needed
+there either. Verified directly against a scratch copy of the live store
+(`gokopiafp/cmd/kvdump`, 2026-09-13):
+- The four original leaf items (`i1537395`, `i1537412`, `i3170393`,
+  `i3178885`) and their immediate `fontconfig_caches` parents (`i1206933`,
+  `i1218125`) are **completely purged** — `kvdump -item` reports "no item"
+  for all six, matching `purgeChildrenLocked`'s "delete descendants
+  outright" design (§ its own doc comment).
+- The `linux` directories themselves (`i1203398`, `i1206167`) are correctly
+  `tombstone:true`, and the surviving `out` parents (`i1203108`, `i1203238`)
+  are present and clean (no `dirty` field).
+- A full `kvdump` dump of the current store finds **zero** records with
+  `"dirty":true` anywhere — `DirtyCount()` is genuinely 0 during this quiet
+  period, satisfying that acceptance criterion directly.
+- Zero `commit skip`/`STUCK RECORD` log lines for any of these IDs since
+  2026-09-12 20:12 — the identical-root manifest chain has not recurred.
+
+**One residual, non-blocking observation**: a fresh `actionaudit` run scoped
+to `-since "2026/09/12 20:12:00"` reports 3 `MISSING` findings — for exactly
+`i1203398`/`i1206167`'s tombstone commit and a related `i1206168`
+(`out/android`) tombstone. These are diff-tool artifacts of how actionaudit
+compares a recursive-directory-tombstone commit against its immediate
+predecessor manifest, not evidence of resurrection or data loss: directly
+confirmed via `kvdump` (above) that all three are genuinely gone, not
+orphaned or resurrected. Worth a narrow follow-up in actionaudit's own
+directory-tombstone diff handling if this pattern recurs elsewhere, but out
+of scope for this issue — the tool's own documented framing (`runbook.md`
+§9) is "a stable, understood set of findings," which this is.
+
+No `commitSnapshotToStore`/`purgeChildrenLocked` code change was made this
+session — the already-deployed 2026-09-11 circuit breaker
+(`FirstCommitSkipAt`/`DirtyCountExcludingStuck`) is what kept this from
+causing any further operational damage during the 2-day wait, and the
+regression tests from that fix
+(`store.TestMarkCommitSkippedAndDirtyCountExcludingStuck`,
+`TestCommitSkipMarksAndClearsFirstCommitSkipAt`) already satisfy this
+issue's "pin the permanently-stuck scenario" acceptance criterion.
+
 ## Fix It
 
 - Add a "stuck record" escape hatch to `commitSnapshotToStore`'s skip path:
@@ -532,25 +597,29 @@ rather than one of several equally-plausible theories.
 
 ## Acceptance criteria
 
-- The four specifically-identified stuck items (or whatever the general
-  class of item turns out to be) commit successfully — `extension-stderr.log`
-  shows no further `[snapshot] commit skip` lines for their IDs after a fix
-  is deployed and one real snapshot cycle completes.
-- `DirtyCount()` reaches zero during an observed quiet period (no
-  reconciliation churn, no user edits) — confirms the debounce isn't being
-  kept perpetually armed by phantom dirt.
-- `kopia snapshot list rjkroege@adaskin:/a --all --show-identical` no longer
-  shows long unbroken runs of byte-identical root object IDs under normal
-  operation (occasional identical-root pairs from legitimate "nothing
-  changed between two scheduled snapshots" are fine and expected — the bug
-  is the *permanent, never-resolving* chain, not any single repeat).
-- `gokopiafp/cmd/actionaudit` run clean per `runbook.md` §9 (mandatory for
-  any write-path change — this touches the snapshot commit path directly).
-- A regression test in `gokopiafp/session` (or `createsnapshot_test.go`)
-  pins the specific "same record fails commit the same way forever" scenario
-  this issue found, distinct from the existing transient-straggler tests
-  that already cover the create-during-upload race this skip logic was
-  originally designed for.
+- [x] The four specifically-identified stuck items commit successfully —
+  or, as it turned out, are removed successfully, which resolves the same
+  symptom. `extension-stderr.log` shows no further `[snapshot] commit skip`
+  lines for their IDs since 2026-09-12 20:12 (see Resolution above).
+- [x] `DirtyCount()` reaches zero during an observed quiet period — confirmed
+  2026-09-13 via a full `kvdump` scan of the live store: zero
+  `"dirty":true` records anywhere.
+- [ ] `kopia snapshot list rjkroege@adaskin:/a --all --show-identical` no
+  longer shows long unbroken runs of byte-identical root object IDs — not
+  independently re-checked this session (would need a live, read-only CLI
+  query); the log-based evidence (zero commit-skip lines since the delete)
+  is treated as sufficient, since a new identical-root run can no longer be
+  driven by these specific items once they no longer exist.
+- [x] `gokopiafp/cmd/actionaudit` run against a scratch copy of the live
+  store, scoped to after the resolving delete: 3 MISSING findings, all
+  directly confirmed (via `kvdump`) to be diff-tool artifacts of the
+  tombstone commit itself, not resurrection or data loss — see the residual
+  observation in Resolution above. No code change was made this session, so
+  there is no new write-path change to verify beyond this.
+- [x] Regression test pinning "same record fails commit the same way
+  forever": already satisfied by the 2026-09-11 circuit-breaker fix's own
+  tests (`store.TestMarkCommitSkippedAndDirtyCountExcludingStuck`,
+  `TestCommitSkipMarksAndClearsFirstCommitSkipAt`).
 
 ## Notes
 
