@@ -106,6 +106,16 @@ func decode(line string) (stats.Event, bool) {
 		if json.Unmarshal(raw, &e) == nil {
 			return e, true
 		}
+	case "dispatch":
+		var e stats.DispatchEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
+	case "lock":
+		var e stats.LockEvent
+		if json.Unmarshal(raw, &e) == nil {
+			return e, true
+		}
 	}
 
 	return nil, false
@@ -136,5 +146,17 @@ func fold(e stats.Event, sums map[string]float64) {
 	case stats.FetchEvent:
 		sums["bytes"] += float64(ev.Bytes)
 		sums["ms"] += float64(ev.Ms)
+	case stats.DispatchEvent:
+		sums["count"] += float64(ev.Count)
+		sums["min_ms"] += float64(ev.MinMs)
+		sums["p50_ms"] += float64(ev.P50Ms)
+		sums["p99_ms"] += float64(ev.P99Ms)
+		sums["max_ms"] += float64(ev.MaxMs)
+	case stats.LockEvent:
+		sums["count"] += float64(ev.Count)
+		sums["min_us"] += float64(ev.MinUs)
+		sums["p50_us"] += float64(ev.P50Us)
+		sums["p99_us"] += float64(ev.P99Us)
+		sums["max_us"] += float64(ev.MaxUs)
 	}
 }

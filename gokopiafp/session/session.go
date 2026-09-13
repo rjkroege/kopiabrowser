@@ -320,14 +320,74 @@ type Manager struct {
 	sessions map[uint64]*Session
 	requests map[string]context.CancelFunc
 	sink     func(eventJSON string)
+
+	dispatchRec  *stats.Recorder
+	dispatchMu   sync.Mutex
+	dispatchLast map[string]time.Time
+	dispatchGaps map[string][]float64
 }
+
+// dispatchFlushThreshold is how many inter-arrival gaps accumulate for one op
+// kind before a DispatchEvent summarizing them is logged and the buffer
+// resets (prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md).
+const dispatchFlushThreshold = 500
 
 // NewManager creates an empty Manager.
 func NewManager() *Manager {
 	return &Manager{
-		sessions: map[uint64]*Session{},
-		requests: map[string]context.CancelFunc{},
+		sessions:     map[uint64]*Session{},
+		requests:     map[string]context.CancelFunc{},
+		dispatchRec:  stats.New(),
+		dispatchLast: map[string]time.Time{},
+		dispatchGaps: map[string][]float64{},
 	}
+}
+
+// recordDispatch tracks the inter-arrival gap for op — the time since the
+// previous dispatch of that same op kind into Call — and flushes a
+// DispatchEvent summary once dispatchFlushThreshold gaps have accumulated.
+// The very first dispatch of an op kind has no prior arrival to diff against
+// and is only recorded as the new "last" timestamp.
+func (m *Manager) recordDispatch(op string) {
+	now := time.Now()
+
+	m.dispatchMu.Lock()
+	defer m.dispatchMu.Unlock()
+
+	if last, ok := m.dispatchLast[op]; ok {
+		m.dispatchGaps[op] = append(m.dispatchGaps[op], float64(now.Sub(last).Microseconds())/1000)
+	}
+
+	m.dispatchLast[op] = now
+
+	if len(m.dispatchGaps[op]) >= dispatchFlushThreshold {
+		m.flushDispatchLocked(op)
+	}
+}
+
+// flushDispatchLocked summarizes and clears the accumulated inter-arrival
+// gaps for op. Caller holds dispatchMu.
+func (m *Manager) flushDispatchLocked(op string) {
+	gaps := m.dispatchGaps[op]
+	m.dispatchGaps[op] = nil
+
+	if len(gaps) == 0 {
+		return
+	}
+
+	sort.Float64s(gaps)
+
+	n := len(gaps)
+	p99 := gaps[int(float64(n-1)*0.99)]
+
+	m.dispatchRec.Record(stats.DispatchEvent{
+		Op:    op,
+		Count: n,
+		MinMs: int64(gaps[0]),
+		P50Ms: int64(gaps[n/2]),
+		P99Ms: int64(p99),
+		MaxMs: int64(gaps[n-1]),
+	})
 }
 
 // SetEventSink installs the Go→Swift event emitter (kfp_set_event_callback).
@@ -405,6 +465,16 @@ func okResponse(result any) []byte {
 // never pass a repository password or connection token to a log call.
 const tag = "session"
 
+// metaLastGracefulCloseAt is a store meta key (RFC3339Nano timestamp) set by
+// Session.close and consumed once by the next opRepoOpen
+// (prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md):
+// turns prompts/087's indirect, unified-log PID-scraping relaunch detection
+// into a direct signal the extension logs about itself. Present and parseable
+// on open ⇒ the previous session for this domain's store ended gracefully;
+// absent (including the very first open ever) ⇒ either a first open or the
+// previous session never reached close() — a crash, not normal recycling.
+const metaLastGracefulCloseAt = "lastGracefulCloseAt"
+
 // Call dispatches one kfp_call request and always returns a JSON response.
 //
 // Call is invoked concurrently: kfp_call (ffi.go) is a //export'd C symbol
@@ -421,6 +491,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 	if err := json.Unmarshal(requestJSON, &req); err != nil {
 		return errResponse(CodeInvalidRequest, "decoding request: %v", err)
 	}
+
+	m.recordDispatch(req.Op)
 
 	ctx := context.Background()
 
@@ -669,6 +741,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "opening store: %v", err)
 	}
 
+	logColdStart(st)
+
 	// A previous run may have left a snapshot staging dir (hard links pinning
 	// frozen content) if it was killed mid-upload; no snapshot is running at
 	// open, so any staging is stale — reclaim it.
@@ -805,8 +879,37 @@ func (s *Session) close(ctx context.Context) {
 		s.prefetch.Close() //nolint:errcheck
 	}
 
+	// Mark this as a graceful close before st.Close() releases the bbolt file
+	// lock, so the next opRepoOpen against this same store can tell a normal
+	// shutdown apart from a crash (metaLastGracefulCloseAt's doc comment).
+	s.st.SetMeta(metaLastGracefulCloseAt, time.Now().UTC().Format(time.RFC3339Nano))
+
 	s.st.Close()      //nolint:errcheck
 	s.repo.Close(ctx) //nolint:errcheck
+}
+
+// logColdStart reports, once per open, whether the previous session against
+// st ended gracefully or not (metaLastGracefulCloseAt's doc comment) — a
+// direct replacement for prompts/087's indirect unified-log PID-scraping
+// technique. The marker is cleared immediately after being read so that if
+// *this* session crashes before its own close(), the next open correctly
+// reports graceful=false rather than replaying a stale timestamp.
+func logColdStart(st *store.Store) {
+	last := st.GetMeta(metaLastGracefulCloseAt)
+	if last == "" {
+		log.Printf("[%s] cold start: graceful=false (no prior graceful-close marker found — first open, or the previous session did not close cleanly)", tag)
+		return
+	}
+
+	st.SetMeta(metaLastGracefulCloseAt, "")
+
+	t, err := time.Parse(time.RFC3339Nano, last)
+	if err != nil {
+		log.Printf("[%s] cold start: graceful=true, but its timestamp %q failed to parse: %v", tag, last, err)
+		return
+	}
+
+	log.Printf("[%s] cold start: graceful=true sinceLastShutdown=%.1fs", tag, time.Since(t).Seconds())
 }
 
 func (m *Manager) opRepoClose(ctx context.Context, handle uint64) []byte {

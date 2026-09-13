@@ -222,6 +222,58 @@ type Store struct {
 	closing       bool
 
 	wg sync.WaitGroup
+
+	// lockStatsMu guards lockWaits only — a separate, always-uncontended lock
+	// so timing the main mu never itself contends on that same mu (prompts/090).
+	lockStatsMu sync.Mutex
+	lockWaits   []time.Duration
+}
+
+// lockWaitFlushThreshold is how many s.mu wait-time samples accumulate on
+// Get/ChildrenOf — the hot read paths every item.get/dir.enumerate call goes
+// through — before a LockEvent summarizing them is logged and the buffer
+// resets (prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md,
+// closing 006-item-get-dominates-storm-call-volume's long-open "profile
+// store.Store.mu contention" task).
+const lockWaitFlushThreshold = 2000
+
+// recordLockWait appends one s.mu wait-time sample, flushing a summary once
+// lockWaitFlushThreshold have accumulated. Uses its own lock (lockStatsMu),
+// never s.mu itself, so measuring contention adds none of its own.
+func (s *Store) recordLockWait(d time.Duration) {
+	s.lockStatsMu.Lock()
+	s.lockWaits = append(s.lockWaits, d)
+	n := len(s.lockWaits)
+	s.lockStatsMu.Unlock()
+
+	if n >= lockWaitFlushThreshold {
+		s.flushLockWaits()
+	}
+}
+
+// flushLockWaits summarizes and clears the accumulated s.mu wait samples.
+func (s *Store) flushLockWaits() {
+	s.lockStatsMu.Lock()
+	waits := s.lockWaits
+	s.lockWaits = nil
+	s.lockStatsMu.Unlock()
+
+	if len(waits) == 0 {
+		return
+	}
+
+	sort.Slice(waits, func(i, j int) bool { return waits[i] < waits[j] })
+
+	n := len(waits)
+	p99 := waits[int(float64(n-1)*0.99)]
+
+	s.rec.Record(stats.LockEvent{
+		Count: n,
+		MinUs: waits[0].Microseconds(),
+		P50Us: waits[n/2].Microseconds(),
+		P99Us: p99.Microseconds(),
+		MaxUs: waits[n-1].Microseconds(),
+	})
 }
 
 // Open opens (creating if necessary) the store in dir; the bbolt database is
@@ -1348,7 +1400,9 @@ func (s *Store) purgeChildrenLocked(parentID string) {
 
 // Get returns a copy of the record.
 func (s *Store) Get(itemID string) (Record, bool) {
+	waitStart := time.Now()
 	s.mu.Lock()
+	s.recordLockWait(time.Since(waitStart))
 	defer s.mu.Unlock()
 
 	return s.getLocked(itemID)
@@ -1397,7 +1451,9 @@ func (s *Store) childrenOfLocked(parentID string) map[string]string {
 // ChildrenOf returns copies of the live (non-tombstone) records under a
 // parent that the store knows about.
 func (s *Store) ChildrenOf(parentID string) []Record {
+	waitStart := time.Now()
 	s.mu.Lock()
+	s.recordLockWait(time.Since(waitStart))
 	defer s.mu.Unlock()
 
 	ids := s.childrenOfLocked(parentID)

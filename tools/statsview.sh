@@ -8,12 +8,12 @@
 # no longer a separate size-rotated events.ndjson; logging is optional and off
 # by default in release builds — see runbook §5.)
 #
-# Usage: statsview.sh <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|opcalls|kinds]
+# Usage: statsview.sh <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|opcalls|dispatch|lock|kinds]
 
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ ! -f "$1" ]; then
-    echo "usage: $0 <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|opcalls|kinds]" >&2
+    echo "usage: $0 <extension.log> [snapshots|fetches|conflicts|reconciles|polls|prefetch|opcalls|dispatch|lock|kinds]" >&2
     exit 2
 fi
 
@@ -101,6 +101,21 @@ opcalls)
     # storm instead (Step 0's decision gate — the cache here doesn't help it).
     extract | jq -r 'select(.kind=="op") | [.op, .source // "-"] | @tsv' \
         | sort | uniq -c | sort -rn
+    ;;
+dispatch)
+    # Request inter-arrival cadence per op kind (prompts/090). A floor that
+    # stays flat across storms regardless of how fast the op itself answers
+    # is the signature of fileproviderd's own pacing, not our own code.
+    extract | jq -r 'select(.kind=="dispatch")
+        | [.logtime, .op, "n:\(.count)", "min_ms:\(.min_ms)", "p50_ms:\(.p50_ms)", "p99_ms:\(.p99_ms)", "max_ms:\(.max_ms)"] | @tsv'
+    ;;
+lock)
+    # store.Store.mu wait times on the Get/ChildrenOf hot paths (prompts/090,
+    # closing prompts/006's "profile store.Store.mu contention" task).
+    # Sub-millisecond p99/max even under load rules out our own locking as a
+    # storm bottleneck.
+    extract | jq -r 'select(.kind=="lock")
+        | [.logtime, "n:\(.count)", "min_us:\(.min_us)", "p50_us:\(.p50_us)", "p99_us:\(.p99_us)", "max_us:\(.max_us)"] | @tsv'
     ;;
 kinds)
     extract | jq -r '.kind' | sort | uniq -c | sort -rn

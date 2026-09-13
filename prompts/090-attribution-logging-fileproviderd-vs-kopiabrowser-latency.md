@@ -1,7 +1,7 @@
 ---
 id: 090
 title: "Add attribution logging to tell fileproviderd's own pacing/scale ceiling apart from KopiaBrowser-side latency, from log inspection alone"
-status: backlog
+status: fixed-pending-live-verification
 priority: high
 type: feature
 created: 2026-09-13
@@ -153,6 +153,73 @@ release build unless explicitly enabled for an investigation.
   follow-up once one occurs, not a blocker for landing the logging itself —
   the whole point is to have the data *ready* the next time this happens,
   not to manufacture a storm to test it.
+
+## Shipped, 2026-09-13
+
+All four items implemented, with one deliberate scope reduction on item 1.
+
+**Item 1 — scoped down to `queue_wait_ms` only, no `internal_ms` echo.**
+Threading the Go-side internal timing back through the FFI response turned
+out to only be cheap for the JSON-envelope ops (`item.get`, `dir.enumerate`,
+`content.ensure`); the dirty-file read path goes through `kfp_read`, whose
+C ABI returns a bare byte count with no room for a timing out-param without
+changing an established, frozen C signature (design.md §3-Q2's "growth adds
+ops, not symbols" stance, extended here to "not signatures either" without a
+stronger reason than convenience). Rather than touch the C ABI or add an
+inconsistent field that only sometimes appears, shipped `queue_wait_ms` alone
+(Swift-side, `Extension.swift`) on all five write/fetch methods —
+`fetchContents`/`fetchPartialContents` already had `elapsed_ms`;
+`createItem`/`modifyItem`/`deleteItem` had no timing at all before this and
+now have both. A reader can still get the same attribution by cross-referencing
+`queue_wait_ms`/`elapsed_ms` against the existing Go-side `fetch`/`op` stats
+event's own `ms`, per `runbook.md`'s updated "Diagnosing per-request overhead"
+section — one less line collapsed than originally proposed, not zero.
+
+**Items 2–4 — implemented as proposed, Go side:**
+- `Manager.recordDispatch`/`flushDispatchLocked` (`gokopiafp/session/session.go`):
+  per-op-kind inter-arrival tracking, flushed as a new `stats.DispatchEvent`
+  every 500 dispatches into `Manager.Call` — the single choke point every op
+  (including ones Swift's `Extension.swift` never sees, like the app's own
+  put-back/listing calls) passes through.
+- `Store.recordLockWait`/`flushLockWaits` (`gokopiafp/store/store.go`): wraps
+  `Get`/`ChildrenOf`'s `s.mu.Lock()` with a wait-time sample, flushed as a new
+  `stats.LockEvent` every 2000 acquisitions, via its own always-uncontended
+  bookkeeping lock (so measuring contention adds none of its own).
+- `logColdStart`/`metaLastGracefulCloseAt` (`gokopiafp/session/session.go`):
+  a store meta key set on every `Session.close()` and consumed (read, then
+  cleared) on the next `opRepoOpen`, logging `cold start: graceful=true
+  sinceLastShutdown=Xs` or `graceful=false (...)`.
+
+**Tests** (per acceptance criteria, no live storm needed): all three Go
+additions ship with a test that pins the percentile math against known
+synthetic values (`TestRecordDispatchFlushSummarizesCorrectly`,
+`TestRecordLockWaitFlushSummarizesCorrectly`) plus a wiring test confirming
+the real call path (not just the direct method) feeds the instrumentation
+(`TestManagerCallRecordsDispatchPerOp`, `TestStoreGetAndChildrenOfRecordLockWait`),
+and one confirming the cold-start marker correctly distinguishes a graceful
+close, a first-ever open, and a simulated crash
+(`TestColdStartLoggingDistinguishesGracefulFromCrash`, which releases the
+store+prefetch bbolt locks directly rather than through `Session.close()` to
+simulate the crash case without a real process exit). `go test -race
+./session/... ./store/... ./stats/...` and the full `go test ./...` both
+green.
+
+`tools/statsview.sh` gained matching `dispatch`/`lock` query modes (and
+`stats/statstest` gained `DispatchEvent`/`LockEvent` folding support), and
+`runbook.md` §2/§5 updated with what every new field means and how to read
+it, per this issue's own acceptance criteria.
+
+**Not done this session, deliberately:** the Swift changes
+(`Extension.swift`'s `queue_wait_ms`) were verified only with `swiftc -parse`
+(syntax-only) — no `xcodebuild build-for-testing`/`make test-swift` was run,
+because the live domain is currently served by the DerivedData-built
+`Provider.appex` (per `ps aux`), and rebuilding that binary while it's live
+risks exactly the stream-reset incident `prompts/088`/the
+`kopiabrowser-deployment` skill documents. Full compile verification and any
+live confirmation of the new log lines are left for a session where the
+domain is disconnected first (or a rebuild is already planned for another
+reason) — this issue's own acceptance criteria explicitly treat live
+confirmation as a follow-up, not a blocker.
 
 ## Notes
 

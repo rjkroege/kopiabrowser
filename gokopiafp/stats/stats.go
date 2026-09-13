@@ -153,6 +153,40 @@ type OpEvent struct {
 
 func (OpEvent) Kind() string { return "op" }
 
+// DispatchEvent summarizes request inter-arrival timing for one op kind over
+// the last Count requests (prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md):
+// how much time elapsed between successive dispatches of that op into
+// Manager.Call. fileproviderd's own request pacing/throttling is invisible to
+// us except as this cadence — a floor that stays flat regardless of how fast
+// the op itself answers is the signature of external pacing, not our own
+// code being slow.
+type DispatchEvent struct {
+	Op    string `json:"op"`
+	Count int    `json:"count"`
+	MinMs int64  `json:"min_ms"`
+	P50Ms int64  `json:"p50_ms"`
+	P99Ms int64  `json:"p99_ms"`
+	MaxMs int64  `json:"max_ms"`
+}
+
+func (DispatchEvent) Kind() string { return "dispatch" }
+
+// LockEvent summarizes how long callers waited to acquire store.Store's main
+// mutex on its hot read paths (Get, ChildrenOf) over the last Count
+// acquisitions (prompts/090, closing 006-item-get-dominates-storm-call-volume's
+// long-open "profile store.Store.mu contention" task). Wait times staying
+// sub-millisecond even under heavy load rules out our own locking as a storm
+// bottleneck.
+type LockEvent struct {
+	Count int   `json:"count"`
+	MinUs int64 `json:"min_us"`
+	P50Us int64 `json:"p50_us"`
+	P99Us int64 `json:"p99_us"`
+	MaxUs int64 `json:"max_us"`
+}
+
+func (LockEvent) Kind() string { return "lock" }
+
 // --- recorder -----------------------------------------------------------------
 
 // Recorder writes events to the standard logger. A nil *Recorder is valid and

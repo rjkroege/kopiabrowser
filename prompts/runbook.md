@@ -294,14 +294,20 @@ check for the wrong one:
 
 ### Diagnosing per-request overhead (e.g. slow `tar xzf` on unmaterialized files)
 
-`fetchContents`/`fetchPartialContents` (`Extension.swift`) each log a
-`start` line when the queued closure begins and a `done`/`failed` line when
-it completes, with `elapsed_ms` covering the **whole** round trip — item.get,
-scratch-file setup, and the read loop — not just the repo read:
+`fetchContents`/`fetchPartialContents`/`createItem`/`modifyItem`/`deleteItem`
+(`Extension.swift`) each log a `start` line when the queued closure begins
+and a `done`/`failed` line when it completes, with `elapsed_ms` covering the
+**whole** round trip from inside the closure — item.get, scratch-file setup,
+and the read/write loop, not just the repo call — and, since
+`prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md`,
+`queue_wait_ms`: how long the request sat queued on `Extension.queue`
+*before* that closure even started (measured from the moment FileProvider
+called the method, at the `queue.async` call site itself). The two together
+localize where time goes without cross-referencing anything by hand:
 
 ```
-fetchPartialContents start item=<id> requested=[<loc>, <loc+len>) align=<n>
-fetchPartialContents done item=<name> aligned=[<start>, <end>) bytes=<n> elapsed_ms=<ms>
+fetchPartialContents start item=<id> requested=[<loc>, <loc+len>) align=<n> queue_wait_ms=<ms>
+fetchPartialContents done item=<name> aligned=[<start>, <end>) bytes=<n> queue_wait_ms=<ms> elapsed_ms=<ms>
 ```
 
 A caller that reads through a lazily-materialized file sequentially in small
@@ -325,17 +331,30 @@ log stream --level info --predicate 'subsystem == "org.liqui.kopiabrowser" AND c
 Cross-reference against the Go-side `fetch` stats event (§5,
 `tools/statsview.sh <extension.log> fetches`), which times only the inner
 `Session.readContent` call (delta-file read or `Repo.ReadFile`) in `Ms`. For
-the same block: `elapsed_ms` (Swift, outer) minus that event's `Ms` (Go,
-inner) is time spent outside the repo read — item.get's `kfp_call` round
-trip, scratch-file creation/truncation, or GCD thread-pool scheduling delay.
-On the latter: `Extension.queue` is a concurrent `DispatchQueue`, so a gap
-between one request's `done` line and the next request's `start` line points
-at dispatch/thread-pool backpressure rather than the repo itself — see
-`Extension.swift:18`. If `elapsed_ms` tracks `Ms` closely across many
-small aligned blocks, the hypothesis holds: overhead is dominated by a
-per-call cost in the kopia repository path (object-reader setup, index
-lookups, decryption) that doesn't amortize over the small number of bytes
-each aligned block carries.
+the same block: `elapsed_ms` (Swift, outer) minus `queue_wait_ms` minus that
+event's `Ms` (Go, inner) is time spent entirely outside our own code and our
+own dispatch queue — item.get's `kfp_call` marshalling, scratch-file
+creation/truncation, or fileproviderd/XPC overhead we don't control. A large,
+consistent residual there — with `queue_wait_ms` staying small — points
+outside this codebase; a large `queue_wait_ms` instead means `Extension.queue`
+(a concurrent `DispatchQueue`, `Extension.swift`) itself is backed up, which
+[[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]'s
+proposed parallel-enumeration work would be the fix for. If `elapsed_ms`
+tracks `Ms` closely across many small aligned blocks with both other terms
+near zero, the hypothesis holds: overhead is dominated by a per-call cost in
+the kopia repository path (object-reader setup, index lookups, decryption)
+that doesn't amortize over the small number of bytes each aligned block
+carries.
+
+**Request-rate attribution** (`prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md`):
+the above localizes cost *within* one request; `tools/statsview.sh
+<extension.log> dispatch` (§5) instead shows the *rate* fileproviderd issues
+requests at, per op kind — a request-inter-arrival floor that stays flat
+regardless of how fast `elapsed_ms` is, is fileproviderd's own pacing, not
+something any of our own latency fixes would touch. `tools/statsview.sh
+<extension.log> lock` (§5) separately rules our own `store.Store.mu` in or
+out as a contention source, closing
+[[006-item-get-dominates-storm-call-volume]]'s long-open profiling task.
 
 **Measured root cause (2026-07-31) and the fix**: for the `tar xzf` case,
 neither hypothesis above was it — a live `tar xzf` of a 28.4 MB de-reified
@@ -573,6 +592,33 @@ Still open: what specifically triggers each relaunch (only one instance of
 the grace-timer warning was ever captured directly, and it did not
 reproduce on re-query).
 
+**Direct, self-reported cold-start logging**
+(`prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md`):
+the technique above (scraping the *system's* unified log for `Provider` PID
+appearances) is no longer the only signal — every `repo.open` now logs its
+own cold-start line directly:
+
+```
+[session] cold start: graceful=true sinceLastShutdown=87.4s
+[session] cold start: graceful=false (no prior graceful-close marker found — first open, or the previous session did not close cleanly)
+```
+
+`graceful=true` means the *previous* session against this same domain's
+store reached `Session.close()` normally (a `--reload-domains`/Reload
+Extension cycle, or a real `repo.close`) — `sinceLastShutdown` is then how
+long the domain was actually down. `graceful=false` means either this is the
+very first open ever for this store, or the previous session never reached
+`close()` at all — a crash, not fileproviderd's normal recycling of an
+idle-but-registered process. `grep 'cold start'` across a window directly
+answers the question 087's PID-scraping technique could only infer:
+```sh
+log show --last 4h --predicate 'subsystem == "org.liqui.kopiabrowser"' --info | grep 'cold start'
+```
+A run of `graceful=false` cold starts with a *short* `sinceLastShutdown`
+between them (once parsed) would be a direct, first-class signature of a
+crash loop, distinct from the benign ~90s idle-recycling cadence 087
+documents.
+
 ## 3. Test repository
 
 Created by `tools/mkrepo.sh`; removed by `tools/rmrepo.sh`. Fixture contents,
@@ -759,6 +805,8 @@ Current kinds and fields:
 | `rebase` | `prevManifest`, `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3); recorded on every successful rebase, not just ones with a nonzero diff |
 | `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `prompts/018-prefetch-cache.md`) |
 | `op` | `op:"item.get"\|"dir.enumerate"`, `source:"cache"\|"repo"` (`dir.enumerate` only) — one per dispatched call; `prompts/005-dir-enumerate-cache.md` Step 0/4. Count `dir.enumerate`/`repo` vs `dir.enumerate`/`cache` lines during a reconciliation replay to confirm the index is actually being hit; compare total `item.get` vs `dir.enumerate` volume to see which op dominates a given storm (Step 0's decision gate) |
+| `dispatch` | `op`, `count`, `min_ms`/`p50_ms`/`p99_ms`/`max_ms` — request inter-arrival cadence for one op kind, summarized every 500 dispatches into `Manager.Call` (`prompts/090-attribution-logging-fileproviderd-vs-kopiabrowser-latency.md`). fileproviderd's own pacing/throttling is otherwise invisible to us except as this cadence: a floor that stays flat regardless of how fast the op answers is the signature of external pacing, not our own code |
+| `lock` | `count`, `min_us`/`p50_us`/`p99_us`/`max_us` — how long callers waited to acquire `store.Store.mu` on the `Get`/`ChildrenOf` hot paths, summarized every 2000 acquisitions (`prompts/090`, closing `prompts/006-item-get-dominates-storm-call-volume`'s long-open "profile store.Store.mu contention" task). Sub-millisecond `p99`/`max` even under a real storm rules out our own locking as the bottleneck |
 
 **Per-kind aggregation is not in production.** The `stats.get` FFI op is a
 placeholder that returns no aggregates: the app-UI summary it will feed (design
@@ -781,6 +829,8 @@ tools/statsview.sh <extension.log> polls
 tools/statsview.sh <extension.log> conflicts
 tools/statsview.sh <extension.log> prefetch     # content.ensure hit/new/extend/evict mix
 tools/statsview.sh <extension.log> opcalls      # item.get vs dir.enumerate, repo-vs-cache split
+tools/statsview.sh <extension.log> dispatch     # request inter-arrival cadence per op (prompts/090)
+tools/statsview.sh <extension.log> lock         # store.Store.mu wait times (prompts/090)
 ```
 
 **Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large

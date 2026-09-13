@@ -15,6 +15,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     let domain: NSFileProviderDomain
     private let queue = DispatchQueue(label: "org.liqui.kopiabrowser.extension", attributes: .concurrent)
 
+    /// Milliseconds since `start`, for the "start"/"done"/"failed" timing lines
+    /// throughout this file (queue_wait_ms/elapsed_ms — prompts/090).
+    private static func elapsedMs(since start: Date) -> Int {
+        Int(Date().timeIntervalSince(start) * 1000)
+    }
+
     private let sessionLock = NSLock()
     private var cachedSession: DomainSession?
     private var pollTimer: DispatchSourceTimer?
@@ -181,6 +187,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                               request: NSFileProviderRequest,
                               completionHandler: @escaping (URL?, NSFileProviderItem?, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
+        let dispatchedAt = Date()
 
         queue.async {
             // Brackets the whole round trip a caller (Finder, tar, ...) actually
@@ -188,8 +195,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // the Go-side repo read. Compare against the `fetch` stats event's
             // inner Ms (prompts/design.md §9.1 / runbook §5) to localize where per-request
             // time goes — see runbook §2 "diagnosing per-request overhead".
+            // queue_wait_ms (prompts/090) isolates time spent queued on
+            // `queue` before this closure even started, so a large residual
+            // in (elapsed_ms - internal repo Ms) that ISN'T queue_wait_ms
+            // points outside our code entirely (XPC/fileproviderd), not at
+            // our own dispatch-queue backpressure.
+            let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
             let reqStart = Date()
-            extLog.info("fetchContents start item=\(itemIdentifier.rawValue, privacy: .public)")
+            extLog.info("fetchContents start item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 let session = try self.session()
@@ -235,13 +248,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 progress.completedUnitCount = progress.totalUnitCount
 
-                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
-                extLog.info("fetchContents done item=\(itemIdentifier.rawValue, privacy: .public) bytes=\(bytesReported) elapsed_ms=\(elapsedMs)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.info("fetchContents done item=\(itemIdentifier.rawValue, privacy: .public) bytes=\(bytesReported) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
                 completionHandler(url, self.makeItem(ffi), nil)
             } catch {
-                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
-                extLog.error("fetchContents failed item=\(itemIdentifier.rawValue, privacy: .public) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.error("fetchContents failed item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, nil, Self.mapError(error))
             }
         }
@@ -257,6 +270,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                                      options: NSFileProviderFetchContentsOptions,
                                      completionHandler: @escaping (URL?, NSFileProviderItem?, NSRange, NSFileProviderMaterializationFlags, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
+        let dispatchedAt = Date()
 
         queue.async {
             // Same round-trip bracket as fetchContents (see its comment). This is
@@ -264,8 +278,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // actually drives, one aligned block at a time — logging start/end
             // here is what shows whether it's the per-request overhead or the
             // repo read itself that dominates small-block throughput.
+            // queue_wait_ms: see fetchContents' comment (prompts/090).
+            let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
             let reqStart = Date()
-            extLog.info("fetchPartialContents start item=\(itemIdentifier.rawValue, privacy: .public) requested=[\(requestedRange.location), \(requestedRange.location + requestedRange.length)) align=\(alignment)")
+            extLog.info("fetchPartialContents start item=\(itemIdentifier.rawValue, privacy: .public) requested=[\(requestedRange.location), \(requestedRange.location + requestedRange.length)) align=\(alignment) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 let session = try self.session()
@@ -313,15 +329,15 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // guarantee the indicator completes for this range (P1)
                 progress.completedUnitCount = progress.totalUnitCount
 
-                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
-                extLog.info("fetchPartialContents done item=\(ffi.name, privacy: .public) aligned=[\(start), \(end)) region=[\(reportedStart), \(reportedStart + reportedLength)) elapsed_ms=\(elapsedMs)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.info("fetchPartialContents done item=\(ffi.name, privacy: .public) aligned=[\(start), \(end)) region=[\(reportedStart), \(reportedStart + reportedLength)) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
                 completionHandler(url, self.makeItem(ffi),
                                   NSRange(location: Int(reportedStart), length: Int(reportedLength)),
                                   [], nil)
             } catch {
-                let elapsedMs = Int(Date().timeIntervalSince(reqStart) * 1000)
-                extLog.error("fetchPartialContents failed item=\(itemIdentifier.rawValue, privacy: .public) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.error("fetchPartialContents failed item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, nil, NSRange(location: 0, length: 0), [], Self.mapError(error))
             }
         }
@@ -380,8 +396,15 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                            request: NSFileProviderRequest,
                            completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
+        let dispatchedAt = Date()
 
         queue.async {
+            // queue_wait_ms/elapsed_ms (prompts/090): this write path had no
+            // timing at all before — unlike the fetch methods, which log both
+            // via the same fields for the same reason (see fetchContents).
+            let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
+            let reqStart = Date()
+
             let parentID = DomainSession.storeID(itemTemplate.parentItemIdentifier)
             let isDir = Self.isDirectory(contentType: itemTemplate.contentType, url: url)
             // itemTemplate.symlinkTargetPath is an @optional ObjC protocol
@@ -391,7 +414,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             let symlinkTargetPath: String? = itemTemplate.symlinkTargetPath ?? nil
             let isSymlink = !isDir && Self.isSymlink(contentType: itemTemplate.contentType, symlinkTargetPath: symlinkTargetPath)
             let type = isDir ? "d" : (isSymlink ? "s" : "f")
-            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil)")
+            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 let session = try self.session()
@@ -404,10 +427,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     modTime: itemTemplate.contentModificationDate ?? nil,
                     symlinkTarget: isSymlink ? symlinkTargetPath : nil))
 
-                extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                 completionHandler(self.makeItem(ffi), [], false, nil)
             } catch {
-                extLog.error("createItem failed name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.error("createItem failed name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, [], false, Self.mapError(error))
             }
 
@@ -425,13 +450,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                            request: NSFileProviderRequest,
                            completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
+        let dispatchedAt = Date()
 
         queue.async {
+            // queue_wait_ms/elapsed_ms: see createItem's comment (prompts/090).
+            let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
+            let reqStart = Date()
+
             let itemID = DomainSession.storeID(item.itemIdentifier)
             let renaming = changedFields.contains(.filename)
             let reparenting = changedFields.contains(.parentItemIdentifier)
             let newParentID = reparenting ? DomainSession.storeID(item.parentItemIdentifier) : nil
-            extLog.info("modifyItem start item=\(itemID, privacy: .public) fields=\(changedFields.rawValue) rename=\(renaming) name=\(item.filename, privacy: .public) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) contents=\(changedFields.contains(.contents))")
+            extLog.info("modifyItem start item=\(itemID, privacy: .public) fields=\(changedFields.rawValue) rename=\(renaming) name=\(item.filename, privacy: .public) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) contents=\(changedFields.contains(.contents)) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 let session = try self.session()
@@ -450,10 +480,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 }
 
                 let ffi = try session.modifyItem(args)
-                extLog.info("modifyItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.info("modifyItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                 completionHandler(self.makeItem(ffi), [], false, nil)
             } catch {
-                extLog.error("modifyItem failed item=\(itemID, privacy: .public) rename=\(renaming) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.error("modifyItem failed item=\(itemID, privacy: .public) rename=\(renaming) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, [], false, Self.mapError(error))
             }
 
@@ -469,18 +501,25 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                            request: NSFileProviderRequest,
                            completionHandler: @escaping (Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: 1)
+        let dispatchedAt = Date()
 
         queue.async {
+            // queue_wait_ms/elapsed_ms: see createItem's comment (prompts/090).
+            let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
+            let reqStart = Date()
+
             let itemID = DomainSession.storeID(itemIdentifier)
             let recursive = options.contains(.recursive)
-            extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive)")
+            extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 try self.session().deleteItem(itemID, recursive: recursive)
-                extLog.info("deleteItem done item=\(itemID, privacy: .public) recursive=\(recursive)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.info("deleteItem done item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                 completionHandler(nil)
             } catch {
-                extLog.error("deleteItem failed item=\(itemID, privacy: .public) recursive=\(recursive) error=\(error.localizedDescription, privacy: .public)")
+                let elapsedMs = Self.elapsedMs(since: reqStart)
+                extLog.error("deleteItem failed item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(Self.mapError(error))
             }
 
