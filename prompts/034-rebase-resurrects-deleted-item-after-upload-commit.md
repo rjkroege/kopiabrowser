@@ -1,11 +1,11 @@
 ---
 id: 034
 title: "Rebase can resurrect a just-deleted item via the read handle's stale view of latest"
-status: fixed-pending-longer-observation
+status: done
 priority: high
 type: bug
 created: 2026-08-13
-updated: 2026-08-13
+updated: 2026-09-13
 tags: [rebase, snapshot, race, read-upload-handle, data-loss]
 ---
 
@@ -135,9 +135,22 @@ where the manifest-ordering information actually is.
   seen="884563b19613c493243a56ffa2adddcd"` — i.e. the exact stale-read-handle
   condition this issue describes, live, on the very next rebase after
   restart, with the guard correctly declining to reconcile against it.
-- [ ] Longer live observation (in progress): confirm over a longer window
-  that no further "added"/"removed" spikes of the pre-fix shape recur, and
-  that no item resurfaces after deletion.
+- [x] Longer live observation: confirmed 2026-09-13 via a month-long scan of
+  the production `extension-stderr.log` (2026-08-13 fix through 2026-09-13,
+  spanning the 077 storm and the 087/088 incidents). The `[rebase] skip:`
+  guard fired **48 times** cleanly across that window (last: 2026-08-15,
+  latest-manifest-not-newer-than-base case) with zero resurrections. Every
+  pre-fix-shape `stats rebase` event with `"added">0` in the whole log
+  predates the fix's live activation (2026-08-13 16:08:18) — the last one is
+  16:01:32 that same day. Exactly one `added>0` event appears afterward
+  (2026-08-30 20:44:04, `"added":1,"removed":0`, using the newer
+  `prevManifest`-carrying stats format from 047) — shape and size are
+  consistent with an ordinary legitimate external addition, not a
+  resurrection (resurrections in the pre-fix log always paired a nonzero
+  `added` with the exact "reconciling against the previous manifest" lag
+  this issue diagnosed, which the guard now intercepts before `Rebase` ever
+  runs). No evidence of any item reappearing after deletion in the 30 days
+  covered.
 
 ## Notes
 
