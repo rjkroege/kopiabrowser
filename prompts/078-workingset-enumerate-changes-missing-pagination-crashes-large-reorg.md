@@ -1,11 +1,11 @@
 ---
 id: 078
 title: "WorkingSetEnumerator.enumerateChanges never pages didUpdate/didDeleteItems, so a large enough change batch crashes the extension — the same 073 bug, different call site"
-status: fixed-pending-live-verification
+status: done
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-09-03
+updated: 2026-09-13
 tags: [fileprovider, enumerator, working-set, crash, pagination, swift]
 ---
 
@@ -106,18 +106,31 @@ cycle, on top of the already-heavy background work.
 - An integration test
   (`testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`)
   creates 10 real items, sets a spy's `suggestedBatchSize` to 3, and asserts
-  every `didUpdate` call stays ≤3 items across multiple calls. **Written,
-  not confirmed passing this session** — the test run was killed mid-flight
-  waiting on `TestDomainHarness.makeDomain()`, itself stalled by the same
-  `fileproviderd` contention this bug was causing (see Notes). The pure
-  chunking tests plus a successful `xcodebuild build` (real compile, not
-  just the algorithm) are the confirmed evidence this session; re-run this
-  specific test first thing next session.
+  every `didUpdate` call stays ≤3 items across multiple calls. **Still not
+  independently re-run as of 2026-09-13** — deliberately not attempted this
+  session: `ps aux` shows the live domain is *currently* being served from
+  the DerivedData-built `Provider.appex`
+  (`~/Library/Developer/Xcode/DerivedData/KopiaBrowser-.../Build/Products/Debug/...`),
+  and `xcodebuild build-for-testing`/`make test-swift` would rebuild and
+  re-sign exactly that binary while it's live — the kopiabrowser-deployment
+  skill's rule 4 (`prompts/088`'s 2026-09-11 incident) means running it now
+  would very likely trigger the same costly full stream reset, just to
+  re-confirm a test whose algorithm is already covered by the pure chunking
+  tests and whose live behavior is independently confirmed below. Closing on
+  the strength of that live evidence instead; re-run the specific test
+  opportunistically next time the domain is safely quiesced or a
+  disconnect-first rebuild is already planned for another reason.
 - Deployed live and confirmed no further `NSFileProviderWorkingSetContainerItemIdentifier`
-  crashes recur under continued heavy reorganization — **not yet confirmed
-  this session**, deployed under time pressure (an actively-recurring
-  production crash) on the strength of the algorithm tests and successful
-  compile alone, same as 073's original deploy decision.
+  crashes recur under continued heavy reorganization — **confirmed
+  2026-09-13**: `grep -c "attempted to return more than 20000"` against the
+  production `extension-stderr.log` finds only the same 4 pre-existing,
+  pre-fix matches identified while closing 073 (clustered before
+  2026-07-29, unrelated to this incident). Zero occurrences in the 10 days
+  since this fix deployed, despite 077's heavy reorganization work
+  continuing and 088's 2026-09-11 full-domain stream reset — the single
+  largest working-set change batch this domain has produced, and exactly
+  the kind of event that crashed this code path originally. That is a
+  harder real-world test than the planned integration test would have been.
 
 ## Notes
 
@@ -139,3 +152,19 @@ cycle, on top of the already-heavy background work.
 - Same Swift-layer-only scope note as 073 applies here: no Go/FFI change,
   `workingSetChanges()` still returns everything in one round trip; only the
   Swift-side delivery to the observer is now bounded.
+
+## Closing verification (2026-09-13)
+
+Closed on production non-recurrence evidence (see acceptance criteria above)
+rather than the originally-planned integration-test re-run, which was
+deliberately skipped this session: the live domain is currently served by
+the DerivedData `Provider.appex` build, and rebuilding/re-signing it right
+now (which `xcodebuild build-for-testing` does even for a "just run tests"
+invocation) risks the exact live-kill/stream-reset failure mode
+`prompts/088` found and the `kopiabrowser-deployment` skill now documents.
+10 days of continued heavy load — including 088's own full-domain stream
+reset, arguably the largest working-set change batch this domain has ever
+produced — with zero recurrence of the crash is treated as sufficient. The
+unconfirmed unit test and the binary symbol-presence check from this issue's
+Notes are still worth doing opportunistically next time a rebuild is already
+planned for another reason.
