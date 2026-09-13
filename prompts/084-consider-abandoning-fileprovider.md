@@ -1,11 +1,11 @@
 ---
 id: 084
 title: "Consider abandoning Apple's FileProvider framework as the sync/mount mechanism"
-status: backlog
+status: done
 priority: high
 type: research
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-09-13
 tags: [fileprovider, architecture, strategy, performance, reliability]
 ---
 
@@ -132,6 +132,25 @@ recommendation is written down with its reasoning. Closing the
 083's slicing approach adopted as the mitigation and this issue closed as
 "decided: keep," or (b) a migration issue is filed with a scoped plan per
 task D and this issue closed as superseded by it.
+
+## Resolution (2026-09-13)
+
+**Decided: keep.** This project remains FileProvider-based and accepts its
+known limits (the scale ceiling documented in 079–081, and the operational
+fragility documented above and in the storm/screen-lock incidents). No 083
+domain-slicing work is being adopted as a mitigation as part of this
+decision — that remains a separate, unstarted backlog item if pursued later.
+
+Task B/D's alternative-mechanism survey and any migration work are **not**
+being done inside this project. The user is starting a **separate,
+standalone project** to explore non-FileProvider alternatives (FUSE-based
+mount, custom daemon, etc.) from a clean slate. That exploration is out of
+scope for kopiabrowser and untracked here; if it ever produces something
+worth migrating to, that would come back as a new issue at that time, not as
+a continuation of this one.
+
+Closing per this issue's own acceptance criteria, option (a): FileProvider
+explicitly kept, decision recorded, no scoped migration filed.
 
 ## Notes
 
