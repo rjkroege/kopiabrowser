@@ -1,11 +1,11 @@
 ---
 id: 061
 title: "Work around file-rooted sources (060): distinct picker icon + direct \"Put Back\" to a chosen destination, cheap when that destination is itself a KopiaBrowser domain"
-status: in-progress
+status: done
 priority: medium
 type: feature
 created: 2026-08-27
-updated: 2026-08-31
+updated: 2026-09-13
 tags: [picker, put-back, domain-model, single-file-source]
 ---
 
@@ -316,3 +316,11 @@ still-unchecked half of the "downloads and writes… progress indicator" box
 above is waiting on — everything upstream of it (compiles, type-checks,
 passes the existing suites, doesn't disrupt the live domains) is now
 verified.
+
+## Closed (2026-09-13)
+
+Marked done per user confirmation. The one gap noted above — a live
+end-to-end run against a real file-rooted source — was never independently
+re-verified in a follow-up session; closing on the strength of the
+2026-08-31 verification (compiles, type-checks, existing suites green, live
+domains undisturbed) plus the user's own assessment that this works.
