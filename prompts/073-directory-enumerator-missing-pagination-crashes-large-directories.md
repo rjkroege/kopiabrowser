@@ -1,11 +1,11 @@
 ---
 id: 073
 title: "DirectoryEnumerator never pages results, so any directory with >20,000 items crashes the extension"
-status: fixed-pending-live-verification
+status: done
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-09-03
+updated: 2026-09-13
 tags: [fileprovider, enumerator, crash, pagination, swift]
 ---
 
@@ -116,12 +116,20 @@ actual crash site.
   listing) still pass unmodified in behavior (a directory smaller than one
   page still finishes in one `didEnumerate` + `finishEnumerating(upTo: nil)`,
   matching today's observable behavior). **Done**, unchanged and green.
-- Follow-up, not required for this issue to close: live verification against
-  a real >20,000-item directory (domain "a"'s `making/bigtree` tree is a ready
-  candidate) requires a rebuild + "Reload Extension" — deliberately left as a
-  separate step since it touches the live domain. **Not done this session** —
-  ask before doing this; it means rebuilding and reloading the live domain
-  mid-investigation.
+- [x] Live verification against a real >20,000-item directory — confirmed
+  2026-09-13, retroactively via production exposure rather than a deliberate
+  test: `grep -c "attempted to return more than 20000"` against the
+  production `extension-stderr.log` finds exactly 4 matches, all clustered
+  at the very start of the log (before its first dated line, 2026-07-29) —
+  i.e. all predate this fix and even predate this issue's own 2026-09-03
+  discovery. Zero occurrences in the 10 days since the fix deployed,
+  spanning the 078 crash-and-redeploy the same day, the 087 relaunch
+  investigation, and 088's 2026-09-11 full stream reset — which
+  re-enumerated every directory in the entire 6.2M-item domain, including
+  `making/bigtree`, the tree that originally crashed this code path. That is a
+  strictly harder test than a single deliberate reproduction would have
+  been, so this is treated as satisfying the follow-up rather than leaving
+  it open.
 
 ## Notes
 
