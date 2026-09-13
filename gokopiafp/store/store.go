@@ -84,6 +84,15 @@ type Record struct {
 	ModTime           time.Time `json:"modTime,omitempty"`
 	Generation        uint64    `json:"gen,omitempty"`
 
+	// FirstCommitSkipAt is set the first time commitSnapshotToStore fails to
+	// find this record in the just-uploaded tree ("not found among
+	// siblings") and cleared the moment it successfully lands there. A
+	// persisted field (not an in-memory counter) because prompts/087's
+	// ~90s Provider.appex relaunch cadence would otherwise reset any
+	// in-memory tracking long before it could reach a meaningful threshold.
+	// See prompts/088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots.md.
+	FirstCommitSkipAt time.Time `json:"firstCommitSkipAt,omitempty"`
+
 	// SymlinkTarget is a locally-created symlink's link target, held directly
 	// on the record since a symlink has no delta-dir content file (its
 	// "content" is this string, not a byte stream). Only meaningful while
@@ -1490,6 +1499,62 @@ func (s *Store) DirtyCount() int {
 	return len(s.modified)
 }
 
+// DirtyCountExcludingStuck is like DirtyCount but excludes records whose
+// FirstCommitSkipAt is older than threshold — i.e. records that have failed
+// to land in the uploaded tree at commit time for longer than any
+// legitimate transient create/rename race would take
+// (prompts/088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots.md).
+// Intended for the session-open recovery check only: a permanently-stuck
+// record should not re-arm the debounce timer on every relaunch. Manual and
+// shutdown-triggered snapshots still pick stuck records up via the
+// unfiltered ModifiedRecords/DirtyCount, so they can still recover if the
+// underlying cause resolves on its own.
+func (s *Store) DirtyCountExcludingStuck(threshold time.Duration, now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+
+	for id := range s.modified {
+		rec, ok := s.getLocked(id)
+		if !ok {
+			continue
+		}
+
+		if !rec.FirstCommitSkipAt.IsZero() && now.Sub(rec.FirstCommitSkipAt) > threshold {
+			continue
+		}
+
+		n++
+	}
+
+	return n
+}
+
+// MarkCommitSkipped records that itemID failed to land in the just-uploaded
+// tree at commit time, setting FirstCommitSkipAt the first time this
+// happens for the record (a no-op on a repeat skip — the original timestamp
+// is preserved). Returns the record's FirstCommitSkipAt after this call
+// (useful for the caller to tell a first-time skip from a repeat, and to
+// compute how long the record has been stuck) and whether itemID is a known
+// record at all.
+func (s *Store) MarkCommitSkipped(itemID string, at time.Time) (firstSkipAt time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok {
+		return time.Time{}, false
+	}
+
+	if rec.FirstCommitSkipAt.IsZero() {
+		rec.FirstCommitSkipAt = at
+		s.putRecordLocked(&rec)
+	}
+
+	return rec.FirstCommitSkipAt, true
+}
+
 // ContentPath returns the absolute path of the dirty content, or "".
 func (s *Store) ContentPath(rec *Record) string {
 	if rec.ContentFile == "" {
@@ -1595,6 +1660,12 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[
 
 		rec.Base = append(json.RawMessage(nil), baseJSON...)
 		rec.BaseParentID = rec.ParentID
+
+		// Landing here means the record WAS found among its parent's uploaded
+		// siblings this round (prompts/088) — clear any stuck-skip tracking
+		// regardless of whether it's kept dirty below for a legitimate newer
+		// edit; the specific "not found among siblings" problem is resolved.
+		rec.FirstCommitSkipAt = time.Time{}
 
 		if rec.Dirty && rec.Generation > captured[id] {
 			// Edited locally while this snapshot was uploading: the newer

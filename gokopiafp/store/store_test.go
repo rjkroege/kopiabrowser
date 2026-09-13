@@ -441,6 +441,117 @@ func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
 	}
 }
 
+// TestMarkCommitSkippedAndDirtyCountExcludingStuck pins the
+// prompts/088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots.md
+// circuit breaker: a record that keeps failing commit-time resolution
+// ("not found among siblings") stays dirty and visible via the unfiltered
+// DirtyCount/Get forever (never silently vanishes), but is excluded from
+// DirtyCountExcludingStuck once it's been stuck longer than the caller's
+// threshold — while a normal, not-yet-skipped dirty record is never
+// excluded regardless of how the threshold/now are chosen.
+func TestMarkCommitSkippedAndDirtyCountExcludingStuck(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+
+	stuckID, err := s.CreateFile(RootID, "stuck.txt", strings.NewReader("rewritten forever"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile(stuck): %v", err)
+	}
+
+	normalID, err := s.CreateFile(RootID, "normal.txt", strings.NewReader("ordinary edit"), 0o644, time.Now())
+	if err != nil {
+		t.Fatalf("CreateFile(normal): %v", err)
+	}
+
+	if got := s.DirtyCount(); got != 2 {
+		t.Fatalf("DirtyCount = %d before any skip; want 2", got)
+	}
+
+	const threshold = time.Hour
+
+	now := time.Now()
+
+	// Simulate commitSnapshotToStore's leaf-skip path: the same record fails
+	// "not found among siblings" on repeated cycles. First skip sets
+	// FirstCommitSkipAt; a later skip must NOT move it (it's the *first*
+	// occurrence that anchors the stuck duration).
+	firstSkipAt, ok := s.MarkCommitSkipped(stuckID, now)
+	if !ok {
+		t.Fatalf("MarkCommitSkipped: stuckID not found")
+	}
+
+	if !firstSkipAt.Equal(now) {
+		t.Errorf("firstSkipAt = %v on first call; want %v", firstSkipAt, now)
+	}
+
+	repeatSkipAt, ok := s.MarkCommitSkipped(stuckID, now.Add(5*time.Minute))
+	if !ok {
+		t.Fatalf("MarkCommitSkipped (repeat): stuckID not found")
+	}
+
+	if !repeatSkipAt.Equal(firstSkipAt) {
+		t.Errorf("repeat MarkCommitSkipped moved FirstCommitSkipAt to %v; want unchanged %v", repeatSkipAt, firstSkipAt)
+	}
+
+	// Unknown record: reported, not silently accepted.
+	if _, ok := s.MarkCommitSkipped("no-such-item", now); ok {
+		t.Error("MarkCommitSkipped on an unknown item should report ok=false")
+	}
+
+	// (a) Stays dirty and visible via the unfiltered view regardless of how
+	// long it's been stuck or skipped.
+	if rec, ok := s.Get(stuckID); !ok || !rec.Dirty {
+		t.Errorf("stuck record should remain dirty and present: rec=%+v ok=%v", rec, ok)
+	}
+
+	if got := s.DirtyCount(); got != 2 {
+		t.Errorf("DirtyCount (unfiltered) = %d; want 2 (both records still dirty)", got)
+	}
+
+	// Still within threshold: DirtyCountExcludingStuck must not exclude it yet.
+	if got := s.DirtyCountExcludingStuck(threshold, now.Add(5*time.Minute)); got != 2 {
+		t.Errorf("DirtyCountExcludingStuck (within threshold) = %d; want 2", got)
+	}
+
+	// (b) Once now is past FirstCommitSkipAt+threshold, the stuck record is
+	// excluded — but the untouched normal record still counts.
+	past := firstSkipAt.Add(threshold + time.Minute)
+	if got := s.DirtyCountExcludingStuck(threshold, past); got != 1 {
+		t.Errorf("DirtyCountExcludingStuck (past threshold) = %d; want 1 (only normalID)", got)
+	}
+
+	// (c) A record that has never skipped is never excluded, regardless of
+	// how far in the future "now" is.
+	farFuture := past.Add(24 * time.Hour)
+	if got := s.DirtyCountExcludingStuck(threshold, farFuture); got != 1 {
+		t.Errorf("DirtyCountExcludingStuck (far future) = %d; want 1 (normalID still counted)", got)
+	}
+
+	// Unfiltered DirtyCount/Get are untouched by any of the above — the
+	// stuck record never silently vanishes from the store.
+	if got := s.DirtyCount(); got != 2 {
+		t.Errorf("DirtyCount (unfiltered, after exclusion checks) = %d; want 2", got)
+	}
+
+	// A successful commit (the record lands in updates) clears
+	// FirstCommitSkipAt, letting it re-arm the circuit breaker fresh if it
+	// ever gets stuck again later.
+	base := json.RawMessage(`{"name":"stuck.txt","type":"f","size":18,"obj":"kstuckcommitted"}`)
+	if err := s.CommitSnapshot(map[string]json.RawMessage{stuckID: base}, map[string]uint64{stuckID: 999}, "manifest-2", time.Now()); err != nil {
+		t.Fatalf("CommitSnapshot: %v", err)
+	}
+
+	rec, _ := s.Get(stuckID)
+	if !rec.FirstCommitSkipAt.IsZero() {
+		t.Errorf("FirstCommitSkipAt = %v after a successful commit; want zero", rec.FirstCommitSkipAt)
+	}
+
+	// normalID was never marked skipped and is untouched by the commit above
+	// (not in updates) — still dirty, never carried a FirstCommitSkipAt.
+	if normalRec, ok := s.Get(normalID); !ok || !normalRec.Dirty || !normalRec.FirstCommitSkipAt.IsZero() {
+		t.Errorf("normal record unexpectedly changed: rec=%+v ok=%v", normalRec, ok)
+	}
+}
+
 // TestOpenRejectsNonDirectoryPath verifies Open's error handling when the
 // target directory can't be created (MkdirAll fails because a path component
 // is a regular file, not a directory).

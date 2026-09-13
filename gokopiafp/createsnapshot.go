@@ -164,6 +164,52 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 // the overlay was frozen.
 var errNotInUploadedTree = errors.New("not present in the uploaded tree")
 
+// StuckRecordThreshold is how long a record may keep failing "not found
+// among siblings" at commit time before it's treated as permanently stuck
+// rather than a normal transient create/rename race
+// (prompts/088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots.md).
+// Comfortably longer than any legitimate transient race this skip logic was
+// originally designed for (those resolve within a cycle or two).
+const StuckRecordThreshold = 1 * time.Hour
+
+// logCommitSkip records a commit-time skip for rec via st.MarkCommitSkipped
+// and logs the appropriate line: a one-time verbose diagnostic the first
+// time this record skips (evidence for prompts/088's still-open "why these
+// specifically never resolve" question), a loud, distinctly greppable line
+// once it's been stuck longer than StuckRecordThreshold, or the routine skip
+// line otherwise. reason describes the specific skip; siblings is the
+// resolved-parent's children map that failed to contain rec.Name (nil for
+// the ancestor-not-in-tree case, where there is no siblings map at all) —
+// only its key names are logged, on first occurrence, to avoid log spam.
+func logCommitSkip(st *store.Store, rec store.Record, reason string, siblings map[string]json.RawMessage) {
+	now := time.Now()
+
+	firstSkipAt, known := st.MarkCommitSkipped(rec.ID, now)
+	if !known {
+		log.Printf("[snapshot] commit skip (%s): id=%q type=%q parent=%q name=%q",
+			reason, rec.ID, rec.Type, rec.ParentID, rec.Name)
+
+		return
+	}
+
+	switch {
+	case firstSkipAt.Equal(now):
+		names := make([]string, 0, len(siblings))
+		for n := range siblings {
+			names = append(names, n)
+		}
+
+		log.Printf("[snapshot] commit skip (%s), first occurrence — diagnostic: id=%q type=%q parent=%q name=%q gen=%d siblings=%v",
+			reason, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Generation, names)
+	case now.Sub(firstSkipAt) > StuckRecordThreshold:
+		log.Printf("[snapshot] STUCK RECORD (skipped for over %s, %s): id=%q type=%q parent=%q name=%q",
+			now.Sub(firstSkipAt).Round(time.Minute), reason, rec.ID, rec.Type, rec.ParentID, rec.Name)
+	default:
+		log.Printf("[snapshot] commit skip (%s): id=%q type=%q parent=%q name=%q",
+			reason, rec.ID, rec.Type, rec.ParentID, rec.Name)
+	}
+}
+
 // commitSnapshotToStore refreshes every modified record's base DirEntry from
 // the freshly uploaded tree, then commits (prompts/design.md §7 post-snapshot step).
 // Items that aren't in the uploaded tree — created or renamed while the upload
@@ -253,8 +299,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 				// An ancestor directory isn't in this snapshot: rec was created or
 				// renamed after the overlay was frozen. Leave it dirty for the next
 				// snapshot instead of aborting the whole commit.
-				log.Printf("[snapshot] commit skip (ancestor not in tree): id=%q type=%q parent=%q name=%q: %v",
-					rec.ID, rec.Type, rec.ParentID, rec.Name, err)
+				logCommitSkip(st, rec, "ancestor not in tree", nil)
 				skipped++
 
 				continue
@@ -266,8 +311,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		j, ok := siblings[rec.Name]
 		if !ok {
 			// same case at the leaf
-			log.Printf("[snapshot] commit skip (not found among siblings): id=%q type=%q parent=%q name=%q",
-				rec.ID, rec.Type, rec.ParentID, rec.Name)
+			logCommitSkip(st, rec, "not found among siblings", siblings)
 			skipped++
 
 			continue
@@ -314,8 +358,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		siblings, err := listChildren(rec.ParentID)
 		if err != nil {
 			if errors.Is(err, errNotInUploadedTree) {
-				log.Printf("[snapshot] commit skip ancestor refresh (ancestor's own parent not in tree): id=%q type=%q parent=%q name=%q: %v",
-					rec.ID, rec.Type, rec.ParentID, rec.Name, err)
+				logCommitSkip(st, rec, "ancestor refresh, ancestor's own parent not in tree", nil)
 
 				continue
 			}
@@ -325,8 +368,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 
 		j, ok := siblings[rec.Name]
 		if !ok {
-			log.Printf("[snapshot] commit skip ancestor refresh (not found among siblings): id=%q type=%q parent=%q name=%q",
-				rec.ID, rec.Type, rec.ParentID, rec.Name)
+			logCommitSkip(st, rec, "ancestor refresh, not found among siblings", siblings)
 
 			continue
 		}

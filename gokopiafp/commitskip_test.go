@@ -98,3 +98,81 @@ func TestCommitSkipsItemsCreatedDuringUpload(t *testing.T) {
 		t.Errorf("DirtyCount = %d after follow-up; want 0", st.DirtyCount())
 	}
 }
+
+// TestCommitSkipMarksAndClearsFirstCommitSkipAt is the end-to-end companion
+// to store.TestMarkCommitSkippedAndDirtyCountExcludingStuck: it drives the
+// real commitSnapshotToStore skip path (not a direct store call) through one
+// cycle where a record is skipped, then a follow-up cycle where it commits
+// cleanly, and checks Record.FirstCommitSkipAt is wired up correctly at both
+// ends — set on the real "not found among siblings" skip
+// (prompts/088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots.md),
+// cleared once the record actually lands in the tree.
+func TestCommitSkipMarksAndClearsFirstCommitSkipAt(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+
+	codeID := registerPath(t, ctx, r, st, latest.RootEntry, "code")
+
+	const straggler = "stuck-mid-upload.txt"
+
+	var createdID string
+
+	afterOverlayHook = func() {
+		id, cerr := st.CreateFile(codeID, straggler, strings.NewReader("added while uploading\n"), 0o644, time.Now())
+		if cerr != nil {
+			t.Errorf("CreateFile during upload: %v", cerr)
+			return
+		}
+
+		createdID = id
+	}
+	defer func() { afterOverlayHook = nil }()
+
+	src := uniqueSource(t)
+
+	if _, err := r.CreateSnapshot(ctx, st, src, "race-create", nil); err != nil {
+		t.Fatalf("first CreateSnapshot: %v", err)
+	}
+
+	afterOverlayHook = nil
+
+	rec, ok := st.Get(createdID)
+	if !ok || !rec.Dirty {
+		t.Fatalf("straggler should still be dirty: rec=%+v ok=%v", rec, ok)
+	}
+
+	if rec.FirstCommitSkipAt.IsZero() {
+		t.Error("FirstCommitSkipAt should be set after a real commit-time skip")
+	}
+
+	// A permanently-stuck record (per the threshold) must not be counted by
+	// the session-recovery variant, even though it's still genuinely dirty.
+	if got := st.DirtyCountExcludingStuck(StuckRecordThreshold, rec.FirstCommitSkipAt.Add(StuckRecordThreshold+time.Minute)); got != 0 {
+		t.Errorf("DirtyCountExcludingStuck once past threshold = %d; want 0", got)
+	}
+
+	// The follow-up snapshot captures the straggler and lands it in the tree
+	// — FirstCommitSkipAt must clear, not just Dirty.
+	if _, err := r.CreateSnapshot(ctx, st, src, "followup", nil); err != nil {
+		t.Fatalf("second CreateSnapshot: %v", err)
+	}
+
+	rec2, ok := st.Get(createdID)
+	if !ok {
+		t.Fatalf("straggler record vanished after follow-up commit")
+	}
+
+	if rec2.Dirty {
+		t.Error("straggler should be clean after the follow-up snapshot commits it")
+	}
+
+	if !rec2.FirstCommitSkipAt.IsZero() {
+		t.Errorf("FirstCommitSkipAt = %v after the straggler committed cleanly; want zero", rec2.FirstCommitSkipAt)
+	}
+}

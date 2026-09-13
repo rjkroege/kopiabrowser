@@ -100,6 +100,21 @@ exactly; `build-for-testing` stages the binaries and re-runs
 `lsregister -f -R` without running any tests), then reload as usual. Found
 live during `prompts/062`'s build+reload+live-check session, 2026-08-27.
 
+**This DerivedData fix is itself a live-kill risk if the domain is
+currently connected — disconnect first.** `build-for-testing`'s `codesign
+--force` step replaces the on-disk binary/signature of the *actively
+running* `Provider` process, which `fileproviderd`/ExtensionKit treats as
+an unannounced death ("Invalidating ... reason: extension was
+unregistered") — the same costly path the warning at the top of this
+section exists to prevent, just triggered by a rebuild instead of a `kill`.
+Confirmed live, 2026-09-11 (`prompts/088`'s redeploy): `fileproviderctl
+dump` showed `+ stream reset: yes` afterward for a 9.1TB/6M-item domain.
+**Always disconnect gracefully first** (Reload Extension button, or
+`NSFileProviderManager.disconnect(reason:options:.temporary)`/
+`--reload-domains`) *before* rebuilding a live-registered binary by any
+method — this applies to the DerivedData path above just as much as a plain
+`make app` against `app/build/Debug`.
+
 ### Release build (`make release`)
 
 ```sh

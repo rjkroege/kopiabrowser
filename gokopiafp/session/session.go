@@ -720,7 +720,14 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	// Recover a debounce lost to an earlier shutdown: if the store still holds
 	// un-snapshotted edits, arm the timer so they get captured (design Q7).
-	if !a.ReadOnly && st.DirtyCount() > 0 {
+	// Excludes records that have been failing commit ("not found among
+	// siblings") for longer than gokopiafp.StuckRecordThreshold
+	// (prompts/088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots.md)
+	// — otherwise a permanently-stuck record re-arms the debounce on every
+	// one of prompts/087's ~90s relaunches for content that never actually
+	// lands. Manual/shutdown-triggered snapshots still pick stuck records up
+	// via the unfiltered DirtyCount/ModifiedRecords used elsewhere.
+	if !a.ReadOnly && st.DirtyCountExcludingStuck(gokopiafp.StuckRecordThreshold, time.Now()) > 0 {
 		s.deb.schedule()
 	}
 
