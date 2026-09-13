@@ -1,11 +1,11 @@
 ---
 id: 065
 title: "212 items in the live Archive (r/w) domain permanently fail fetch-content with Cocoa 3328 \"feature is not supported\", invisible to our own logging"
-status: fixed-pending-longer-observation
+status: done
 priority: medium
 type: bug
 created: 2026-08-28
-updated: 2026-08-30
+updated: 2026-09-13
 tags: [fetchContents, reconciliation, symlinks, fileproviderd, live-finding]
 ---
 
@@ -146,6 +146,10 @@ queue entry that never actually reaches the extension).
 - [ ] User-facing impact determined (visible symptom vs. silent background
       retry artifact) — not explicitly tested (no Finder banner check on
       an affected path was done); the fix landed before this step.
+      **Left unchecked deliberately when closing this issue 2026-09-13**:
+      moot now that the failure no longer reproduces at all (see the
+      stability criterion below) — there is nothing left to characterize
+      the user-facing impact of.
 - [x] Fixed — see 2026-08-30 "root cause found" Findings: `Item.swift`
       now implements `symlinkTargetPath`, threaded from a new
       `Repo.ReadSymlink` (Go) through `FFIItem.symlinkTarget`. Verified
@@ -155,13 +159,21 @@ queue entry that never actually reaches the extension).
       (`TestReadSymlinkTarget`, `TestReadSymlinkRejectsFile` against the
       P0 fixture's `link-to-readme`) and the full `go test ./...` suite
       pass.
-- [ ] Confirmed still stable across at least one more restart/reload
-      cycle after the fix — not yet done; a reconciliation monitor
-      watching both domains stayed quiet (`stream reset: no`, zero
-      growth) for ~2h immediately after the fix landed, which is
-      reassuring but is passive idle observation, not an actual
-      restart/reload cycle. Re-check with a real restart on a future
-      session.
+- [x] Confirmed still stable across at least one more restart/reload
+      cycle after the fix — confirmed 2026-09-13: `log show --last 30d
+      --predicate 'process == "fileproviderd" OR subsystem ==
+      "org.liqui.kopiabrowser"'` for the exact phrase `"feature is not
+      supported"` returns **zero** matches anywhere in the last 30 days
+      (an earlier substring grep on bare "3328" was a false positive —
+      it matches item-ID digits like `i2283328`; re-checked against the
+      literal error phrase). That window covers far more than "one more
+      restart/reload cycle": the 073/078 crash-and-redeploy on 2026-09-03,
+      the 087 relaunch-churn investigation (2026-09-09), and 088's
+      2026-09-11 redeploy, which triggered a **full stream reset** — the
+      most thorough possible reconciliation of the entire domain, walking
+      every item including the `apple_rescue` symlink tree that originally
+      reproduced this bug. Zero recurrence across all of that is stronger
+      evidence than a single planned restart would have been.
 
 ## Resolution (2026-08-30)
 
