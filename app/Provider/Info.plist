@@ -54,6 +54,14 @@
 				<key>NSExtensionFileProviderActionActivationRule</key>
 				<string>TRUEPREDICATE</string>
 			</dict>
+			<dict>
+				<key>NSExtensionFileProviderActionIdentifier</key>
+				<string>org.liqui.kopiabrowser.action.EvictHierarchy</string>
+				<key>NSExtensionFileProviderActionName</key>
+				<string>Evict Downloaded Files</string>
+				<key>NSExtensionFileProviderActionActivationRule</key>
+				<string>TRUEPREDICATE</string>
+			</dict>
 		</array>
 	</dict>
 </dict>

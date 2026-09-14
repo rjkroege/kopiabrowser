@@ -111,6 +111,62 @@ final class DomainSessionTests: XCTestCase {
         XCTAssertTrue(expected.isSubset(of: names), "missing: \(expected.subtracting(names))")
     }
 
+    // MARK: hierarchy.evictable (prompts/076)
+
+    /// Exercises the real Swift->Go round trip for
+    /// `evictableDescendants(of:)` — the Go side's classification logic
+    /// (clean vs. dirty vs. tombstoned/directory) is pinned in detail by
+    /// `gokopiafp/session/hierarchy_evict_test.go`; this just confirms the
+    /// Swift decode/dispatch wiring works end to end. Kept in the "safe
+    /// mutation" bucket (create-then-delete, no `snapshotNow()`) per this
+    /// file's own convention — every created file here stays dirty, which
+    /// is exactly what this test needs anyway (skippedDirty is the only
+    /// non-trivial bucket reachable without adding a real manifest to the
+    /// shared fixture).
+    func testEvictableDescendantsAgainstFixture() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("never snapshotted".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-evict-\(UUID().uuidString)", type: "d"))
+        let dirty = try session.createItem(.init(parentID: dir.id, name: "dirty.txt", type: "f",
+                                                  contentPath: scratch.path, modTime: Date()))
+
+        let result = try session.evictableDescendants(of: NSFileProviderItemIdentifier(dir.id))
+        XCTAssertEqual(result.candidates, [])
+        XCTAssertEqual(result.skippedDirty, [dirty.id])
+
+        // Same call directly on the file itself (the custom action's
+        // TRUEPREDICATE activation rule can target a plain file, not just
+        // a directory) — degenerates to classifying that one item.
+        let singleFile = try session.evictableDescendants(of: NSFileProviderItemIdentifier(dirty.id))
+        XCTAssertEqual(singleFile.candidates, [])
+        XCTAssertEqual(singleFile.skippedDirty, [dirty.id])
+
+        try session.deleteItem(dirty.id, recursive: false)
+
+        let afterDelete = try session.evictableDescendants(of: NSFileProviderItemIdentifier(dir.id))
+        XCTAssertEqual(afterDelete.candidates, [])
+        XCTAssertEqual(afterDelete.skippedDirty, [], "a deleted (tombstoned) item has nothing to evict")
+
+        try session.deleteItem(dir.id, recursive: false)
+    }
+
+    func testEvictableDescendantsUnknownItemThrowsNotFound() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        XCTAssertThrowsError(try session.evictableDescendants(of: NSFileProviderItemIdentifier("no-such-item"))) { error in
+            guard let ffi = error as? KopiaFFI.FFIError else { return XCTFail("expected FFIError, got \(error)") }
+            XCTAssertEqual(ffi.code, "not-found")
+        }
+    }
+
     // MARK: poll
 
     func testPollAgainstUnchangedFixtureReportsNoChange() throws {

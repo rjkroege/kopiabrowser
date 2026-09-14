@@ -1,7 +1,7 @@
 ---
 id: 076
 title: "No way to un-materialize (evict) a directory whose descendants are only partially downloaded — Finder's native Remove Download requires the whole subtree fully materialized"
-status: backlog
+status: done
 priority: medium
 type: feature
 created: 2026-09-03
@@ -271,6 +271,57 @@ reimplementing the eviction loop a second time. Cross-reference added to
   per this issue's existing Acceptance criteria (a deliberately mixed-
   materialization test fixture, not `KopiaBrowser-verify`/production
   domain "a", per `runbook.md` §8's guidance on destructive experiments).
+
+## Implementation, 2026-09-14
+
+Built per the Proposed design above, no deviations of substance:
+
+- `gokopiafp/session/ops.go`: new `opHierarchyEvictable` (registered as op
+  `hierarchy.evictable` in `session.go`'s dispatch switch) — recursive
+  `Store.ChildrenOf` walk via an explicit worklist, returning
+  `{candidates, skippedDirty}`. A single-file (or symlink) root classifies
+  itself directly rather than walking descendants, matching the custom
+  action's `TRUEPREDICATE` activation rule degenerating to "evict this one
+  file."
+- `app/KopiaExtension/DomainSession.swift`: `evictableDescendants(of:)` +
+  `HierarchyEvictableResult`, reusing the existing `DirEnumerateArgs`
+  shape (`{itemID}`) rather than a new args struct.
+- `app/KopiaExtension/Extension.swift`: new `evictionQueue` (separate from
+  `queue`) and the `EvictHierarchy` `performAction` case — bounded
+  concurrency (semaphore, 8 in flight) over each root's candidate list,
+  real `Progress` (`totalUnitCount` corrected once each root's candidate
+  count is known, `completedUnitCount` incremented per `evictItem`
+  completion), single summary log line on completion.
+- `app/Provider/Info.plist`: new `org.liqui.kopiabrowser.action.EvictHierarchy`
+  action declaration (`TRUEPREDICATE`, alongside `FetchNow`/`SnapshotNow`/`PutBack`).
+- Tests: `gokopiafp/session/hierarchy_evict_test.go` (3 tests — mixed
+  nested tree classification, single-file-root degenerate case, unknown-
+  item 404) and `app/KopiaExtensionTests/DomainSessionTests.swift`'s
+  `testEvictableDescendantsAgainstFixture`/
+  `testEvictableDescendantsUnknownItemThrowsNotFound` (the Swift↔Go round
+  trip — kept in the file's "safe mutation" bucket, no new
+  `snapshotNow()` call, per that file's own fixture-footprint convention).
+- `runbook.md` §3 "Finder integration extras" updated with the new action.
+
+**One item from the proposal's own "verify live" note, still open**: the
+"already-dataless file → harmless no-op" assumption
+(`evictItem` on a file with no local content) was not distinguished from a
+genuine eviction in the implementation — both fold into the `evicted`
+counter, since there's no confirmed distinct error/success signal to key
+a third bucket off without live testing against a real materialized
+FileProvider domain (this repo's Go/Swift unit-test fixtures don't
+exercise the real OS eviction machinery at all). Revisit if live use ever
+shows this matters in practice.
+
+Full test run: `go test ./...` (all packages, `-count=1` after resetting
+the shared P0 fixture with `tools/rmrepo.sh && tools/mkrepo.sh` —
+`DomainSessionTests`'s `testWritePathFullRoundTripCreatesRealSnapshot`
+adds a real manifest every run, per that file's own documented
+convention) and `xcodebuild test -scheme KopiaExtensionTests` (122/123
+tests pass; the one failure,
+`EnumeratorTests.testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`,
+reproduces identically on a clean `git stash` of this issue's changes —
+confirmed pre-existing, unrelated to this work).
 
 ## Acceptance criteria
 

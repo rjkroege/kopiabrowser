@@ -21,6 +21,17 @@ public struct ItemResult: Decodable {
     let item: FFIItem
 }
 
+/// `hierarchy.evictable`'s response (prompts/076): store item IDs under
+/// the requested root, split by `gokopiafp/session/ops.go`'s
+/// `opHierarchyEvictable` into files safe to attempt `evictItem` on
+/// (`candidates`) versus dirty files pre-filtered out entirely
+/// (`skippedDirty`) — see that op's doc comment for why the split happens
+/// in Go rather than per-item in Swift.
+public struct HierarchyEvictableResult: Decodable {
+    let candidates: [String]
+    let skippedDirty: [String]
+}
+
 public struct PollResult: Decodable {
     let added: [String]
     let removed: [String]
@@ -131,6 +142,18 @@ final class DomainSession {
             args: DirEnumerateArgs(itemID: Self.storeID(container)))
 
         return result.items
+    }
+
+    /// prompts/076: the recursive-descendant listing behind the
+    /// `EvictHierarchy` custom action (Extension.swift). One round trip
+    /// for a whole subtree — `gokopiafp/session/ops.go`'s
+    /// `opHierarchyEvictable` walks `Store.ChildrenOf` entirely in Go, not
+    /// via N `dir.enumerate` calls — returning candidate item IDs already
+    /// pre-filtered to exclude dirty (un-snapshotted) files.
+    func evictableDescendants(of identifier: NSFileProviderItemIdentifier) throws -> HierarchyEvictableResult {
+        try KopiaFFI.call(
+            op: "hierarchy.evictable", handle: handle,
+            args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
     }
 
     /// Re-list the source's snapshots and report what changed (design Q4).

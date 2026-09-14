@@ -642,6 +642,87 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	return okResponse(map[string]any{"items": items})
 }
 
+// opHierarchyEvictable backs prompts/076's bulk-eviction custom action
+// (org.liqui.kopiabrowser.action.EvictHierarchy): recursively walks every
+// already-registered descendant of itemID via repeated Store.ChildrenOf —
+// cheap and entirely in-process, no FFI/JSON round trip per directory
+// level the way re-issuing dir.enumerate per directory would cost — and
+// returns a flat list of evictable file candidates for the whole subtree
+// in one call.
+//
+// Unregistered descendants (never enumerated) are skipped entirely, not
+// force-enumerated: an item fileproviderd has never heard of can't
+// possibly have downloaded content, and ChildrenOf only sees registered
+// records anyway. Directories and symlinks are walked (directories, to
+// recurse into) but never appear in either result list — only plain files
+// declare NSFileProviderContentPolicy.downloadLazily (Item.contentPolicy),
+// so only they're individually evictable.
+//
+// Dirty files are pre-filtered into skippedDirty rather than candidates —
+// matching EvictionSafetyTests.swift's isUploaded=false eviction-exclusion
+// invariant — so the Swift caller never wastes an evictItem XPC round trip
+// on an item the OS would refuse anyway. This is belt-and-suspenders, not
+// a replacement for that OS-level check: a bug here would still leave the
+// OS's own refusal as the last line of defense against evicting
+// un-snapshotted content.
+func (s *Session) opHierarchyEvictable(args json.RawMessage) []byte {
+	var a itemIDArgs
+	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
+		return errResponse(CodeInvalidRequest, "hierarchy.evictable needs itemID")
+	}
+
+	rec, ok := s.st.Get(a.ItemID)
+	if !ok || rec.Tombstone {
+		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	}
+
+	candidates := []string{}
+	skippedDirty := []string{}
+
+	classify := func(rec store.Record) {
+		if rec.Type != string(snapshot.EntryTypeFile) {
+			return
+		}
+
+		if rec.Dirty {
+			skippedDirty = append(skippedDirty, rec.ID)
+		} else {
+			candidates = append(candidates, rec.ID)
+		}
+	}
+
+	if rec.Type == string(snapshot.EntryTypeDirectory) {
+		// A directory itself has no content to evict (Item.contentPolicy
+		// keeps .inherited for anything but "f") — walk its descendants
+		// only, using an explicit worklist rather than recursion so this
+		// doesn't depend on real directory trees staying shallow.
+		work := []string{a.ItemID}
+
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+
+			for _, kid := range s.st.ChildrenOf(id) {
+				classify(kid)
+
+				if kid.Type == string(snapshot.EntryTypeDirectory) {
+					work = append(work, kid.ID)
+				}
+			}
+		}
+	} else {
+		// A plain file (or symlink) target has no descendants — classify
+		// the target itself, matching the custom action's TRUEPREDICATE
+		// activation rule degenerating to "evict this one file".
+		classify(rec)
+	}
+
+	return okResponse(map[string]any{
+		"candidates":   candidates,
+		"skippedDirty": skippedDirty,
+	})
+}
+
 func (s *Session) opRepoPoll(ctx context.Context) []byte {
 	res, err := s.poll(ctx)
 	if err != nil {

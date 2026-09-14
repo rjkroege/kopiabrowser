@@ -15,6 +15,16 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     let domain: NSFileProviderDomain
     private let queue = DispatchQueue(label: "org.liqui.kopiabrowser.extension", attributes: .concurrent)
 
+    /// Dedicated queue for prompts/076's EvictHierarchy action, deliberately
+    /// separate from `queue` above: a bulk eviction sweep can mean thousands
+    /// of sequenced `evictItem` calls (with a blocking semaphore wait as
+    /// part of that sequencing), and `queue` is what every live FileProvider
+    /// request (fetchContents/createItem/etc.) dispatches onto. Isolating
+    /// the sweep here means it can never compete with real request traffic
+    /// for `queue`'s thread-pool slots — the same class of risk
+    /// `queue_wait_ms` already tracks (prompts/087/090).
+    private let evictionQueue = DispatchQueue(label: "org.liqui.kopiabrowser.eviction")
+
     /// Milliseconds since `start`, for the "start"/"done"/"failed" timing lines
     /// throughout this file (queue_wait_ms/elapsed_ms — prompts/090).
     private static func elapsedMs(since start: Date) -> Int {
@@ -605,6 +615,72 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     completionHandler(Self.mapError(error))
                 }
             }
+        case "org.liqui.kopiabrowser.action.EvictHierarchy":
+            // Real progress, not the placeholder every other action here
+            // returns: this can mean thousands of evictItem calls, so
+            // Finder should show actual completion, not an indeterminate
+            // spinner. totalUnitCount starts at 1 (unknown yet) and is
+            // corrected below once each root's candidate count is known —
+            // Progress supports updating totalUnitCount after creation,
+            // this isn't a snapshot taken at return time.
+            let progress = Progress(totalUnitCount: 1)
+
+            // Off `queue` deliberately (see evictionQueue's own doc
+            // comment): a bulk sweep must never contend with live
+            // FileProvider request traffic for the same thread pool.
+            evictionQueue.async {
+                do {
+                    let session = try self.session()
+                    var evicted = 0, failed = 0, skippedDirty = 0
+
+                    for identifier in itemIdentifiers {
+                        let result = try session.evictableDescendants(of: identifier)
+                        skippedDirty += result.skippedDirty.count
+                        progress.totalUnitCount += Int64(result.candidates.count)
+
+                        let group = DispatchGroup()
+                        let inFlight = DispatchSemaphore(value: 8) // don't stress-test fileproviderd, cf. prompts/079/089
+                        let tally = NSLock()
+
+                        for candidateID in result.candidates {
+                            inFlight.wait()
+                            group.enter()
+
+                            NSFileProviderManager(for: self.domain)?.evictItem(
+                                identifier: DomainSession.fpID(candidateID)) { error in
+                                tally.lock()
+                                // A no-op on an already-dataless file is
+                                // expected to report success too (verified
+                                // live during 076's deployment) — folded
+                                // into "evicted" rather than a guessed
+                                // third bucket, since there's no confirmed
+                                // distinct error code for "already
+                                // evicted" to key off of.
+                                if error == nil {
+                                    evicted += 1
+                                } else {
+                                    failed += 1
+                                }
+                                tally.unlock()
+
+                                progress.completedUnitCount += 1
+                                inFlight.signal()
+                                group.leave()
+                            }
+                        }
+
+                        group.wait()
+                    }
+
+                    extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed)")
+                    completionHandler(nil)
+                } catch {
+                    extLog.error("performAction EvictHierarchy failed: \(error.localizedDescription, privacy: .public)")
+                    completionHandler(Self.mapError(error))
+                }
+            }
+
+            return progress
         default:
             completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
         }

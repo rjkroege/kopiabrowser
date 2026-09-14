@@ -749,6 +749,34 @@ for the Go unit tests.
   (`TestUnsnapshottedFileReportedDirty`, the Go dirty-reporting half) and
   `app/KopiaExtensionTests/EvictionSafetyTests.swift` (the Swift
   dirty→`isUploaded=false` mapping; `make test-swift`).
+- **Evict Downloaded Files** (right-click a directory → *Evict Downloaded
+  Files*, `org.liqui.kopiabrowser.action.EvictHierarchy`, prompts/076): unlike
+  Remove Download above, this custom action bulk-evicts a directory whose
+  descendants are only *partially* materialized — Remove Download's own
+  aggregate gating refuses to offer itself at all unless every descendant is
+  already fully materialized and clean, which a large mixed-state tree (e.g.
+  a big source checkout where a user has only opened a handful of files)
+  never satisfies. Mechanism: `hierarchy.evictable` (a new `gokopiafp` op)
+  walks `Store.ChildrenOf` recursively in one call — no per-directory
+  `dir.enumerate` round trip — and returns every descendant file split into
+  `candidates` (clean, safe to attempt) and `skippedDirty` (excluded before
+  ever calling `evictItem`, matching the eviction-safety invariant above).
+  `Extension.swift`'s `performAction` case runs the actual `evictItem` calls
+  on a dedicated queue (`evictionQueue`, not the shared request-handling
+  `queue`) with bounded concurrency (8 in flight) and real `Progress`
+  reporting, logging a summary line on completion:
+  ```
+  performAction EvictHierarchy done: evicted=<n> skippedDirty=<n> failed=<n>
+  ```
+  Applied directly to a plain file (not a directory), it degenerates to
+  evicting just that one file. Tests: `gokopiafp/session/hierarchy_evict_test.go`
+  (the recursive classification logic — clean/dirty/tombstoned/nested) and
+  `app/KopiaExtensionTests/DomainSessionTests.swift`'s
+  `testEvictableDescendantsAgainstFixture`/`testEvictableDescendantsUnknownItemThrowsNotFound`
+  (the Swift↔Go round trip). No CLI equivalent yet — see
+  [[089-cli-bulk-materialize-dematerialize-hierarchy]] for that separate,
+  still-open request; this action's `hierarchy.evictable` op is designed to
+  be reusable by it.
 
 - **`add` never modifies fixture files** — kopia's "ignore identical
   snapshots" policy is off, so an identical-content snapshot still gets a
