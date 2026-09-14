@@ -21,17 +21,22 @@
 //
 // Usage:
 //
-//	backlogserver [-log <path>] [-addr <host:port>] [-reconciliation-db <path>]
+//	backlogserver [-log <path>] [-addr <host:port>] [-reconciliation-db <path>|off]
 //
 // -log defaults to the standard App Group location
 // (~/Library/Group Containers/L3UL39T9CD.org.liqui.kopiabrowser/logs/extension-stderr.log).
-// -reconciliation-db is optional and best-effort: fileproviderd's own
-// reconciliation_table sqlite database (prompts/080's technique), read via
-// the `sqlite3` CLI on an interval. Its location is a per-domain-instance
-// UUID that churns on every domain remove/re-add and has proven unreliable
-// across macOS versions (prompts/restart.md's own path no longer resolves
-// on this machine as of 2026-09) — omit the flag and the dashboard simply
-// skips that one chart rather than failing to start.
+// -reconciliation-db reads fileproviderd's own reconciliation_table sqlite
+// database (prompts/080's technique) via the `sqlite3` CLI on an interval.
+// Its location is a per-domain-instance UUID that churns on every domain
+// remove/re-add. Left unset (the default), backlogserver auto-discovers a
+// candidate (reconcile.go's discoverReconciliationDB) and re-checks every
+// few minutes — but that discovery can only confirm a database is real and
+// actively being written, not that it specifically belongs to this
+// project's domain rather than some other FileProvider extension (iCloud
+// Drive uses the same container path); the dashboard visibly flags an
+// auto-discovered source as such rather than presenting it as confirmed.
+// Pass an explicit path to skip discovery and trust it outright, or
+// "off" to disable this chart entirely.
 package main
 
 import (
@@ -58,7 +63,7 @@ func defaultLogPath() string {
 func main() {
 	logPath := flag.String("log", defaultLogPath(), "path to extension-stderr.log to tail")
 	addr := flag.String("addr", "localhost:8090", "address to serve the dashboard on")
-	reconciliationDB := flag.String("reconciliation-db", "", "optional: path to fileproviderd's reconciliation_table sqlite db (best-effort, prompts/080)")
+	reconciliationDB := flag.String("reconciliation-db", "", "path to fileproviderd's reconciliation_table sqlite db (prompts/080); empty (default) auto-discovers, best-effort — see -h/runbook.md; \"off\" disables this chart")
 	reconciliationInterval := flag.Duration("reconciliation-interval", 60*time.Second, "poll interval for -reconciliation-db")
 	cpuInterval := flag.Duration("cpu-interval", 5*time.Second, "sample interval for fileproviderd/extension CPU%")
 	capEvents := flag.Int("cap", 20000, "max stats events retained in memory (oldest evicted first)")
@@ -83,10 +88,10 @@ func main() {
 		}
 	}()
 
-	if *reconciliationDB != "" {
-		go pollReconciliation(ctx, *reconciliationDB, *reconciliationInterval, store)
+	if *reconciliationDB == "off" {
+		log.Print("backlogserver: -reconciliation-db=off; skipping the reconciliation_table chart")
 	} else {
-		log.Print("backlogserver: -reconciliation-db not set; skipping the reconciliation_table chart (see -h)")
+		go pollReconciliation(ctx, *reconciliationDB, *reconciliationInterval, store)
 	}
 
 	go pollCPU(ctx, *cpuInterval, store)

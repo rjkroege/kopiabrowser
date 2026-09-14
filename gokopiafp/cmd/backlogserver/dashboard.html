@@ -22,6 +22,7 @@
     --series-7:       #4a3aa7; /* violet  */
     --series-8:       #e34948; /* red     */
     --good:           #0ca30c;
+    --warning:        #fab219;
     --critical:       #d03b3b;
   }
   @media (prefers-color-scheme: dark) {
@@ -42,6 +43,7 @@
       --series-7:       #9085e9;
       --series-8:       #e66767;
       --good:           #0ca30c;
+      --warning:        #fab219;
       --critical:       #e66767;
     }
   }
@@ -87,6 +89,19 @@
   svg.chart .series-dot { opacity: 0; }
   svg.chart .series-dot:hover, .hover-pt { opacity: 1 !important; }
   .empty { color: var(--text-muted); font-style: italic; padding: 30px 0; text-align: center; }
+  .banner {
+    display: none;
+    font-size: 11px;
+    background: var(--surface-2);
+    border: 1px solid var(--warning);
+    border-left-width: 3px;
+    color: var(--text-primary);
+    border-radius: 5px;
+    padding: 6px 9px;
+    margin: -4px 0 10px;
+  }
+  .banner.show { display: block; }
+  .banner code { background: var(--surface-1); padding: 0 3px; border-radius: 2px; }
   table.coldstarts { width: 100%; border-collapse: collapse; font-size: 12px; }
   table.coldstarts th, table.coldstarts td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); }
   table.coldstarts th { color: var(--text-muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
@@ -144,7 +159,8 @@
 
   <div class="card">
     <h2>fileproviderd reconciliation_table (is_pending buckets)</h2>
-    <div class="source-label"><b>Source:</b> fileproviderd itself (its own sqlite reconciliation_table, prompts/080 — best-effort, needs -reconciliation-db)</div>
+    <div class="source-label"><b>Source:</b> fileproviderd itself (its own sqlite reconciliation_table, prompts/080 — best-effort, auto-discovered unless -reconciliation-db names an explicit path)</div>
+    <div class="banner" id="reconcile-banner"></div>
     <div id="chart-reconcile"></div>
     <div class="legend" id="legend-reconcile"></div>
     <div class="subchart">
@@ -332,7 +348,7 @@ async function refresh() {
     renderDispatchChart(dispatchEvents, annotations);
     renderLockChart(lockEvents, annotations);
     renderColdStarts(coldStarts);
-    renderReconcileChart(reconcile, annotations);
+    renderReconcileChart(reconcile, annotations, summary.reconciliationSource);
     renderExtensionRequestRateChart(opEvents, annotations);
   } catch (e) {
     document.getElementById('liveDot').classList.add('stale');
@@ -455,9 +471,32 @@ function renderLockChart(events, annotations) {
   drawLegend(document.getElementById('legend-lock'), series);
 }
 
-function renderReconcileChart(samples, annotations) {
+function renderReconcileChart(samples, annotations, source) {
+  const banner = document.getElementById('reconcile-banner');
+  source = source || {};
+
+  if (source.ok && source.autoDiscovered) {
+    banner.classList.add('show');
+    banner.innerHTML = '⚠ Auto-discovered, <b>not confirmed</b> to belong to this project\'s domain specifically ' +
+      '(iCloud Drive and other FileProvider extensions share the same container path) — ' +
+      'this is the most-recently-actively-written valid reconciliation_table database found at ' +
+      '<code>' + source.path + '</code>. Pass <code>-reconciliation-db &lt;path&gt;</code> explicitly to override.';
+  } else if (source.ok) {
+    banner.classList.remove('show');
+  } else {
+    banner.classList.remove('show');
+  }
+
   const container = document.getElementById('chart-reconcile');
-  if (samples.length === 0) { container.innerHTML = '<div class="empty">no data — start backlogserver with -reconciliation-db to enable this chart</div>'; document.getElementById('legend-reconcile').innerHTML=''; return; }
+  if (samples.length === 0) {
+    const why = source.ok === false
+      ? 'no database found (auto-discovery found nothing queryable, or -reconciliation-db=off) — see -h'
+      : 'waiting for the first sample…';
+    container.innerHTML = '<div class="empty">' + why + '</div>';
+    document.getElementById('legend-reconcile').innerHTML = '';
+    return;
+  }
+
   const buckets = new Set();
   samples.forEach(s => Object.keys(s.buckets || {}).forEach(k => buckets.add(k)));
   const order = Array.from(buckets).sort();

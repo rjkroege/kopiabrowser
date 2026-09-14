@@ -32,6 +32,17 @@ type ReconciliationSample struct {
 	Buckets map[string]int `json:"buckets"`
 }
 
+// ReconciliationSource describes where the reconciliation chart's data is
+// currently coming from — surfaced to the dashboard so an auto-discovered
+// (as opposed to explicitly -reconciliation-db-provided) source is never
+// presented as confirmed fact. See discoverReconciliationDB's doc comment
+// (reconcile.go) for exactly what auto-discovery can and can't verify.
+type ReconciliationSource struct {
+	Path           string `json:"path,omitempty"`
+	AutoDiscovered bool   `json:"autoDiscovered"`
+	OK             bool   `json:"ok"`
+}
+
 // Store is an in-memory, bounded, thread-safe holder for everything this
 // tool has observed since it started. Nothing is persisted to disk — a
 // restart starts the picture over, by design (it's a live-progress monitor,
@@ -41,9 +52,10 @@ type Store struct {
 	mu  sync.Mutex
 	cap int
 
-	events     []Event
-	coldStarts []ColdStart
-	reconcile  []ReconciliationSample
+	events               []Event
+	coldStarts           []ColdStart
+	reconcile            []ReconciliationSample
+	reconciliationSource ReconciliationSource
 }
 
 func NewStore(cap int) *Store {
@@ -136,15 +148,35 @@ func (s *Store) Reconciliation() []ReconciliationSample {
 	return out
 }
 
+// SetReconciliationSource records where (if anywhere) the reconciliation
+// chart's data is currently coming from. Called by pollReconciliation
+// whenever that changes — an explicit -reconciliation-db at startup, a
+// fresh auto-discovery pick, or ReconciliationSource{} (OK: false) when
+// nothing is currently available.
+func (s *Store) SetReconciliationSource(src ReconciliationSource) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.reconciliationSource = src
+}
+
+func (s *Store) ReconciliationSource() ReconciliationSource {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.reconciliationSource
+}
+
 // Summary is a quick per-kind event count plus a few headline numbers, for
 // the dashboard's top bar and for a plain-text/curl-friendly glance.
 type Summary struct {
-	KindCounts    map[string]int `json:"kindCounts"`
-	TotalEvents   int            `json:"totalEvents"`
-	ColdStarts    int            `json:"coldStarts"`
-	LastColdStart *ColdStart     `json:"lastColdStart,omitempty"`
-	OldestEvent   *time.Time     `json:"oldestEvent,omitempty"`
-	NewestEvent   *time.Time     `json:"newestEvent,omitempty"`
+	KindCounts           map[string]int       `json:"kindCounts"`
+	TotalEvents          int                  `json:"totalEvents"`
+	ColdStarts           int                  `json:"coldStarts"`
+	LastColdStart        *ColdStart           `json:"lastColdStart,omitempty"`
+	OldestEvent          *time.Time           `json:"oldestEvent,omitempty"`
+	NewestEvent          *time.Time           `json:"newestEvent,omitempty"`
+	ReconciliationSource ReconciliationSource `json:"reconciliationSource"`
 }
 
 func (s *Store) Summary() Summary {
@@ -173,6 +205,8 @@ func (s *Store) Summary() Summary {
 		last := s.coldStarts[n-1]
 		sum.LastColdStart = &last
 	}
+
+	sum.ReconciliationSource = s.reconciliationSource
 
 	return sum
 }

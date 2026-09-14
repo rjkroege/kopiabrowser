@@ -880,24 +880,45 @@ numbers.
 
 ```sh
 cd gokopiafp
-go run ./cmd/backlogserver                      # tails the default App
-                                                  # Group log, serves
-                                                  # http://localhost:8090
+go run ./cmd/backlogserver                      # tails the default App Group
+                                                  # log, serves http://localhost:8090,
+                                                  # and auto-discovers a
+                                                  # reconciliation_table database
+                                                  # (see below)
 
 go run ./cmd/backlogserver \
     -reconciliation-db "$HOME/Library/Application Support/FileProvider/<uuid>/database/db"
-                                                  # also polls reconciliation_table
-                                                  # (optional — that path is a
-                                                  # per-domain-instance UUID that
-                                                  # churns on every remove/re-add and
-                                                  # has stopped resolving entirely
-                                                  # across at least one macOS update;
-                                                  # omit the flag and that one chart
-                                                  # is just absent, everything else
-                                                  # still works)
+                                                  # trust an explicit path outright,
+                                                  # skipping auto-discovery entirely
+
+go run ./cmd/backlogserver -reconciliation-db=off   # disable that chart entirely
 
 go run ./cmd/backlogserver -addr localhost:9000 -cap 50000   # custom port / retention
 ```
+
+**Reconciliation-database auto-discovery, and its honest limit.** Left
+unset, `reconcile.go`'s `discoverReconciliationDB` globs every
+`database/db` under `~/Library/Application Support/FileProvider/*/`
+(iCloud Drive and every other FileProvider extension use this same
+container path), sanity-checks each as a real, queryable
+`reconciliation_table` database, and picks whichever one's `-wal` sidecar
+has the most recent mtime — the best available signal for "actively being
+written," re-checked every 5 minutes. **What this can't do: confirm the
+chosen database actually belongs to this project's domain** — the
+per-domain UUID it's keyed by is FileProvider's own internal identifier,
+neither our app's `DomainConfig` id nor stable over time (`prompts/restart.md`
+recorded a different UUID for the same domain than what's found now).
+Confirmed live, 2026-09-14: auto-discovery picked
+`3E339800-EFA5-44ED-9A9A-758F5DD4A011/database/db` (a database we'd
+already independently identified as stale — last written 2026-08-30) and
+reported `is_pending=62` (looks settled) at a moment the *real* live domain
+was known to be mid a stream-reset replay with millions of pending
+entries — a genuine wrong guess, not a hypothetical one. The dashboard's
+reconciliation card shows a visible ⚠ banner naming the exact path whenever
+the current source is auto-discovered rather than explicitly provided, so
+this failure mode is never silently presented as fact — trust the chart
+only after checking the banner (or pass `-reconciliation-db` explicitly
+once you know the right path for the domain currently live).
 
 Read-only against the log (never writes to it) and against the two watched
 processes (`proc_pidinfo` is a read-only query); in-memory only (a restart
