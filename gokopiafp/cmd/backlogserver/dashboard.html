@@ -124,8 +124,8 @@
 <div class="summary-bar" id="summaryBar"></div>
 
 <div class="annotation-legend">
-  <span><span class="ln"></span> graceful reload (our own action — redeploy, --reload-domains)</span>
-  <span><span class="ln crash"></span> crash-like restart (fileproviderd-initiated, unannounced)</span>
+  <span><span class="ln"></span> graceful (Session.close ran first — a deliberate reload/redeploy, <i>or</i> fileproviderd cycling the extension on its own schedule)</span>
+  <span><span class="ln crash"></span> crash-like (no shutdown notice at all — an actual unannounced death)</span>
 </div>
 
 <div class="grid">
@@ -137,7 +137,7 @@
   </div>
 
   <div class="card">
-    <h2>dir.enumerate / item.get call volume (per minute)</h2>
+    <h2>item.get and dir.enumerate call volume (per minute)</h2>
     <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code)</div>
     <div id="chart-op"></div>
     <div class="legend" id="legend-op"></div>
@@ -173,7 +173,7 @@
 
 <div class="card">
   <h2>Cold starts / relaunches (prompts/090's logColdStart)</h2>
-  <div class="source-label"><b>Source:</b> KopiaBrowser extension (self-reported — "graceful" means <i>our own</i> Session.close() ran first; "crash-like" means fileproviderd tore the process down without one, the same events annotated on every chart above)</div>
+  <div class="source-label"><b>Source:</b> KopiaBrowser extension (self-reported — "graceful" means Session.close() ran first, which happens both for a deliberate reload <i>and</i> whenever fileproviderd calls our normal deactivation API on its own schedule — it does <b>not</b> mean we chose to restart; "crash-like" means no shutdown notice reached us at all, the same events annotated on every chart above)</div>
   <div id="coldstarts"></div>
 </div>
 
@@ -196,10 +196,12 @@ function fmtAgo(ms) {
 // `opts.annotations` (optional) = [{t:Date, graceful:bool}] — extension
 // restart events (prompts/090's cold-start log), drawn as vertical markers
 // so every chart on the page can be read against the same restart timeline:
-// graceful (our own reload/redeploy) in --good, crash-like (fileproviderd-
-// initiated, unannounced) in --critical — never a data-series color, since
-// these are status events, not a series (dataviz skill: status colors are
-// reserved, never reused for "series N").
+// graceful (Session.close ran first — a deliberate reload/redeploy, *or*
+// fileproviderd cycling the extension on its own schedule; the two are
+// indistinguishable from this signal alone) in --good, crash-like (no
+// shutdown notice reached us at all) in --critical — never a data-series
+// color, since these are status events, not a series (dataviz skill:
+// status colors are reserved, never reused for "series N").
 // `opts.logScale`: for data spanning several orders of magnitude (e.g. the
 // reconciliation chart's is_pending buckets — a handful of items next to
 // millions) a linear axis flattens every small series to the baseline.
@@ -287,7 +289,7 @@ function drawLineChart(container, series, opts) {
     const xx = x(t);
     const color = a.graceful ? 'var(--good)' : 'var(--critical)';
     const dash = a.graceful ? '3,3' : 'none';
-    const label = a.graceful ? 'graceful reload' : 'crash-like restart';
+    const label = a.graceful ? 'graceful (may or may not be a deploy)' : 'crash-like restart';
     svg += `<line x1="${xx}" y1="${padT}" x2="${xx}" y2="${padT+plotH}" stroke="${color}" stroke-width="1.5" stroke-dasharray="${dash}" opacity="0.7"><title>${label} @ ${fmtTime(a.t)}</title></line>`;
     svg += `<path d="M${xx-4},${padT-6} L${xx+4},${padT-6} L${xx},${padT} Z" fill="${color}"><title>${label} @ ${fmtTime(a.t)}</title></path>`;
   }

@@ -862,13 +862,25 @@ out for this at all). Re-resolves each target's PID every sample, so a
 relaunch (`prompts/087`) is picked up automatically rather than silently
 sampling a dead PID forever.
 
-**Restart annotations.** Every chart draws a vertical marker at each
-cold-start event from the same feed the "Cold starts / relaunches" card
-lists: dashed and `--good`-colored for a graceful reload (our own action —
-a redeploy, `--reload-domains`), solid and `--critical`-colored for a
-crash-like restart (fileproviderd tore the process down without one) — so
-a spike on any chart can be checked against "did we just restart, and was
-that on purpose" without cross-referencing a separate table by hand.
+**Restart annotations, and what "graceful" actually means.** Every chart
+draws a vertical marker at each cold-start event from the same feed the
+"Cold starts / relaunches" card lists: dashed and `--good`-colored for
+`graceful=true`, solid and `--critical`-colored for `graceful=false`.
+**`graceful=true` does not mean *we* restarted it** — it only means
+`Session.close()` ran before the process went away, which happens
+identically whether the trigger was a deliberate redeploy
+(`--reload-domains`) or fileproviderd calling our normal deactivation API
+on its own schedule (an idle timeout, a defensive cycle under load —
+whatever `prompts/087`'s still-open "what triggers each relaunch" question
+turns out to be). The two are indistinguishable from this signal alone.
+Confirmed live, 2026-09-14: a run of 7 consecutive restarts, all
+`graceful=true`, at irregular 7.5–120s intervals, none of them a deploy —
+each one immediately followed by the store's startup orphan-reconcile scan
+and a large backlogged-write drain (batches over 1000), consistent with
+fileproviderd cycling the extension under the sustained load of an
+ongoing stream-reset recovery, not anything KopiaBrowser's own code
+requested. `graceful=false` (no `Session.close()` at all) is the only
+signal here that actually means "this really was an unannounced death."
 
 **The reconciliation card's paired mini-chart.** fileproviderd's own
 `is_pending` bucket counts (10⁵–10⁶ items) and the request rate actually
