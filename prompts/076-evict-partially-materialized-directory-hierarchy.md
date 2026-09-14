@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: feature
 created: 2026-09-03
-updated: 2026-09-03
+updated: 2026-09-14
 tags: [eviction, finder, disk-usage, custom-action, materialization]
 ---
 
@@ -84,6 +84,193 @@ waiting for the OS's own opportunistic purge.
   existing `done`/`failed` logging, ideally a stats event
   (`gokopiafp/stats/`) so `tools/statsview.sh` can show it, consistent with
   every other action in this pipeline being instrumented.
+
+## Proposed design, 2026-09-14
+
+Read `design.md` §3/§5.1/§6 and this file's existing Task/Context in full
+before starting; also read [[089-cli-bulk-materialize-dematerialize-hierarchy]]
+(overlapping mechanism, different UI surface — see "Relationship to 089"
+below) and `app/KopiaExtensionTests/EvictionSafetyTests.swift` (the
+invariant this design must not weaken).
+
+### Split: one new Go op (recursive listing) + Swift-only eviction driver
+
+`NSFileProviderManager.evictItem(identifier:completionHandler:)` is a
+FileProvider-client API — it is not reachable from `gokopiafp` at all (no
+cgo path to it), confirmed by grep: nothing in `app/KopiaExtension/` calls
+it today. So this can only be a Swift-side loop. But the *walk* — finding
+every eligible descendant file under the requested root — should **not**
+be done by Swift re-issuing N `dir.enumerate` FFI calls (one round trip
+per directory level, each paying the full JSON-marshal/cgo-crossing cost
+for a tree that can be tens of thousands of items deep, per this issue's
+own `making/bigtree` example). `store.Store.ChildrenOf` already gives Go a
+cheap in-process recursive walk with zero FFI crossings per level — that
+work belongs in Go, in one round trip.
+
+**New op: `hierarchy.evictable`** (`gokopiafp/session/ops.go`, alongside
+`opDirEnumerate`/`opItemGet`):
+
+```go
+func (s *Session) opHierarchyEvictable(args json.RawMessage) []byte {
+    // args: {itemID}
+    // Recursively walks s.st.ChildrenOf(itemID), collecting every
+    // descendant Record where Type == "f" (files only — directories
+    // aren't individually evictable, per Item.contentPolicy) and
+    // !Tombstone. Splits into two buckets rather than pre-deciding:
+    //   - candidates: []string (item IDs) — Dirty == false, eligible to
+    //     attempt evictItem on.
+    //   - skippedDirty: []string (item IDs) — Dirty == true, never
+    //     attempted, matching EvictionSafetyTests.swift's invariant.
+    // Directories themselves are walked but never appear in either list
+    // (nothing to evict).
+}
+```
+
+This mirrors `opDirEnumerate`'s existing tree-walk primitives (`ChildrenOf`,
+`Tombstone` check) but returns a *flat* list for the whole subtree in one
+call, not one page per directory. Pre-filtering `Dirty` in Go (cheap,
+already-loaded data) means the Swift side never wastes an `evictItem` XPC
+round trip on an item the OS would refuse anyway — belt-and-suspenders
+with the OS's own `isUploaded`-driven refusal (`NSFileProviderItem.h`),
+not a replacement for it: if this pre-filter ever had a bug, the OS-level
+check in `EvictionSafetyTests.swift`'s invariant still guarantees a dirty
+file can't actually be evicted.
+
+**What this op does *not* need to check**: whether a candidate file is
+*currently* materialized. Our store has no such field for clean files —
+`ContentFile` only tracks *dirty* (locally-edited, not-yet-snapshotted)
+content in the delta dir; a clean file's on-disk materialization state is
+entirely `fileproviderd`'s own concern, invisible to `gokopiafp`. Calling
+`evictItem` on an already-dataless clean file is expected to be a
+harmless no-op (verify this live during implementation — if it instead
+errors, that error becomes this action's "already evicted" bucket, not a
+failure).
+
+**Size**: unlike `dir.enumerate`, this response is not paginated — for a
+tree the size of `making/bigtree` (tens of thousands of short item-ID
+strings), a single JSON blob is a few hundred KB to low single-digit MB,
+crossed once per user-initiated action, not per fileproviderd request
+under load. Explicitly **not** pagination-worthy for v1 (see Non-goals);
+revisit only if a real report of a domain large enough to make this
+impractical shows up.
+
+### Swift side: new custom action, bounded-concurrency eviction driver
+
+New identifier `org.liqui.kopiabrowser.action.EvictHierarchy`, declared in
+`app/Provider/Info.plist` alongside `FetchNow`/`SnapshotNow`/`PutBack`:
+
+```xml
+<dict>
+    <key>NSExtensionFileProviderActionIdentifier</key>
+    <string>org.liqui.kopiabrowser.action.EvictHierarchy</string>
+    <key>NSExtensionFileProviderActionName</key>
+    <string>Evict Downloaded Files</string>
+    <key>NSExtensionFileProviderActionActivationRule</key>
+    <string>TRUEPREDICATE</string>
+</dict>
+```
+
+`TRUEPREDICATE` (matching `PutBack`'s precedent) rather than restricting
+to directories: applied to a single plain file it degenerates to "evict
+this one file" (harmless, if redundant with "Remove Download" — simpler
+than trying to express "is a directory with mixed materialization state"
+as a static Info.plist predicate, which has no access to runtime store
+state).
+
+**`performAction`, new case**, following the existing `FetchNow`/
+`SnapshotNow`/`PutBack` pattern (`Extension.swift:534`) with two
+deliberate departures from that pattern, both load-bearing:
+
+1. **A dedicated queue, not `Extension.queue`.** The other three actions'
+   work is bounded (one poll, one snapshot, a handful of put-back items).
+   This one can mean thousands of sequential `evictItem` calls. Running
+   that on `Extension.queue` — the same queue `fetchContents`/
+   `createItem`/etc. dispatch onto — would directly reproduce the
+   `queue_wait_ms` backup this project already tracks and has flagged as a
+   real risk (`runbook.md`'s "Diagnosing per-request overhead" section,
+   the `queue_wait_ms` discussion tied to
+   [[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]).
+   A bulk eviction sweep is exactly the kind of low-priority, user-
+   deliberate, tolerant-of-delay operation that should never compete with
+   live FileProvider request traffic for the same queue.
+2. **Bounded concurrency with real `Progress` reporting**, not a
+   sequential `for id in itemIdentifiers` loop blocking on each
+   completion handler (the `PutBack` case's pattern, fine there because
+   `itemIdentifiers` is small/user-selected; wrong here at hierarchy
+   scale). Use a small `DispatchGroup` + semaphore (concurrency cap ~8,
+   matching this project's existing "don't stress-test fileproviderd"
+   posture — cf. 089's identical throttling concern) over the flat
+   candidate list from `hierarchy.evictable`, incrementing a real
+   `Progress` object's `completedUnitCount` as each `evictItem` completes
+   rather than returning the bare `Progress()` placeholder the other three
+   actions use — Finder can then show real progress for what may be a
+   slow, large operation instead of an indeterminate spinner.
+
+Outcome tallied into three buckets — evicted / already-dataless (no-op) /
+failed-other — plus the pre-filtered `skippedDirty` count from the Go
+response, logged as a single summary line on completion:
+
+```
+extLog.info("performAction EvictHierarchy done: evicted=<n> alreadyEvicted=<n> skippedDirty=<n> failed=<n>")
+```
+
+matching the `done`/`failed` logging convention every other action already
+uses, and satisfying this issue's existing Task bullet ("report a count …
+somewhere visible") without needing a new Go-side `stats.OpEvent` kind —
+the eviction itself never touches the Go store or crosses the FFI again
+after the one `hierarchy.evictable` call, so there's nothing further for
+Go-side stats to observe. (`hierarchy.evictable` itself *is* a normal op
+dispatch, so it already gets `Manager.recordDispatch`'s cadence tracking
+for free, no extra instrumentation needed there either.)
+
+### Relationship to 089 (CLI bulk materialize/de-materialize)
+
+[[089-cli-bulk-materialize-dematerialize-hierarchy]] wants the same
+de-materialize capability from outside Finder, and its own write-up
+explicitly flags an unresolved problem this design doesn't have: "`the
+actual evictItem/materialize calls need to run as a process with the
+FileProvider client entitlement … resolve this split before implementing."
+Because this issue's action runs *inside* `Provider.appex` itself
+(`performAction`), it already has that entitlement and needs no
+cross-process XPC dance (unlike `PutBack`, which needs one specifically
+because it targets a *different* domain's process).
+
+Recommend landing **this issue first**: `hierarchy.evictable` becomes a
+reusable primitive — 089's CLI tool can drive the same op (Go-side, no
+entitlement problem for the *listing* half) and then either shell out to
+`fileproviderctl` per-item (089's own suggestion) or, once this issue's
+custom action exists, simply invoke `org.liqui.kopiabrowser.action.EvictHierarchy`
+via `NSFileProviderManager`'s action-invocation API instead of
+reimplementing the eviction loop a second time. Cross-reference added to
+089 recommended as a follow-up, not done as part of this proposal.
+
+### Non-goals for v1
+
+- **No pagination** of `hierarchy.evictable`'s response (see "Size"
+  above) — revisit only if a real large-domain report shows this
+  impractical.
+- **No app-UI button.** Matches this project's existing precedent
+  (`SnapshotNow`'s app button is disabled and points at the Finder
+  action instead, per `runbook.md` §3) — Finder's custom-action menu is
+  the only surface for v1.
+- **Materialize direction is explicitly out of scope** — this issue's
+  title and Goal are eviction-only; the eager-download counterpart is
+  089's separate concern.
+
+### Testing plan
+
+- Go: new test fixture with a nested tree mixing clean/dirty/tombstoned
+  files and directories at multiple depths; assert `opHierarchyEvictable`
+  returns the exact expected `candidates`/`skippedDirty` split — same
+  style as `gokopiafp/session/eviction_test.go`'s existing fixtures, not
+  a new pattern.
+- Swift: `EvictionSafetyTests.swift` already pins the `isUploaded`/
+  `contentPolicy` invariants this design relies on and needs no changes.
+  The new action's actual `evictItem` behavior can't be meaningfully unit-
+  tested (needs a live, materialized FileProvider domain) — verify live
+  per this issue's existing Acceptance criteria (a deliberately mixed-
+  materialization test fixture, not `KopiaBrowser-verify`/production
+  domain "a", per `runbook.md` §8's guidance on destructive experiments).
 
 ## Acceptance criteria
 
