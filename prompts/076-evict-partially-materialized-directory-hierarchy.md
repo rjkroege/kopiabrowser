@@ -323,6 +323,65 @@ tests pass; the one failure,
 reproduces identically on a clean `git stash` of this issue's changes —
 confirmed pre-existing, unrelated to this work).
 
+## Follow-up fix, 2026-09-14: eviction wasn't touching the prefetch cache
+
+Deployed and used live immediately after the implementation above — user
+report: "I evicted a bunch of stuff and it didn't save much disk." Root
+cause, confirmed live:
+
+There are **three** separate on-disk locations for this domain's content,
+and `evictItem` (the whole mechanism this issue is built on) only frees
+one of them:
+
+| Location | Measured size | `evictItem` frees it? |
+|---|---|---|
+| FileProvider's own materialized-file storage (what Finder/`du` on the mount shows) | — | Yes |
+| `gokopiafp`'s own **prefetch cache** (`store/prefetch/`, prompts/018) | **33 GB** | No |
+| kopia's own local blob/content cache (`kopia/cache/`) | **11 GB** | No (out of scope — see Notes) |
+
+The prefetch cache caps at `DefaultMaxFiles` (64) *resident files*, but
+each can hold up to that file's full size once fully read — the 64 MiB
+"window" is the read-ahead increment per seek, not a per-file cap — so 64
+large media files easily reaches tens of GB. `prefetch.Cache.Evict`
+existed already (added with the cache itself) but, confirmed by grep, was
+**never called from anywhere** — `EvictHierarchy` telling `fileproviderd`
+"this file is dataless now" left the prefetch cache's full resident copy
+completely untouched, which `content.ensure` would keep serving instantly
+on the next open regardless of the eviction.
+
+**Fix**: wired eviction through to the prefetch cache too.
+- `gokopiafp/prefetch/cache.go`: `Cache.Evict` now records a
+  `stats.PrefetchEvent{Op: "evict-requested"}` when it actually drops a
+  resident entry (previously recorded nothing at all — the LRU path,
+  `evictOldestLocked`, already had its own `"evict"` Op; the two are now
+  distinguishable in the log).
+- `gokopiafp/session/ops.go`: new op `prefetch.evict` (`opPrefetchEvict`,
+  `{itemIDs: []string}`) — calls `Cache.Evict` per ID; a no-op for any ID
+  never made resident (the common case across a large sweep).
+- `app/KopiaExtension/DomainSession.swift`: `evictFromPrefetchCache(itemIDs:)`.
+- `Extension.swift`'s `EvictHierarchy` case now collects the IDs that
+  `evictItem` actually succeeded on (per root) and calls this once per
+  root after `group.wait()` — a failure here is logged but does not fail
+  the whole action, since the OS-level eviction already succeeded by that
+  point.
+- Tests: `gokopiafp/prefetch/cache_test.go`'s
+  `TestEvictDropsResidentEntryAndLogsDistinctFromLRU` (no-op on a
+  non-resident ID, real drop + distinct log line on a resident one) and
+  `gokopiafp/session/hierarchy_evict_test.go`'s
+  `TestPrefetchEvictDropsResidentCacheEntry`/
+  `TestPrefetchEvictIgnoresUnknownItemIDs` (the op-dispatch wiring,
+  against a real fixture file made resident via `content.ensure`).
+
+**Not fixed, explicitly out of scope**: kopia's own local content cache
+(11 GB). That cache exists to avoid re-fetching the same encrypted blobs
+from the backend repeatedly — it's a read-through cache for *repository*
+access, not a per-item materialization concept, so there's no natural
+"this item was evicted" hook into it the way there is for the prefetch
+cache. Freeing it would need a different mechanism entirely (e.g. kopia's
+own cache-size/GC settings) and isn't part of "evict this hierarchy's
+downloaded files." Worth a separate issue if it becomes a real problem on
+its own.
+
 ## Acceptance criteria
 
 - A directory with a deliberately-mixed materialization state (some

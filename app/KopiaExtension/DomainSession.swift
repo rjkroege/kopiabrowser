@@ -156,6 +156,22 @@ final class DomainSession {
             args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
     }
 
+    struct PrefetchEvictArgs: Encodable {
+        let itemIDs: [String]
+    }
+
+    /// prompts/076's second half, added 2026-09-14 after live use showed a
+    /// bulk eviction reclaimed far less disk than expected: `evictItem`
+    /// only frees the FileProvider-managed materialized copy. It has no
+    /// knowledge of `gokopiafp`'s own separate prefetch cache
+    /// (prompts/018), which can independently hold a large resident copy
+    /// of the same content. Called once per root, after `evictItem`'s
+    /// completion handlers report which candidates actually succeeded.
+    func evictFromPrefetchCache(itemIDs: [String]) throws {
+        guard !itemIDs.isEmpty else { return }
+        try KopiaFFI.callVoid(op: "prefetch.evict", handle: handle, args: PrefetchEvictArgs(itemIDs: itemIDs))
+    }
+
     /// Re-list the source's snapshots and report what changed (design Q4).
     @discardableResult
     func poll() throws -> PollResult {

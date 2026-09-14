@@ -723,6 +723,33 @@ func (s *Session) opHierarchyEvictable(args json.RawMessage) []byte {
 	})
 }
 
+// opPrefetchEvict backs prompts/076's EvictHierarchy custom action's
+// second half: after the OS confirms a batch of items are evicted
+// (evictItem's completion handler reporting success), Extension.swift
+// calls this once per root to also drop those items from gokopiafp's own
+// prefetch cache (gokopiafp/prefetch, prompts/018) — a separate, and
+// often much larger, on-disk cache that evictItem has no knowledge of and
+// never frees on its own. Found live 2026-09-14: a bulk eviction barely
+// reduced disk usage because nothing had ever wired eviction through to
+// this cache before. Idempotent/order-independent — Cache.Evict is a
+// no-op for an itemID with no resident entry, which is the common case
+// (most candidates in a large sweep were never range-read at all).
+func (s *Session) opPrefetchEvict(args json.RawMessage) []byte {
+	var a struct {
+		ItemIDs []string `json:"itemIDs"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errResponse(CodeInvalidRequest, "prefetch.evict needs itemIDs")
+	}
+
+	for _, id := range a.ItemIDs {
+		s.prefetch.Evict(id)
+	}
+
+	return okResponse(map[string]any{})
+}
+
 func (s *Session) opRepoPoll(ctx context.Context) []byte {
 	res, err := s.poll(ctx)
 	if err != nil {

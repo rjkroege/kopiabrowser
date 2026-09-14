@@ -163,3 +163,53 @@ func TestHierarchyEvictableUnknownItemNotFound(t *testing.T) {
 		"args": map[string]any{"itemID": "no-such-item"},
 	}, CodeNotFound)
 }
+
+// TestPrefetchEvictDropsResidentCacheEntry backs the fix for a live gap
+// found 2026-09-14: EvictHierarchy freeing an item at the FileProvider
+// level did nothing to gokopiafp's own prefetch cache (prompts/018), which
+// can independently hold a large resident copy of that same content — a
+// bulk eviction reclaimed far less disk than expected because of it. This
+// pins the wiring: content.ensure makes an item resident, prefetch.evict
+// (called by Extension.swift after a successful evictItem) must actually
+// drop it.
+func TestPrefetchEvictDropsResidentCacheEntry(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	media := enumerate(t, m, handle, enumerate(t, m, handle, "root")["media"].ID)
+	big := media["bigasset.bin"]
+
+	contentEnsure(t, m, handle, big.ID, 0, 100)
+
+	s, ok := m.session(handle)
+	if !ok {
+		t.Fatal("no session")
+	}
+
+	if s.prefetch.ResidentCount() == 0 {
+		t.Fatal("content.ensure did not make bigasset.bin resident in the prefetch cache — fixture assumption broken")
+	}
+
+	call(t, m, map[string]any{
+		"op": "prefetch.evict", "handle": handle,
+		"args": map[string]any{"itemIDs": []string{big.ID}},
+	})
+
+	if s.prefetch.ResidentCount() != 0 {
+		t.Errorf("prefetch.evict left %d resident entries, want 0", s.prefetch.ResidentCount())
+	}
+}
+
+// TestPrefetchEvictIgnoresUnknownItemIDs confirms a batch containing IDs
+// that were never made resident (the common case in a large hierarchy
+// sweep — most candidates were never range-read) doesn't error the whole
+// call.
+func TestPrefetchEvictIgnoresUnknownItemIDs(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	call(t, m, map[string]any{
+		"op": "prefetch.evict", "handle": handle,
+		"args": map[string]any{"itemIDs": []string{"never-touched-1", "never-touched-2"}},
+	})
+}

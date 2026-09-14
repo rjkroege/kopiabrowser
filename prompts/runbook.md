@@ -778,6 +778,22 @@ for the Go unit tests.
   still-open request; this action's `hierarchy.evictable` op is designed to
   be reusable by it.
 
+  **`evictItem` only frees the FileProvider-managed copy — it does not
+  touch `gokopiafp`'s own separate prefetch cache** (`store/prefetch/`,
+  prompts/018), which can independently hold a large resident copy of the
+  same content (found live 2026-09-14: 33GB resident, barely shrank after
+  a real bulk eviction, because nothing had ever wired the two together).
+  Fixed the same day: after each root's `evictItem` calls complete,
+  `Extension.swift` calls the new `prefetch.evict` op
+  (`{itemIDs: [...]}`, the IDs that actually succeeded) to drop those
+  entries from the prefetch cache too (`Cache.Evict`, logged as a
+  `stats prefetch {"op":"evict-requested",...}` line, distinct from the
+  LRU-driven `"evict"` Op the cache's own file-count cap produces).
+  Kopia's own local blob/content cache (`kopia/cache/`, ~11GB in the same
+  live check) is a separate, out-of-scope concern — a repository-level
+  read-through cache, not a per-item materialization concept, with no
+  natural "this item was evicted" hook.
+
 - **`add` never modifies fixture files** — kopia's "ignore identical
   snapshots" policy is off, so an identical-content snapshot still gets a
   fresh manifest. This keeps the deterministic P0 fixture intact for the Go

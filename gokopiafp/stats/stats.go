@@ -127,7 +127,11 @@ func (ConflictEvent) Kind() string { return "conflict" }
 // Op is "hit" (already covered, no I/O), "new" (fresh region created for a
 // seek), "extend" (an existing region grew), "invalidate" (rebase advanced
 // the item's ObjectID, cache reset), "evict" (LRU eviction over the
-// resident-file cap), or "reconcile-reset" (open-time bookkeeping distrust).
+// resident-file cap), "evict-requested" (a caller explicitly dropped a
+// resident entry via Cache.Evict — prompts/076's EvictHierarchy action,
+// added 2026-09-14 so a FileProvider-level eviction actually frees this
+// cache's disk too, not just evictOldestLocked's LRU pressure), or
+// "reconcile-reset" (open-time bookkeeping distrust).
 // RegionStart/End and FetchedBytes are only meaningful for "new"/"extend".
 type PrefetchEvent struct {
 	Item         string `json:"item"`

@@ -219,8 +219,16 @@ func (c *Cache) evictOldestLocked() {
 	c.rec.Record(stats.PrefetchEvent{Item: id, Op: "evict"})
 }
 
-// Evict drops an item's cache entry and sparse file outright (used when the
-// session knows an item is no longer eligible, e.g. it went dirty).
+// Evict drops an item's cache entry and sparse file outright — used when a
+// caller (prompts/076's EvictHierarchy custom action, via opPrefetchEvict)
+// knows an item's FileProvider-managed materialized copy is gone or about
+// to go. Without this, the prefetch cache's own resident copy of that
+// item's content keeps consuming disk (and keeps serving stale reads)
+// completely independent of what `evictItem` did at the OS level — found
+// live 2026-09-14: a 33GB resident prefetch cache barely shrank after a
+// real bulk eviction, because nothing ever called this method until now.
+// Safe to call for an item with no resident entry (a no-op — most
+// candidates in a large hierarchy sweep were never range-read at all).
 func (c *Cache) Evict(itemID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -230,12 +238,20 @@ func (c *Cache) Evict(itemID string) {
 		delete(c.lruElem, itemID)
 	}
 
+	_, wasResident := c.entries[itemID]
+
 	delete(c.entries, itemID)
 	os.Remove(c.pathForLocked(itemID)) //nolint:errcheck
 
 	c.db.Update(func(tx *bolt.Tx) error { //nolint:errcheck
 		return tx.Bucket(bucketPrefetch).Delete([]byte(itemID))
 	})
+
+	if wasResident {
+		// Distinct from evictOldestLocked's "evict" Op: this is a caller
+		// explicitly reclaiming disk, not the cache's own LRU cap kicking in.
+		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "evict-requested"})
+	}
 }
 
 func (c *Cache) persistLocked(itemID string, e *entry) {

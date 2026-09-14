@@ -1,12 +1,17 @@
 package prefetch
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
 // fakeReader serves a synthetic file of size n: byte i has value byte(i).
@@ -279,6 +284,63 @@ func TestFileCountCapEvictsLRU(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(dir, "c")); err != nil {
 		t.Fatalf("expected item c's sparse file to exist: %v", err)
+	}
+}
+
+// TestEvictDropsResidentEntryAndLogsDistinctFromLRU backs prompts/076's
+// eviction-wiring fix: unlike evictOldestLocked's LRU-driven "evict",
+// Cache.Evict is a caller-requested drop (from opPrefetchEvict, after a
+// real FileProvider-level eviction) and must be observable as such, not
+// silently indistinguishable from ordinary cache-pressure churn.
+func TestEvictDropsResidentEntryAndLogsDistinctFromLRU(t *testing.T) {
+	dir := t.TempDir()
+
+	c, err := Open(dir, DefaultWindow, 4, 0, stats.New())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { c.Close() })
+
+	oldOut, oldFlags := log.Writer(), log.Flags()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+	})
+
+	// Evicting an item that was never made resident is a no-op: no crash,
+	// no stats event — the common case for most candidates in a large
+	// hierarchy sweep, which were never range-read at all.
+	c.Evict("never-touched")
+	if strings.Contains(buf.String(), "evict-requested") {
+		t.Errorf("Evict on a non-resident item logged an event; want silence:\n%s", buf.String())
+	}
+
+	r := &fakeReader{size: 10_000}
+	if _, _, err := c.Ensure(context.Background(), r, nil, "item1", "obj1", r.size, 0, 100); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	if c.ResidentCount() != 1 {
+		t.Fatalf("expected item1 resident after Ensure, ResidentCount() = %d", c.ResidentCount())
+	}
+
+	buf.Reset()
+	c.Evict("item1")
+
+	if c.ResidentCount() != 0 {
+		t.Errorf("expected item1 no longer resident after Evict, ResidentCount() = %d", c.ResidentCount())
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "item1")); !os.IsNotExist(err) {
+		t.Errorf("expected item1's sparse file removed by Evict, stat err = %v", err)
+	}
+
+	logged := buf.String()
+	if !strings.Contains(logged, `"item":"item1"`) || !strings.Contains(logged, `"op":"evict-requested"`) {
+		t.Errorf("Evict on a resident item did not log an evict-requested event distinct from LRU eviction:\n%s", logged)
 	}
 }
 

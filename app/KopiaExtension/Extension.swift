@@ -641,6 +641,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         let group = DispatchGroup()
                         let inFlight = DispatchSemaphore(value: 8) // don't stress-test fileproviderd, cf. prompts/079/089
                         let tally = NSLock()
+                        var evictedIDs: [String] = []
 
                         for candidateID in result.candidates {
                             inFlight.wait()
@@ -650,14 +651,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                                 identifier: DomainSession.fpID(candidateID)) { error in
                                 tally.lock()
                                 // A no-op on an already-dataless file is
-                                // expected to report success too (verified
-                                // live during 076's deployment) — folded
-                                // into "evicted" rather than a guessed
-                                // third bucket, since there's no confirmed
+                                // assumed to report success too (not
+                                // independently confirmed — no known
                                 // distinct error code for "already
-                                // evicted" to key off of.
+                                // evicted" to key a third bucket off) —
+                                // folded into "evicted" either way.
                                 if error == nil {
                                     evicted += 1
+                                    evictedIDs.append(candidateID)
                                 } else {
                                     failed += 1
                                 }
@@ -670,6 +671,19 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         }
 
                         group.wait()
+
+                        // prompts/076's 2026-09-14 fix: evictItem only frees
+                        // the FileProvider-managed copy. Without this, the
+                        // prefetch cache's own resident copy (if any) of
+                        // every "evicted" file keeps consuming disk
+                        // completely independent of what just happened
+                        // above — confirmed live (a 33GB prefetch cache
+                        // barely shrank after a real bulk eviction).
+                        do {
+                            try session.evictFromPrefetchCache(itemIDs: evictedIDs)
+                        } catch {
+                            extLog.error("performAction EvictHierarchy: prefetch cache cleanup failed: \(error.localizedDescription, privacy: .public)")
+                        }
                     }
 
                     extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed)")
