@@ -1,11 +1,11 @@
 ---
 id: 090
 title: "Add attribution logging to tell fileproviderd's own pacing/scale ceiling apart from KopiaBrowser-side latency, from log inspection alone"
-status: fixed-pending-live-verification
+status: done
 priority: high
 type: feature
 created: 2026-09-13
-updated: 2026-09-13
+updated: 2026-09-14
 tags: [logging, performance, reconciliation, fileproviderd, attribution]
 ---
 
@@ -220,6 +220,31 @@ live confirmation of the new log lines are left for a session where the
 domain is disconnected first (or a rebuild is already planned for another
 reason) — this issue's own acceptance criteria explicitly treat live
 confirmation as a follow-up, not a blocker.
+
+## Deployed live, 2026-09-14: confirmed working, but the deploy itself caused a stream reset
+
+Rebuilt `app/build/Debug` (safe — not the currently-live binary), fixed the
+resulting competing-registration state (rule 6 of the deployment skill) by
+unregistering the stale DerivedData copy, then reloaded. **The new logging
+is confirmed live**:
+- `cold start: graceful=false (...)` appeared on the fresh session open
+  (correctly `false` — the old binary never wrote the new close marker).
+- `queue_wait_ms=0 elapsed_ms=19631` etc. appeared in `createItem`
+  failed/done lines via the unified log.
+- `dispatch`/`lock` stats events hadn't flushed yet at check time (need
+  500/2000 accumulated samples respectively) — expected, not a problem.
+
+**But the redeploy itself triggered a fresh stream reset** —
+`fileproviderctl dump` showed `+ stream reset: yes` immediately after,
+`fileproviderd` at 175%+ CPU. Root-caused and documented as a new gotcha:
+`lsregister -u` on the stale DerivedData path, run while it was still the
+domain's live-serving copy, was itself a live-kill trigger — the same class
+of risk as the already-known rebuild-while-live case, just via
+deregistration instead of a binary/signature change. Written up as rule 10
+in the `kopiabrowser-deployment` skill for next time. Closing this issue
+as done regardless: the logging itself works correctly and is now
+live-verified; the stream reset is a deployment-procedure lesson, not a
+defect in this issue's own code.
 
 ## Notes
 

@@ -219,16 +219,51 @@ expected); the goal is a stable, *understood* set of findings, not zero
 findings — a fresh, previously-unseen finding tied to the change you just
 deployed is the thing to actually worry about.
 
+## 10. `lsregister -u` on a *live-serving* bundle is itself a live-kill trigger — same class of risk as rule 4, different mechanism
+
+**Confirmed live, 2026-09-14 (prompts/090's redeploy).** The switch-to-a-
+different-registered-copy procedure (rule 6's fix, used here to move a live
+domain off a stale DerivedData copy onto a freshly built `app/build/Debug`)
+looks read-only — `lsregister -u <stale-path>` only edits the LaunchServices
+database, never touches the stale bundle's binary or signature. It is not
+safe regardless: unregistering a bundle that a domain is **currently being
+served from** removes fileproviderd/ExtensionKit's ability to revalidate the
+extension it's actively hosting, which it treats the same as an unannounced
+crash — triggering a full stream reset, confirmed via `fileproviderctl dump`
+(`+ stream reset: yes`, a fresh scheduler registration timestamped to the
+exact moment of the `lsregister -u` + reload sequence) immediately
+afterward, and `fileproviderd` jumping to 175%+ CPU.
+
+This happened *despite* following the documented safe sequence otherwise
+(quiesce both app UI processes gracefully, rebuild only the not-currently-live
+`app/build/Debug` path, confirm the new registration, then reload) — the
+gap this rule closes is that rule 6's own fix procedure was never itself
+checked against rule 4's live-kill lesson. **The safe rule, extended**:
+before running `lsregister -u` on *any* path, check whether that exact path
+is what `ps aux | grep Provider.appex` currently shows as live — if so,
+disconnect that domain first (accepting that reconnect will follow
+automatically within seconds per the empirical timing found the same
+session, using the *old* binary harmlessly) and only run `lsregister -u`
+after confirming (a fresh `ps aux` check) the live process has actually
+exited, not merely after triggering a reload. Cheaper alternative not yet
+tried: register the new copy (`lsregister -f -R -trusted <new-path>`)
+*without* ever unregistering the stale one, then reload — multiple
+registrations for the same bundle ID coexisting is itself only a
+"which one does it resolve to" ambiguity (rule 6), not confirmed to be a
+live-kill trigger on its own; only the explicit `-u` deregistration step
+was implicated here.
+
 ## Notes
 
-Grown out of two build-time incidents specifically (both 2026, this
+Grown out of three build-time incidents specifically (all 2026, this
 project): the 2026-08-15 `make app`-while-running stream reset on a
-disposable ~380k-item verify domain, and the far costlier 2026-09-11
+disposable ~380k-item verify domain, the far costlier 2026-09-11
 DerivedData-rebuild-while-live incident on the real 9.1TB production
-domain (`prompts/088`'s redeploy) — plus two separate "the fix doesn't
-seem to have landed" investigations (2026-08-27, 2026-08-30) that turned
-out to be stale-binary/stale-registration problems, not code problems.
-Cross-reference `prompts/025-graceful-restart-path.md` (the original
-stream-reset cost measurement) and `prompts/runbook.md`'s "0. Building &
-enabling the app" section, which this skill summarizes into an
-action-ordered checklist.
+domain (`prompts/088`'s redeploy), and the 2026-09-14 `lsregister -u`
+live-kill (`prompts/090`'s redeploy, rule 10) — plus two separate "the fix
+doesn't seem to have landed" investigations (2026-08-27, 2026-08-30) that
+turned out to be stale-binary/stale-registration problems, not code
+problems. Cross-reference `prompts/025-graceful-restart-path.md` (the
+original stream-reset cost measurement) and `prompts/runbook.md`'s
+"0. Building & enabling the app" section, which this skill summarizes into
+an action-ordered checklist.
