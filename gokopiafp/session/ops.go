@@ -651,6 +651,24 @@ func (s *Session) opRepoPoll(ctx context.Context) []byte {
 	return okResponse(res)
 }
 
+// writeOutcome classifies a write op's actual result for
+// stats.OpEvent.Outcome (backlogserver's write-volume chart, 2026-09-14
+// update): "new" when the store's state genuinely changed, "duplicate" when
+// the store already reflected what was asked for (an AlreadyExists
+// collision — the dominant failure mode fileproviderd produces while
+// re-proposing already-materialized items during a reconciliation replay,
+// prompts/088), "error" for anything else. nil err means the caller should
+// treat this as "new" directly rather than call writeOutcome (kept a
+// function rather than inlined so all three write ops classify identically).
+func writeOutcome(err error) string {
+	switch {
+	case errors.Is(err, store.ErrAlreadyExists):
+		return "duplicate"
+	default:
+		return "error"
+	}
+}
+
 func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte {
 	if s.readOnly {
 		return errResponse(CodeReadOnly, "domain is read-only")
@@ -670,13 +688,17 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		return errResponse(CodeInvalidRequest, "item.create needs parentID, name, type")
 	}
 
-	// Recorded here (dispatch attempt), not on the success path below: unlike
-	// the read ops (item.get/dir.enumerate), a failed write is itself
-	// meaningful call-volume signal — e.g. a sustained AlreadyExists storm
-	// during a reconciliation replay (prompts/088) is exactly the kind of
-	// write pressure the backlogserver dashboard's call-volume chart exists
-	// to surface, and recording success-only made that storm invisible.
-	s.rec.Record(stats.OpEvent{Op: "item.create"})
+	// Recorded via defer so every return path below (including the
+	// switch's own early returns) is counted exactly once, with whatever
+	// outcome was known at the time it returned — unlike the read ops
+	// (item.get/dir.enumerate), a failed write is itself meaningful
+	// call-volume: a sustained AlreadyExists storm during a reconciliation
+	// replay (prompts/088) is exactly the kind of write pressure the
+	// backlogserver dashboard's call-volume chart exists to surface.
+	// Defaults to "error"; the success path below overwrites it to "new",
+	// and a store-call failure overwrites it via writeOutcome.
+	outcome := "error"
+	defer func() { s.rec.Record(stats.OpEvent{Op: "item.create", Outcome: outcome}) }()
 
 	if a.ModTime.IsZero() {
 		a.ModTime = time.Now()
@@ -726,6 +748,8 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	if err != nil {
 		log.Printf("[%s] item.create failed: parent=%q name=%q type=%q: %v", tag, a.ParentID, a.Name, a.Type, err)
 
+		outcome = writeOutcome(err)
+
 		if errors.Is(err, store.ErrAlreadyExists) {
 			return errResponse(CodeAlreadyExists, "creating item: %v", err)
 		}
@@ -760,6 +784,8 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q", tag, id, a.ParentID, a.Name, a.Type)
 
+	outcome = "new"
+
 	s.deb.schedule()
 
 	rec, _ := s.st.Get(id)
@@ -784,10 +810,11 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		return errResponse(CodeInvalidRequest, "item.modify needs itemID")
 	}
 
-	// See opItemCreate's identical note: recorded on every dispatch attempt,
-	// not just success, so a failing rename/content-update storm is visible
-	// call-volume, not silently dropped.
-	s.rec.Record(stats.OpEvent{Op: "item.modify"})
+	// See opItemCreate's identical note (defer + writeOutcome): recorded
+	// exactly once per dispatch attempt regardless of which path below
+	// returns, with the outcome known at that point.
+	outcome := "error"
+	defer func() { s.rec.Record(stats.OpEvent{Op: "item.modify", Outcome: outcome}) }()
 
 	if parentID, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// See opItemGet's identical check (prompts/053/085): a live `.git`
@@ -795,7 +822,10 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		// record and nothing real to persist — a benign no-op success,
 		// echoing the same synthesized item back, rather than a spurious
 		// not-found error every time something (Spotlight metadata sync,
-		// most likely) touches its attributes.
+		// most likely) touches its attributes. Not a genuine write, and not
+		// an AlreadyExists collision either, but "the store already
+		// reflects what was asked for" is exactly "duplicate"'s meaning.
+		outcome = "duplicate"
 		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
 	}
 
@@ -823,6 +853,8 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		if err := s.st.Rename(a.ItemID, newParent, newName); err != nil {
 			log.Printf("[%s] item.modify rename failed: id=%q from=(%q,%q) to=(%q,%q): %v",
 				tag, a.ItemID, oldParent, oldName, newParent, newName, err)
+
+			outcome = writeOutcome(err)
 
 			if errors.Is(err, store.ErrAlreadyExists) {
 				return errResponse(CodeAlreadyExists, "renaming: %v", err)
@@ -858,6 +890,8 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		if uerr != nil {
 			log.Printf("[%s] item.modify content failed: id=%q path=%q: %v", tag, a.ItemID, a.ContentPath, uerr)
 
+			outcome = writeOutcome(uerr)
+
 			if errors.Is(uerr, syscall.EISDIR) {
 				// See the matching opItemCreate check above: a content path
 				// that resolves to a directory is a permanent, structural
@@ -870,6 +904,8 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
+
+	outcome = "new"
 
 	s.deb.schedule()
 
@@ -891,8 +927,9 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "item.delete needs itemID")
 	}
 
-	// See opItemCreate's identical note: recorded on every dispatch attempt.
-	s.rec.Record(stats.OpEvent{Op: "item.delete"})
+	// See opItemCreate's identical note (defer + writeOutcome).
+	outcome := "error"
+	defer func() { s.rec.Record(stats.OpEvent{Op: "item.delete", Outcome: outcome}) }()
 
 	if _, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// See opItemGet/opItemModify's identical check (prompts/053/085): the
@@ -902,13 +939,21 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		// which would feed the same unthrottled-retry-storm misclassification
 		// prompts/074/085 fixed for other triggers. Nothing to actually
 		// delete — it's synthesized fresh on every item.get/dir.enumerate —
-		// so report success.
+		// so report success. Not a genuine write; "duplicate" per
+		// opItemModify's identical sentinel case.
+		outcome = "duplicate"
 		return okResponse(map[string]any{})
 	}
 
 	if err := s.st.Delete(a.ItemID, a.Recursive); err != nil {
 		log.Printf("[%s] item.delete failed: id=%q recursive=%v: %v", tag, a.ItemID, a.Recursive, err)
 
+		// Not writeOutcome(err): store.Delete's "unknown item" case (already
+		// gone) isn't a sentinel-wrapped error like the create/rename
+		// AlreadyExists collisions, so it would fall through writeOutcome's
+		// default to "error" anyway — correct here, since "duplicate" is
+		// reserved for an AlreadyExists-style "store already has this",
+		// not delete's inverse "store already lacks this."
 		if errors.Is(err, store.ErrHasChildren) {
 			return errResponse(CodeNotEmpty, "deleting: %v", err)
 		}
@@ -917,6 +962,8 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	}
 
 	log.Printf("[%s] item.delete ok: id=%q recursive=%v", tag, a.ItemID, a.Recursive)
+
+	outcome = "new"
 
 	s.deb.schedule()
 

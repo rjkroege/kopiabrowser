@@ -159,9 +159,19 @@ func (PrefetchEvent) Kind() string { return "prefetch" }
 // entire write-pressure signal invisible on the dashboard even though it
 // was clearly visible in the raw log. A failed write attempt is itself
 // meaningful call-volume here, unlike a failed read.
+//
+// Outcome (write ops only, see the writeOutcome helper in session/ops.go)
+// further splits that write-attempt volume into "new" (the store's state
+// genuinely changed) vs. "duplicate" (rejected because the store already
+// reflects what was asked for — an AlreadyExists collision) vs. "error"
+// (anything else) — added 2026-09-14 so the dashboard's write-volume chart
+// can separate genuinely new writes from a reconciliation replay
+// re-proposing content the store already has, rather than lumping both
+// into one undifferentiated "write" line.
 type OpEvent struct {
-	Op     string `json:"op"`
-	Source string `json:"source,omitempty"`
+	Op      string `json:"op"`
+	Source  string `json:"source,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
 }
 
 func (OpEvent) Kind() string { return "op" }

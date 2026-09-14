@@ -141,7 +141,7 @@
 
   <div class="card">
     <h2>Extension call volume: reads vs. writes (per minute) — last 10 min</h2>
-    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code) — item.get/dir.enumerate are reads, item.create/modify/delete are aggregated into one "write" series; one point sample per minute-bucket, not interpolated between minutes</div>
+    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code) — item.get/dir.enumerate are reads; item.create/modify/delete (any attempt, not just successes) are split into <b>write: new</b> (the store's state genuinely changed) vs. <b>write: duplicate (already present)</b> (rejected because the store already reflected what was asked for — the dominant volume during a reconciliation replay, when fileproviderd re-proposes items it already materialized) vs. <b>write: error</b> (anything else); one point sample per minute-bucket, not interpolated between minutes</div>
     <div id="chart-op"></div>
     <div class="legend" id="legend-op"></div>
   </div>
@@ -502,21 +502,31 @@ function renderSummary(s) {
   bar.innerHTML = stats.map(([l,n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
 }
 
-// Write ops (item.create/modify/delete) are aggregated into one "write"
-// series, separate from the read ops (item.get, dir.enumerate) — added
-// 2026-09-14 per a direct request to distinguish write-request volume from
-// read volume; gokopiafp/session/ops.go now records a stats.OpEvent on
-// each write op's success path (previously only reads were recorded).
+// Write ops (item.create/modify/delete), separate from the read ops
+// (item.get, dir.enumerate) — added 2026-09-14 per a direct request to
+// distinguish write-request volume from read volume. Further split by
+// gokopiafp/session/ops.go's writeOutcome classification (fields.outcome,
+// same date): "new" (the store's state genuinely changed) vs. "duplicate"
+// (rejected because the store already reflected what was asked for — an
+// AlreadyExists collision, the dominant write volume during the
+// prompts/088 reconciliation replay: fileproviderd re-proposing items
+// already materialized) vs. "error" (anything else, kept separate rather
+// than folded into either — see writeOutcome's own doc comment).
 const WRITE_OPS = new Set(['item.create', 'item.modify', 'item.delete']);
 
 function renderOpChart(events, annotations, downtimeBands) {
   const byKey = bucketCounts(events, e => {
     if (e.fields.op === 'item.get') return 'item.get';
     if (e.fields.op === 'dir.enumerate') return 'dir.enumerate (' + (e.fields.source || '?') + ')';
-    if (WRITE_OPS.has(e.fields.op)) return 'write (create/modify/delete)';
+    if (WRITE_OPS.has(e.fields.op)) {
+      const outcome = e.fields.outcome === 'duplicate' ? 'duplicate (already present)'
+        : e.fields.outcome === 'new' ? 'new'
+        : 'error';
+      return 'write: ' + outcome;
+    }
     return e.fields.op || 'other';
   });
-  const order = ['item.get', 'dir.enumerate (cache)', 'dir.enumerate (repo)', 'write (create/modify/delete)'];
+  const order = ['item.get', 'dir.enumerate (cache)', 'dir.enumerate (repo)', 'write: new', 'write: duplicate (already present)', 'write: error'];
   const series = seriesFromBucketMap(byKey, order.concat(Array.from(byKey.keys()).filter(k => !order.includes(k))));
   drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true, annotations, pointsOnly: true, downtimeBands});
   drawLegend(document.getElementById('legend-op'), series);

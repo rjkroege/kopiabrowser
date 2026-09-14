@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -645,4 +646,77 @@ func TestOpItemDeleteRecursive(t *testing.T) {
 		"op": "item.get", "handle": handle,
 		"args": map[string]any{"itemID": child.Item.ID},
 	}, CodeNotFound)
+}
+
+// TestWriteOpEventsClassifyNewVsDuplicate backs the backlogserver dashboard's
+// 2026-09-14 write-volume split (prompts/090): a genuinely new item.create
+// must log outcome "new", and a name-collision retry of the identical
+// request — exactly what fileproviderd does at scale while re-proposing
+// already-materialized items during a reconciliation replay (prompts/088)
+// — must log outcome "duplicate", not silently share the same bucket.
+func TestWriteOpEventsClassifyNewVsDuplicate(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	buf := captureStatsLog(t)
+
+	call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "dup", "type": "d"},
+	})
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "dup", "type": "d"},
+	}, CodeAlreadyExists)
+
+	log := buf.Snapshot().String()
+
+	if got := strings.Count(log, `"op":"item.create","outcome":"new"`); got != 1 {
+		t.Errorf(`item.create outcome:new events = %d, want 1; log:%s`, got, log)
+	}
+
+	if got := strings.Count(log, `"op":"item.create","outcome":"duplicate"`); got != 1 {
+		t.Errorf(`item.create outcome:duplicate events = %d, want 1; log:%s`, got, log)
+	}
+}
+
+// TestWriteOpEventModifyRenameCollisionIsDuplicate is
+// TestWriteOpEventsClassifyNewVsDuplicate's counterpart for item.modify's
+// rename path (Store.Rename hits the identical ErrAlreadyExists as
+// Store.CreateDir — see TestOpItemModifyRenameAlreadyExistsCode).
+func TestWriteOpEventModifyRenameCollisionIsDuplicate(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "taken", "type": "d"},
+	})
+
+	res := call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "mover", "type": "d"},
+	})
+
+	var created struct {
+		Item Item `json:"item"`
+	}
+
+	if err := json.Unmarshal(res, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := captureStatsLog(t)
+
+	callExpectError(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": created.Item.ID, "newName": "taken"},
+	}, CodeAlreadyExists)
+
+	log := buf.Snapshot().String()
+
+	if got := strings.Count(log, `"op":"item.modify","outcome":"duplicate"`); got != 1 {
+		t.Errorf(`item.modify outcome:duplicate events = %d, want 1; log:%s`, got, log)
+	}
 }
