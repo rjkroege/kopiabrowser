@@ -148,9 +148,17 @@ func (PrefetchEvent) Kind() string { return "prefetch" }
 // backlogserver dashboard). Op distinguishes call volume between ops during
 // a reconciliation replay; Source (dir.enumerate only) is "cache" when the
 // directory's already-registered store state answered the call with no repo
-// round trip, or "repo" when a fresh ReadDir was needed. Only recorded on
-// success — a failed write is not "call volume reaching the extension" in
-// the sense this chart tracks, it's an error captured elsewhere (log lines).
+// round trip, or "repo" when a fresh ReadDir was needed.
+//
+// Read ops are recorded only on success (a not-found item.get/dir.enumerate
+// never reaches real work). Write ops are recorded once per dispatched
+// *attempt*, success or failure — found live, 2026-09-14: during the
+// prompts/088 reconciliation replay, the overwhelming majority of
+// item.create calls fail with AlreadyExists (fileproviderd re-proposing
+// items the store already has), and a success-only recording made that
+// entire write-pressure signal invisible on the dashboard even though it
+// was clearly visible in the raw log. A failed write attempt is itself
+// meaningful call-volume here, unlike a failed read.
 type OpEvent struct {
 	Op     string `json:"op"`
 	Source string `json:"source,omitempty"`

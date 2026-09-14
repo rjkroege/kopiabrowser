@@ -670,6 +670,14 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		return errResponse(CodeInvalidRequest, "item.create needs parentID, name, type")
 	}
 
+	// Recorded here (dispatch attempt), not on the success path below: unlike
+	// the read ops (item.get/dir.enumerate), a failed write is itself
+	// meaningful call-volume signal — e.g. a sustained AlreadyExists storm
+	// during a reconciliation replay (prompts/088) is exactly the kind of
+	// write pressure the backlogserver dashboard's call-volume chart exists
+	// to surface, and recording success-only made that storm invisible.
+	s.rec.Record(stats.OpEvent{Op: "item.create"})
+
 	if a.ModTime.IsZero() {
 		a.ModTime = time.Now()
 	}
@@ -752,8 +760,6 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q", tag, id, a.ParentID, a.Name, a.Type)
 
-	s.rec.Record(stats.OpEvent{Op: "item.create"})
-
 	s.deb.schedule()
 
 	rec, _ := s.st.Get(id)
@@ -777,6 +783,11 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.modify needs itemID")
 	}
+
+	// See opItemCreate's identical note: recorded on every dispatch attempt,
+	// not just success, so a failing rename/content-update storm is visible
+	// call-volume, not silently dropped.
+	s.rec.Record(stats.OpEvent{Op: "item.modify"})
 
 	if parentID, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// See opItemGet's identical check (prompts/053/085): a live `.git`
@@ -860,8 +871,6 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
 
-	s.rec.Record(stats.OpEvent{Op: "item.modify"})
-
 	s.deb.schedule()
 
 	rec, _ = s.st.Get(a.ItemID)
@@ -881,6 +890,9 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.delete needs itemID")
 	}
+
+	// See opItemCreate's identical note: recorded on every dispatch attempt.
+	s.rec.Record(stats.OpEvent{Op: "item.delete"})
 
 	if _, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// See opItemGet/opItemModify's identical check (prompts/053/085): the
@@ -905,8 +917,6 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	}
 
 	log.Printf("[%s] item.delete ok: id=%q recursive=%v", tag, a.ItemID, a.Recursive)
-
-	s.rec.Record(stats.OpEvent{Op: "item.delete"})
 
 	s.deb.schedule()
 
