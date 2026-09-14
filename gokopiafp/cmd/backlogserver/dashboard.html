@@ -88,6 +88,8 @@
   svg.chart .series-line { fill: none; stroke-width: 2; }
   svg.chart .series-dot { opacity: 0; }
   svg.chart .series-dot:hover, .hover-pt { opacity: 1 !important; }
+  svg.chart .series-point { opacity: 0.85; }
+  svg.chart .series-point.hover-pt { opacity: 1 !important; r: 4.5; }
   .empty { color: var(--text-muted); font-style: italic; padding: 30px 0; text-align: center; }
   .banner {
     display: none;
@@ -130,28 +132,28 @@
 
 <div class="grid">
   <div class="card">
-    <h2>fileproviderd / extension CPU usage (%)</h2>
+    <h2>fileproviderd / extension CPU usage (%) — last 10 min</h2>
     <div class="source-label"><b>Source:</b> this tool's own process sampling (proc_pidinfo, no exec — see cpustats.go) of two separate subjects: <b>fileproviderd itself</b> and <b>our own extension process</b></div>
     <div id="chart-cpu"></div>
     <div class="legend" id="legend-cpu"></div>
   </div>
 
   <div class="card">
-    <h2>item.get and dir.enumerate call volume (per minute)</h2>
-    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code)</div>
+    <h2>item.get and dir.enumerate call volume (per minute) — last 10 min</h2>
+    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code) — one point sample per minute-bucket, not interpolated between minutes</div>
     <div id="chart-op"></div>
     <div class="legend" id="legend-op"></div>
   </div>
 
   <div class="card">
-    <h2>Request dispatch cadence — p50 / p99 inter-arrival (ms)</h2>
+    <h2>Request dispatch cadence — p50 / p99 inter-arrival (ms) — last 10 min</h2>
     <div class="source-label"><b>Source:</b> KopiaBrowser extension (Manager.Call dispatch timing, prompts/090)</div>
     <div id="chart-dispatch"></div>
     <div class="legend" id="legend-dispatch"></div>
   </div>
 
   <div class="card">
-    <h2>store.Store.mu wait — p50 / p99 (µs)</h2>
+    <h2>store.Store.mu wait — p50 / p99 (µs) — last 10 min</h2>
     <div class="source-label"><b>Source:</b> KopiaBrowser extension (our own store lock, prompts/090 — closes prompts/006)</div>
     <div id="chart-lock"></div>
     <div class="legend" id="legend-lock"></div>
@@ -208,6 +210,11 @@ function fmtAgo(ms) {
 // Values <=0 are floored to 1 (log10(1)=0) rather than dropped, so a
 // legitimately-zero bucket still plots at the bottom of the chart instead
 // of vanishing.
+// `opts.pointsOnly`: draw each series as visible discrete dots with no
+// connecting polyline — for data that's a set of independent per-bucket
+// samples (e.g. a per-minute call-volume count) rather than a continuous
+// quantity, so the chart doesn't visually imply interpolation between
+// minutes that weren't actually measured.
 function drawLineChart(container, series, opts) {
   opts = opts || {};
   const annotations = opts.annotations || [];
@@ -294,12 +301,16 @@ function drawLineChart(container, series, opts) {
     svg += `<path d="M${xx-4},${padT-6} L${xx+4},${padT-6} L${xx},${padT} Z" fill="${color}"><title>${label} @ ${fmtTime(a.t)}</title></path>`;
   }
 
+  const pointsOnly = !!opts.pointsOnly;
   for (const s of series) {
     if (s.points.length === 0) continue;
-    const pts = s.points.map(p => `${x(p.t.getTime())},${y(p.y)}`).join(' ');
-    svg += `<polyline class="series-line" points="${pts}" stroke="${s.color}"/>`;
+    if (!pointsOnly) {
+      const pts = s.points.map(p => `${x(p.t.getTime())},${y(p.y)}`).join(' ');
+      svg += `<polyline class="series-line" points="${pts}" stroke="${s.color}"/>`;
+    }
+    const dotClass = pointsOnly ? 'series-point' : 'series-dot';
     for (const p of s.points) {
-      svg += `<circle class="series-dot" cx="${x(p.t.getTime())}" cy="${y(p.y)}" r="3" fill="${s.color}">` +
+      svg += `<circle class="${dotClass}" cx="${x(p.t.getTime())}" cy="${y(p.y)}" r="3" fill="${s.color}">` +
              `<title>${s.name}: ${fmtNum(p.y)} @ ${fmtTime(p.t)}</title></circle>`;
     }
   }
@@ -360,6 +371,19 @@ function seriesFromBucketMap(byKey, order) {
   });
 }
 
+// The per-request perf charts (CPU, op call volume, dispatch cadence, lock
+// wait) are a live rolling window, not a long-run trend — unlike the
+// reconciliation_table chart (fileproviderd's own multi-hour/day backlog
+// state, deliberately shown in full) they're only useful for "what's
+// happening right now," and a full-history view gets unreadable fast at a
+// 5s refresh rate. Trim both events and restart annotations to the last 10
+// minutes before rendering those four charts.
+const PERF_WINDOW_MS = 10 * 60 * 1000;
+function windowRecent(events, nowMs) {
+  const cutoff = nowMs - PERF_WINDOW_MS;
+  return events.filter(e => new Date(e.time).getTime() >= cutoff);
+}
+
 async function loadJSON(path) {
   const r = await fetch(path, {cache: 'no-store'});
   if (!r.ok) throw new Error(path + ': ' + r.status);
@@ -386,11 +410,14 @@ async function refresh() {
     // against exactly when — and why — the extension last restarted.
     const annotations = coldStarts.map(c => ({t: new Date(c.time), graceful: c.graceful}));
 
+    const now = Date.now();
+    const perfAnnotations = annotations.filter(a => a.t.getTime() >= now - PERF_WINDOW_MS);
+
     renderSummary(summary);
-    renderCPUChart(cpuEvents, annotations);
-    renderOpChart(opEvents, annotations);
-    renderDispatchChart(dispatchEvents, annotations);
-    renderLockChart(lockEvents, annotations);
+    renderCPUChart(windowRecent(cpuEvents, now), perfAnnotations);
+    renderOpChart(windowRecent(opEvents, now), perfAnnotations);
+    renderDispatchChart(windowRecent(dispatchEvents, now), perfAnnotations);
+    renderLockChart(windowRecent(lockEvents, now), perfAnnotations);
     renderColdStarts(coldStarts);
     renderReconcileChart(reconcile, annotations, summary.reconciliationSource);
     renderExtensionRequestRateChart(opEvents, annotations);
@@ -449,7 +476,7 @@ function renderOpChart(events, annotations) {
   });
   const order = ['item.get', 'dir.enumerate (cache)', 'dir.enumerate (repo)'];
   const series = seriesFromBucketMap(byKey, order.concat(Array.from(byKey.keys()).filter(k => !order.includes(k))));
-  drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true, annotations});
+  drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true, annotations, pointsOnly: true});
   drawLegend(document.getElementById('legend-op'), series);
 }
 
