@@ -752,6 +752,8 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q", tag, id, a.ParentID, a.Name, a.Type)
 
+	s.rec.Record(stats.OpEvent{Op: "item.create"})
+
 	s.deb.schedule()
 
 	rec, _ := s.st.Get(id)
@@ -858,6 +860,8 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
 
+	s.rec.Record(stats.OpEvent{Op: "item.modify"})
+
 	s.deb.schedule()
 
 	rec, _ = s.st.Get(a.ItemID)
@@ -901,6 +905,8 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	}
 
 	log.Printf("[%s] item.delete ok: id=%q recursive=%v", tag, a.ItemID, a.Recursive)
+
+	s.rec.Record(stats.OpEvent{Op: "item.delete"})
 
 	s.deb.schedule()
 

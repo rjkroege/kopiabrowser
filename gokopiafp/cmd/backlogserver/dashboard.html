@@ -128,6 +128,7 @@
 <div class="annotation-legend">
   <span><span class="ln"></span> graceful (Session.close ran first — a deliberate reload/redeploy, <i>or</i> fileproviderd cycling the extension on its own schedule)</span>
   <span><span class="ln crash"></span> crash-like (no shutdown notice at all — an actual unannounced death)</span>
+  <span><span style="width:12px;height:8px;background:var(--critical);opacity:0.15;display:inline-block"></span> extension process not running (shaded — computed from consecutive cold starts' self-reported downtime, prompts/090)</span>
 </div>
 
 <div class="grid">
@@ -139,8 +140,8 @@
   </div>
 
   <div class="card">
-    <h2>item.get and dir.enumerate call volume (per minute) — last 10 min</h2>
-    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code) — one point sample per minute-bucket, not interpolated between minutes</div>
+    <h2>Extension call volume: reads vs. writes (per minute) — last 10 min</h2>
+    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code) — item.get/dir.enumerate are reads, item.create/modify/delete are aggregated into one "write" series; one point sample per minute-bucket, not interpolated between minutes</div>
     <div id="chart-op"></div>
     <div class="legend" id="legend-op"></div>
   </div>
@@ -215,6 +216,14 @@ function fmtAgo(ms) {
 // samples (e.g. a per-minute call-volume count) rather than a continuous
 // quantity, so the chart doesn't visually imply interpolation between
 // minutes that weren't actually measured.
+// `opts.downtimeBands` = [{start:Date, end:Date}] — shaded background
+// regions marking when the extension process itself was not running
+// (computed from consecutive cold starts' self-reported
+// sinceLastShutdownSec, prompts/090), so a flat or empty stretch on any
+// perf chart can be read as "process was down" rather than mistaken for
+// "process was up and idle." Deliberately a translucent status-color fill
+// (--critical, low opacity), not a data-series color — this is process
+// state, not a metric.
 function drawLineChart(container, series, opts) {
   opts = opts || {};
   const annotations = opts.annotations || [];
@@ -263,6 +272,16 @@ function drawLineChart(container, series, opts) {
   const y = v => padT + plotH - ((yv(v) - minY) / (maxY - minY)) * plotH;
 
   let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">`;
+
+  // "not running" shading, drawn first so gridlines/annotations/data all
+  // render on top of it.
+  for (const b of (opts.downtimeBands || [])) {
+    const bs = Math.max(b.start.getTime(), minX), be = Math.min(b.end.getTime(), maxX);
+    if (be <= bs) continue;
+    const xx1 = x(bs), xx2 = x(be);
+    svg += `<rect x="${xx1}" y="${padT}" width="${Math.max(xx2-xx1,1)}" height="${plotH}" fill="var(--critical)" opacity="0.12">` +
+           `<title>extension not running: ${fmtTime(b.start)} – ${fmtTime(b.end)}</title></rect>`;
+  }
 
   if (logScale) {
     // one gridline per power of 10 spanning the visible range, instead of
@@ -413,11 +432,26 @@ async function refresh() {
     const now = Date.now();
     const perfAnnotations = annotations.filter(a => a.t.getTime() >= now - PERF_WINDOW_MS);
 
+    // "Extension not running" bands: only computable where a cold start
+    // carries a self-reported sinceLastShutdownSec (prompts/090's
+    // logColdStart) — i.e. the *previous* session closed gracefully and
+    // logged the marker logColdStart reads back. A crash-preceded start
+    // (graceful=false, no marker) has no known prior-shutdown time, so it
+    // contributes no band here — it still shows up as a restart annotation
+    // line, just without a shaded downtime region before it.
+    const downtimeBands = coldStarts
+      .filter(c => c.sinceLastShutdownSec != null)
+      .map(c => {
+        const end = new Date(c.time);
+        return {start: new Date(end.getTime() - c.sinceLastShutdownSec * 1000), end};
+      })
+      .filter(b => b.end.getTime() >= now - PERF_WINDOW_MS);
+
     renderSummary(summary);
-    renderCPUChart(windowRecent(cpuEvents, now), perfAnnotations);
-    renderOpChart(windowRecent(opEvents, now), perfAnnotations);
-    renderDispatchChart(windowRecent(dispatchEvents, now), perfAnnotations);
-    renderLockChart(windowRecent(lockEvents, now), perfAnnotations);
+    renderCPUChart(windowRecent(cpuEvents, now), perfAnnotations, downtimeBands);
+    renderOpChart(windowRecent(opEvents, now), perfAnnotations, downtimeBands);
+    renderDispatchChart(windowRecent(dispatchEvents, now), perfAnnotations, downtimeBands);
+    renderLockChart(windowRecent(lockEvents, now), perfAnnotations, downtimeBands);
     renderColdStarts(coldStarts);
     renderReconcileChart(reconcile, annotations, summary.reconciliationSource);
     renderExtensionRequestRateChart(opEvents, annotations);
@@ -427,7 +461,7 @@ async function refresh() {
   }
 }
 
-function renderCPUChart(events, annotations) {
+function renderCPUChart(events, annotations, downtimeBands) {
   const container = document.getElementById('chart-cpu');
   if (events.length === 0) { container.innerHTML = '<div class="empty">no data yet (sampled every few seconds)</div>'; document.getElementById('legend-cpu').innerHTML=''; return; }
   const byProc = new Map();
@@ -448,7 +482,7 @@ function renderCPUChart(events, annotations) {
     color: seriesColor(k in fixedColorSlot ? fixedColorSlot[k] : nextFreeSlot++),
     points: byProc.get(k).sort((a,b) => a.t-b.t),
   }));
-  drawLineChart(container, series, {zeroBased: true, annotations});
+  drawLineChart(container, series, {zeroBased: true, annotations, downtimeBands});
   drawLegend(document.getElementById('legend-cpu'), series);
 }
 
@@ -468,15 +502,23 @@ function renderSummary(s) {
   bar.innerHTML = stats.map(([l,n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
 }
 
-function renderOpChart(events, annotations) {
+// Write ops (item.create/modify/delete) are aggregated into one "write"
+// series, separate from the read ops (item.get, dir.enumerate) — added
+// 2026-09-14 per a direct request to distinguish write-request volume from
+// read volume; gokopiafp/session/ops.go now records a stats.OpEvent on
+// each write op's success path (previously only reads were recorded).
+const WRITE_OPS = new Set(['item.create', 'item.modify', 'item.delete']);
+
+function renderOpChart(events, annotations, downtimeBands) {
   const byKey = bucketCounts(events, e => {
     if (e.fields.op === 'item.get') return 'item.get';
     if (e.fields.op === 'dir.enumerate') return 'dir.enumerate (' + (e.fields.source || '?') + ')';
+    if (WRITE_OPS.has(e.fields.op)) return 'write (create/modify/delete)';
     return e.fields.op || 'other';
   });
-  const order = ['item.get', 'dir.enumerate (cache)', 'dir.enumerate (repo)'];
+  const order = ['item.get', 'dir.enumerate (cache)', 'dir.enumerate (repo)', 'write (create/modify/delete)'];
   const series = seriesFromBucketMap(byKey, order.concat(Array.from(byKey.keys()).filter(k => !order.includes(k))));
-  drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true, annotations, pointsOnly: true});
+  drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true, annotations, pointsOnly: true, downtimeBands});
   drawLegend(document.getElementById('legend-op'), series);
 }
 
@@ -505,7 +547,7 @@ function latestPerBucketSeries(events, op, field, bucketMs) {
   return byOp;
 }
 
-function renderDispatchChart(events, annotations) {
+function renderDispatchChart(events, annotations, downtimeBands) {
   const ops = Array.from(new Set(events.map(e => e.fields.op))).filter(Boolean).sort();
   const container = document.getElementById('chart-dispatch');
   if (ops.length === 0) { container.innerHTML = '<div class="empty">no dispatch events yet (flushes every 500 requests per op)</div>'; document.getElementById('legend-dispatch').innerHTML=''; return; }
@@ -522,11 +564,11 @@ function renderDispatchChart(events, annotations) {
     series.push({name: op+' p50', color: seriesColor(i*2), points: Array.from(p50.entries()).sort((a,b)=>a[0]-b[0]).map(([t,y])=>({t:new Date(t),y}))});
     series.push({name: op+' p99', color: seriesColor(i*2+1), points: Array.from(p99.entries()).sort((a,b)=>a[0]-b[0]).map(([t,y])=>({t:new Date(t),y}))});
   });
-  drawLineChart(container, series, {zeroBased: true, annotations});
+  drawLineChart(container, series, {zeroBased: true, annotations, downtimeBands});
   drawLegend(document.getElementById('legend-dispatch'), series);
 }
 
-function renderLockChart(events, annotations) {
+function renderLockChart(events, annotations, downtimeBands) {
   const container = document.getElementById('chart-lock');
   if (events.length === 0) { container.innerHTML = '<div class="empty">no lock events yet (flushes every 2000 Get/ChildrenOf calls)</div>'; document.getElementById('legend-lock').innerHTML=''; return; }
   const p50 = new Map(), p99 = new Map(), max = new Map();
@@ -538,7 +580,7 @@ function renderLockChart(events, annotations) {
   });
   const mk = (name, m, i) => ({name, color: seriesColor(i), points: Array.from(m.entries()).sort((a,b)=>a[0]-b[0]).map(([t,y])=>({t:new Date(t),y}))});
   const series = [mk('p50', p50, 0), mk('p99', p99, 1), mk('max', max, 7)];
-  drawLineChart(container, series, {zeroBased: true, annotations});
+  drawLineChart(container, series, {zeroBased: true, annotations, downtimeBands});
   drawLegend(document.getElementById('legend-lock'), series);
 }
 

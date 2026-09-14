@@ -141,11 +141,16 @@ type PrefetchEvent struct {
 
 func (PrefetchEvent) Kind() string { return "prefetch" }
 
-// OpEvent records one dispatched item.get/dir.enumerate call
-// (prompts/005-dir-enumerate-cache.md Step 0/4). Op distinguishes call volume between
-// the two ops during a reconciliation replay; Source (dir.enumerate only) is
-// "cache" when the directory's already-registered store state answered the
-// call with no repo round trip, or "repo" when a fresh ReadDir was needed.
+// OpEvent records one dispatched read or write item op — item.get/
+// dir.enumerate (prompts/005-dir-enumerate-cache.md Step 0/4), or
+// item.create/item.modify/item.delete (added prompts/087's 2026-09-14
+// update, to separate write-request volume from read volume on the
+// backlogserver dashboard). Op distinguishes call volume between ops during
+// a reconciliation replay; Source (dir.enumerate only) is "cache" when the
+// directory's already-registered store state answered the call with no repo
+// round trip, or "repo" when a fresh ReadDir was needed. Only recorded on
+// success — a failed write is not "call volume reaching the extension" in
+// the sense this chart tracks, it's an error captured elsewhere (log lines).
 type OpEvent struct {
 	Op     string `json:"op"`
 	Source string `json:"source,omitempty"`
