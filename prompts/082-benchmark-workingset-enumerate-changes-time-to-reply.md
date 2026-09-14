@@ -1,11 +1,11 @@
 ---
 id: 082
 title: "Benchmark WorkingSetEnumerator.enumerateChanges time-to-reply, without touching the live domain"
-status: backlog
+status: moot
 priority: medium
 type: research
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-09-14
 tags: [performance, enumerator, working-set, benchmark, spotlight]
 ---
 
@@ -150,3 +150,26 @@ action.
 - Filed 2026-09-04 alongside disabling two confirmed ghost FileProvider
   domains found during the same investigation (see 079's new "F0"
   section) — unrelated action, noted here only for same-session context.
+
+## Resolution, 2026-09-14: deprioritized (moot), not measured
+
+**Honest scope note**, same as [[052-filesystem-perf-benchmark-kopiabrowser-vs-local]]'s
+identical closure today: this issue's specific question —
+`WorkingSetEnumerator.enumerateChanges` time-to-reply, and whether it gates
+Spotlight's indexing drain rate — was never measured. `workingset.changes`
+dispatch-cadence data (the same `prompts/090` instrumentation that closed
+006/087/079) shows zero entries in today's live log, meaning this op isn't
+firing often enough in the current session to have flushed even one
+500-call dispatch window — no live signal either way was available to
+check.
+
+Closed as a priority call, not a technical finding: given
+[[006-item-get-dominates-storm-call-volume]]/[[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]/[[079-survey-bulk-materialization-performance-levers]]'s
+same-day conclusion that `fileproviderd`'s own external pacing dominates
+observed performance by orders of magnitude, a dedicated benchmark harness
+for one more method's reply latency isn't currently justified effort. If
+[[081-spotlight-indexing-performance-vs-icloud-drive-comparison]]'s
+Spotlight-indexing-slowness thread gets picked back up and this method's
+latency becomes a live suspect again, reopen rather than re-file — the
+Task/Acceptance criteria above are unchanged and still the right starting
+point.

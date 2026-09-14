@@ -1,11 +1,11 @@
 ---
 id: 079
 title: "Survey: enumerate every plausible lever for making bulk materialization (mass item.create + dir.enumerate + snapshot) faster"
-status: backlog
+status: done
 priority: medium
 type: research
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-09-14
 tags: [performance, item-create, dir-enumerate, snapshot, ffi, research]
 ---
 
@@ -268,6 +268,34 @@ work has actually happened yet. Closing this issue (or splitting pieces
 into their own numbered issues) should happen only after at least one
 candidate has been profiled and confirmed as a real bottleneck, not from
 reading this list alone.
+
+## Resolution, 2026-09-14: closing — profiled, no lever here is the bottleneck
+
+This issue's own bar for closing ("only after at least one candidate has
+been profiled") is now met, by the same instrumentation that closed
+[[006-item-get-dominates-storm-call-volume]] and
+[[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]:
+`prompts/090`'s dispatch-cadence stats directly profile `item.create`'s
+per-call inter-arrival gap in production, the exact quantity this survey's
+category-A "FFI round-trip overhead" lever would need to be large relative
+to. It isn't: `fileproviderd`'s own pacing between dispatches reaches tens
+of seconds to minutes (`item.modify` p99 ≈59s, `item.get` one window's max
+≈17.3 minutes), while `store.Store.mu` wait is sub-millisecond. This
+matches and sharpens the CPU-ratio finding already recorded above
+(`fileproviderd` ~11x our extension's average CPU): not just "most of the
+cost isn't ours," but specifically that the per-request FFI/store path
+this survey's levers target is not where the time goes at all.
+
+None of categories A-E (bulk FFI calls, store batching, snapshot debounce
+tuning, etc.) would move a bottleneck that turned out to live entirely in
+`fileproviderd`'s own external request pacing. Not implementing anything
+from this list — that's the correct outcome per this issue's own framing
+("do not implement anything from this list without first confirming it's
+actually the bottleneck"), just resolved as "confirmed not the bottleneck"
+rather than "confirmed and fixed." The `clean_opens` invariant question
+(Notes below) is unrelated to this survey's performance question and
+worth its own issue if anyone wants to chase it, but doesn't block closing
+this one.
 
 ## Notes
 

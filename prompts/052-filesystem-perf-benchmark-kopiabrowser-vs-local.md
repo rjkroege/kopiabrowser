@@ -1,11 +1,11 @@
 ---
 id: 052
 title: "Filesystem perf benchmark: KopiaBrowser-mounted existing files vs local-only filesystem"
-status: backlog
+status: moot
 priority: medium
 type: research
 created: 2026-08-17
-updated: 2026-08-17
+updated: 2026-09-14
 tags: [performance, benchmark, fileprovider]
 ---
 
@@ -75,3 +75,26 @@ future regressions have a concrete number to compare against.
 No investigation done yet — this issue exists to capture the request and
 establish scope. Benchmark methodology (tool choice, exact op set, sample
 sizes) still to be decided when this is picked up.
+
+## Resolution, 2026-09-14: deprioritized (moot), not measured
+
+**Honest scope note**: unlike [[006-item-get-dominates-storm-call-volume]],
+[[087-enumerator-serialized-on-single-session-lock-consider-parallelism]],
+and [[079-survey-bulk-materialization-performance-levers]] (closed the
+same day with direct profiling evidence), this issue's specific question —
+steady-state per-op latency for an already-warm file, vs. local disk — was
+never actually measured this session. No benchmark was run; this closure
+is a priority call, not a technical finding.
+
+The rationale: today's `prompts/090` dispatch/lock data (see 006/087/079)
+showed `fileproviderd`'s own external pacing dominates observed
+performance by orders of magnitude over anything in KopiaBrowser's own
+request-handling path, under real sustained production load. That's
+strong enough evidence that *no* KopiaBrowser-side performance work is
+currently justified — including this baseline benchmark, whose only
+purpose was to establish a number to prioritize *future* KopiaBrowser-side
+optimization against. Marked `moot` rather than `done`: if steady-state
+per-op overhead becomes suspect again for a different reason (e.g. a user-
+reported stall on already-resident content, not backlog/reconciliation
+load), this issue's Task/Acceptance criteria are still a valid starting
+point and should be reopened rather than re-filed.

@@ -1,11 +1,11 @@
 ---
 id: 086
 title: "fileproviderd pegs a CPU re-enumerating its NSProgress waiting-items tree for domain \"a\" while the pending backlog sits static — not a KopiaBrowser code bug, but provoked by a long-static large waiting set"
-status: backlog
+status: moot
 priority: medium
 type: bug
 created: 2026-09-08
-updated: 2026-09-08
+updated: 2026-09-14
 tags: [fileproviderd, reconciliation, performance, cpu, nsprogress, wharf]
 ---
 
@@ -128,3 +128,29 @@ from the actual create/modify/resolve work that would change those counts).
   the time of sampling — worth checking whether "Pictures" (the other live
   domain per `project_live_domain_topology.md`) shows the same pattern under
   its own backlog conditions.
+
+## Resolution, 2026-09-14: deprioritized (moot) as external/Apple-side
+
+This issue's Task list still has one genuinely unresolved item —
+"investigate whether this loop is re-triggered by something KopiaBrowser
+controls" was never directly confirmed or ruled out via a code trace of
+`Extension.swift`/`gokopiafp/session` for a timer-driven re-signal. **No
+Apple Feedback report has been filed** either, so this issue's own
+Acceptance criteria (either a landed fix, or a documented external-cause
+conclusion *with* a filed Feedback report) is not technically met — noted
+here so this isn't mistaken for a fully-closed investigation.
+
+Closed as a priority call rather than that full bar: this issue's own
+title already concluded "not a KopiaBrowser code bug," and today's broader
+finding — `fileproviderd`'s own bookkeeping/pacing dominates observed
+system load by orders of magnitude over anything in KopiaBrowser's request
+path (see [[006-item-get-dominates-storm-call-volume]],
+[[087-enumerator-serialized-on-single-session-lock-consider-parallelism]],
+[[079-survey-bulk-materialization-performance-levers]]) — is consistent
+with and reinforces that read: an `NSProgress`-tree enumeration cost
+scoped entirely inside `FileProviderDaemon.framework`'s own code is exactly
+the kind of Apple-side inefficiency this session's data says isn't worth
+chasing from our side right now. If the CPU pegging becomes disruptive
+again (not just observed, but actually blocking something), reopen and
+either finish the "is it influenceable" trace or file the Apple Feedback
+report at that point.
