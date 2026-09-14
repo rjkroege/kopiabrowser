@@ -619,6 +619,54 @@ between them (once parsed) would be a direct, first-class signature of a
 crash loop, distinct from the benign ~90s idle-recycling cadence 087
 documents.
 
+**Note on reading `graceful=true`**: it only means `Session.close()` ran
+before the process went away. That covers *both* a deliberate reload
+(`--reload-domains`/Reload Extension) *and* `fileproviderd` calling our
+normal deactivation path on its own schedule (see the RunningBoard finding
+below) — the two are indistinguishable from this signal alone. Only
+`graceful=false` reliably means an actual unannounced death. Don't read a
+string of `graceful=true` cold starts as "we caused all of these restarts."
+
+**Root cause found live, 2026-09-14** (`prompts/087`): the ~60–120s
+`Provider.appex` relaunch cadence is `com.apple.runningboard` —
+macOS's system-wide ephemeral-process lifecycle manager (the same
+subsystem used for iOS app suspension) — not a crash loop, a grace-timer
+timeout, or anything in this codebase. Confirmed via two independent
+`log show --predicate 'process == "fileproviderd" OR process == "Provider"'`
+cross-checks against real relaunch moments on 2026-09-14 (07:22:55–07:23:10
+and 07:24:50–07:25:30). Each relaunch is preceded directly by:
+
+```
+com.apple.runningboard: Hit the server for a process handle ...
+    resolved to: [xpcservice<org.liqui.kopiabrowser.provider(...)>...]
+com.apple.runningboard: Starting death monitoring for handle <private>
+```
+
+`fileproviderd` treats `Provider.appex` as an on-demand helper, not a
+resident daemon: rather than holding one continuous connection across a
+whole multi-hour reconciliation recovery, it asks RunningBoard for a fresh
+process handle each time it has a new batch of backlogged work, and lets
+RunningBoard reclaim the process in between batches. Corroborating
+evidence from the same windows: dozens of `fileproviderd` `create-item`
+"persist job" log lines (tagged
+`why:materialization|itemChangedRemotely`) completing simultaneously with
+`[duration 1min18s]` each — i.e. each relaunch lines up with a batch of
+backlogged persist work being handed off and drained together, not with
+any error condition.
+
+Bottom line: this is normal (if aggressive) macOS process-lifecycle
+management surfacing at high frequency because there is a lot of batched
+backlog work to hand off, not a bug in `Extension.swift`, not the
+grace-timer theory from the 2026-09-09 update, and not something
+KopiaBrowser's own code controls or should try to prevent. It closes 087's
+long-standing "what triggers each relaunch" question. The exact
+batch-boundary policy RunningBoard/fileproviderd use (how much work
+triggers a fresh handle request, how idle it lets a handle go before
+reclaiming it) is still uncharacterized and not worth chasing further —
+087 remains open only for its original enumeration-parallelism question,
+which is a secondary concern now that the relaunch cadence itself is
+understood and not a target for a fix.
+
 ## 3. Test repository
 
 Created by `tools/mkrepo.sh`; removed by `tools/rmrepo.sh`. Fixture contents,

@@ -5,8 +5,8 @@ status: backlog
 priority: high
 type: performance
 created: 2026-09-09
-updated: 2026-09-13
-tags: [fileprovider, enumerator, concurrency, session, performance, wharf, extensionkit, process-lifecycle]
+updated: 2026-09-14
+tags: [fileprovider, enumerator, concurrency, session, performance, wharf, extensionkit, process-lifecycle, runningboard]
 ---
 
 ## Goal
@@ -215,6 +215,80 @@ further relaunch. Reinforces that the original 60–120s cadence was tied to
 some specific condition present on 2026-09-09, not a standing property of
 this process or this codebase.
 
+## Update, 2026-09-14: root cause of the relaunch cadence confirmed — `com.apple.runningboard`, not a crash loop or grace-timer timeout
+
+User asked directly: "why is fileproviderd cycling us under load like
+that" — the previous answer (a "response-latency watchdog / grace timer"
+theory, never confirmed per the 2026-09-09 update above) wasn't concrete
+enough, so this update replaces speculation with direct log evidence.
+
+**`log show --predicate 'process == "fileproviderd" OR process ==
+"Provider"' --style compact`**, cross-checked against two independent
+live relaunch moments on 2026-09-14 (`07:22:55`–`07:23:10` and
+`07:24:50`–`07:25:30`), shows the same pattern both times immediately
+preceding each relaunch:
+
+```
+com.apple.runningboard: Hit the server for a process handle ...
+    resolved to: [xpcservice<org.liqui.kopiabrowser.provider(...)>...]
+com.apple.runningboard: Starting death monitoring for handle <private>
+```
+
+**`com.apple.runningboard` is macOS's system-wide ephemeral-process
+lifecycle manager** — the same subsystem responsible for suspending/
+resuming iOS apps. It, not `fileproviderd` directly, is what actually
+starts and stops `Provider.appex`. `fileproviderd` doesn't hold a
+continuous connection to the extension across a whole multi-hour
+reconciliation-recovery run; it asks RunningBoard for a fresh process
+handle *each time it has a new batch of backlogged work*, and lets
+RunningBoard reclaim the process in between batches — exactly the
+on-demand-helper model, not a resident-daemon model.
+
+**Corroborating evidence, same two windows**: dozens of `fileproviderd`
+`create-item` "persist job" lines (`why:materialization|itemChangedRemotely`)
+complete simultaneously with `[duration 1min18s]` each, right around the
+relaunch — i.e. each relaunch lines up with a batch of backlogged persist
+work being drained together, not with any error, timeout, or crash
+signature. This directly supersedes the unconfirmed 2026-09-09
+grace-timer-expiry theory: no grace-timer warning was needed to explain
+either of these two relaunches, and the batched-persist-job pattern gives
+a positive, load-driven explanation instead of an error-driven one.
+
+**What this means for this issue's two original threads**:
+- The **relaunch-cadence question** (the higher-priority thread per the
+  2026-09-09 update) is now answered: it's normal, if aggressive, macOS
+  process-lifecycle management surfacing at high frequency under sustained
+  backlog-draining load — not a bug, not a grace-timer timeout, and not
+  something `Extension.swift`/`fileproviderd`-communication code
+  controls. There is nothing to fix here; the "Fix It" bullet about
+  "removing an internal cause if `Extension.swift` is inadvertently
+  triggering its own teardown" is now ruled out — the trigger is external
+  (RunningBoard/fileproviderd's own handle-lifecycle policy), not internal.
+- The **`sessionLock`/enumeration-parallelism question** (the original
+  framing) stands as a secondary concern: every relaunch still forces
+  `cachedSession` back to `nil`, so parallelizing enumeration would only
+  help *within* a single ~60–120s process lifetime, not change how often
+  that lifetime restarts. Worth revisiting only as a smaller, independent
+  optimization — not blocked on anything else in this issue.
+
+The exact batch-boundary policy (how much backlogged work triggers a fresh
+handle request, how long RunningBoard lets a handle sit idle before
+reclaiming it) is still uncharacterized and not worth chasing further —
+this is OS-internal policy, not something this codebase can observe more
+precisely than "a batch of persist jobs finished, then the next handle
+request happened."
+
+Also corrects a labeling issue found while building
+`prompts/090`'s dashboard (`gokopiafp/cmd/backlogserver`): the self-reported
+`graceful=true`/`graceful=false` cold-start logging added by 090 only
+tells you whether `Session.close()` ran before the process went away —
+it does **not** distinguish a deliberate reload/redeploy from
+fileproviderd's own routine RunningBoard-driven cycling documented above.
+Both are `graceful=true`. Only `graceful=false` reliably means an actual
+unannounced crash. The dashboard and `runbook.md` were both corrected to
+state this explicitly (previously implied `graceful=true` meant "our own
+action").
+
 ## Understand What's Happening
 
 - Re-run `sample <Provider.appex pid> 3-5 -file /tmp/sample.txt` during a
@@ -380,12 +454,12 @@ this process or this codebase.
   or true parallel read-path) with a `sample`-based before/after comparison
   showing enumerator threads no longer piling up on one lock for multi-second
   stretches under equivalent load.
-- A confirmed explanation for the ~60–120s Provider.appex relaunch cadence
-  (grace-timer expiry vs. other cause), and either a fix that reduces the
-  relaunch rate under sustained backlog-draining load, or a documented
-  conclusion that this specific cadence is expected/unavoidable
-  FileProvider-extension lifecycle behavior under this workload — with
-  `log show` evidence of the relaunch rate before/after any change.
+- ~~A confirmed explanation for the ~60–120s Provider.appex relaunch
+  cadence~~ **Done, 2026-09-14**: root cause is `com.apple.runningboard`
+  reclaiming/reallocating the process handle per batch of backlogged work —
+  expected/unavoidable macOS FileProvider-extension lifecycle behavior
+  under this workload, not a bug. See the 2026-09-14 update above for the
+  `log show` evidence; no fix is applicable or needed for this thread.
 - If a code change is made, `gokopiafp/cmd/actionaudit` run clean per
   `runbook.md` §9 (mandatory for any write-path-adjacent change — even though
   this is primarily a read/enumeration path, confirm nothing in the fix
