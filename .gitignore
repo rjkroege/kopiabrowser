@@ -27,3 +27,9 @@ xcuserdata/
 
 # coverage profile (make test-cover / make cover)
 count.out
+
+# stray binaries from `go build ./...` run at gokopiafp/ (each cmd/* name)
+/gokopiafp/actionaudit
+/gokopiafp/childaudit
+/gokopiafp/kvdump
+/gokopiafp/backlogserver

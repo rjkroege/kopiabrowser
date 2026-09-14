@@ -833,6 +833,46 @@ tools/statsview.sh <extension.log> dispatch     # request inter-arrival cadence 
 tools/statsview.sh <extension.log> lock         # store.Store.mu wait times (prompts/090)
 ```
 
+**Live dashboard: `gokopiafp/cmd/backlogserver`.** A standalone Go binary
+that tails the extension log and serves a live-updating HTML view of
+everything `tools/statsview.sh` reads offline — op call volume, dispatch/
+lock percentiles, cold-start/relaunch events (`prompts/090`) — plus,
+best-effort, `fileproviderd`'s own `reconciliation_table` (`prompts/080`) if
+pointed at its sqlite db. Written specifically to replace the one-off
+workflow `prompts/restart.md` documents (a hand-maintained HTML file with a
+`SAMPLES` array, updated by a recurring Claude-driven cron job shelling out
+to `sqlite3` and republishing to a claude.ai Artifact) with an actual
+reusable tool:
+
+```sh
+cd gokopiafp
+go run ./cmd/backlogserver                      # tails the default App
+                                                  # Group log, serves
+                                                  # http://localhost:8090
+
+go run ./cmd/backlogserver \
+    -reconciliation-db "$HOME/Library/Application Support/FileProvider/<uuid>/database/db"
+                                                  # also polls reconciliation_table
+                                                  # (optional — that path is a
+                                                  # per-domain-instance UUID that
+                                                  # churns on every remove/re-add and
+                                                  # has stopped resolving entirely
+                                                  # across at least one macOS update;
+                                                  # omit the flag and that one chart
+                                                  # is just absent, everything else
+                                                  # still works)
+
+go run ./cmd/backlogserver -addr localhost:9000 -cap 50000   # custom port / retention
+```
+
+Read-only against the log (never writes to it); in-memory only (a restart
+starts the picture over — it's a live-progress monitor, not a system of
+record, and it deliberately tails from the current end rather than
+backfilling the whole multi-GB log on startup). `/api/summary`,
+`/api/events?kind=<kind>`, `/api/coldstarts`, `/api/reconciliation` back the
+dashboard and are equally useful with a bare `curl` for a quick check
+without opening a browser.
+
 **Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large
 asset must fetch only aligned chunks, never the whole file (logging must be on):
 
