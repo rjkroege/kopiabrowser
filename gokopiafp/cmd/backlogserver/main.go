@@ -14,6 +14,11 @@
 // scoped loop tied to one specific (now-stale) domain UUID's sqlite path.
 // This is a standalone binary: point it at the log, leave it running.
 //
+// Also samples fileproviderd's and the live KopiaBrowser extension's own
+// CPU usage (cpustats.go) using the technique ~/tools/_builds/mactop uses:
+// cgo bindings straight to libproc/Mach (proc_pidinfo + sysctl
+// KERN_PROC_ALL), not exec-ing ps/top/powermetrics.
+//
 // Usage:
 //
 //	backlogserver [-log <path>] [-addr <host:port>] [-reconciliation-db <path>]
@@ -55,6 +60,7 @@ func main() {
 	addr := flag.String("addr", "localhost:8090", "address to serve the dashboard on")
 	reconciliationDB := flag.String("reconciliation-db", "", "optional: path to fileproviderd's reconciliation_table sqlite db (best-effort, prompts/080)")
 	reconciliationInterval := flag.Duration("reconciliation-interval", 60*time.Second, "poll interval for -reconciliation-db")
+	cpuInterval := flag.Duration("cpu-interval", 5*time.Second, "sample interval for fileproviderd/extension CPU%")
 	capEvents := flag.Int("cap", 20000, "max stats events retained in memory (oldest evicted first)")
 	flag.Parse()
 
@@ -82,6 +88,8 @@ func main() {
 	} else {
 		log.Print("backlogserver: -reconciliation-db not set; skipping the reconciliation_table chart (see -h)")
 	}
+
+	go pollCPU(ctx, *cpuInterval, store)
 
 	log.Printf("backlogserver: tailing %s", *logPath)
 	log.Printf("backlogserver: serving http://%s", *addr)

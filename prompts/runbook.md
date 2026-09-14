@@ -838,11 +838,45 @@ that tails the extension log and serves a live-updating HTML view of
 everything `tools/statsview.sh` reads offline — op call volume, dispatch/
 lock percentiles, cold-start/relaunch events (`prompts/090`) — plus,
 best-effort, `fileproviderd`'s own `reconciliation_table` (`prompts/080`) if
-pointed at its sqlite db. Written specifically to replace the one-off
-workflow `prompts/restart.md` documents (a hand-maintained HTML file with a
+pointed at its sqlite db, and live CPU% for both `fileproviderd` and the
+extension itself. Written specifically to replace the one-off workflow
+`prompts/restart.md` documents (a hand-maintained HTML file with a
 `SAMPLES` array, updated by a recurring Claude-driven cron job shelling out
 to `sqlite3` and republishing to a claude.ai Artifact) with an actual
-reusable tool:
+reusable tool. Every chart carries a terse **Source:** line (fileproviderd
+itself, vs. our own extension, vs. this tool's own OS-level sampling) —
+this project's data keeps landing on one side or the other of exactly that
+question (`prompts/006`, `prompts/084`), so the dashboard says which side
+for every number instead of leaving it to be re-derived by hand each time.
+
+**CPU chart, and how it's collected.** `cpustats.go` samples both
+processes' CPU% using the same technique `~/tools/_builds/mactop` uses
+(confirmed by reading its `internal/app/processes.go`, not guessed): cgo
+bindings straight to `libproc`/Mach — `sysctl(CTL_KERN, KERN_PROC,
+KERN_PROC_ALL)` to find a PID by its `kinfo_proc` command name, then
+`proc_pidinfo(pid, PROC_PIDTASKINFO, …)` for cumulative user+system CPU
+time, converted via `mach_timebase_info` and diffed against the previous
+sample. **No subprocess is ever exec'd** — not `ps`, not `top`, not
+`powermetrics` (the initial guess going in; wrong — mactop doesn't shell
+out for this at all). Re-resolves each target's PID every sample, so a
+relaunch (`prompts/087`) is picked up automatically rather than silently
+sampling a dead PID forever.
+
+**Restart annotations.** Every chart draws a vertical marker at each
+cold-start event from the same feed the "Cold starts / relaunches" card
+lists: dashed and `--good`-colored for a graceful reload (our own action —
+a redeploy, `--reload-domains`), solid and `--critical`-colored for a
+crash-like restart (fileproviderd tore the process down without one) — so
+a spike on any chart can be checked against "did we just restart, and was
+that on purpose" without cross-referencing a separate table by hand.
+
+**The reconciliation card's paired mini-chart.** fileproviderd's own
+`is_pending` bucket counts (10⁵–10⁶ items) and the request rate actually
+reaching the extension (10⁰–10³/min) are different scales entirely — the
+dataviz "one axis" rule (never a dual-axis chart) means they're two
+separate charts stacked in the same card, sharing the same time window, not
+one chart with two y-axes. Compare their *shapes* over time, not the raw
+numbers.
 
 ```sh
 cd gokopiafp
@@ -865,13 +899,16 @@ go run ./cmd/backlogserver \
 go run ./cmd/backlogserver -addr localhost:9000 -cap 50000   # custom port / retention
 ```
 
-Read-only against the log (never writes to it); in-memory only (a restart
+Read-only against the log (never writes to it) and against the two watched
+processes (`proc_pidinfo` is a read-only query); in-memory only (a restart
 starts the picture over — it's a live-progress monitor, not a system of
 record, and it deliberately tails from the current end rather than
 backfilling the whole multi-GB log on startup). `/api/summary`,
-`/api/events?kind=<kind>`, `/api/coldstarts`, `/api/reconciliation` back the
-dashboard and are equally useful with a bare `curl` for a quick check
-without opening a browser.
+`/api/events?kind=<kind>` (kinds include `op`, `dispatch`, `lock`, `cpu`,
+and every existing stats kind — `snapshot`/`fetch`/`poll`/`rebase`/
+`prefetch`/`reconcile`/`store`), `/api/coldstarts`, `/api/reconciliation`
+back the dashboard and are equally useful with a bare `curl` for a quick
+check without opening a browser.
 
 **Verifying partial fetch (Q6 / P5 acceptance).** Reading a prefix of a large
 asset must fetch only aligned chunks, never the whole file (logging must be on):

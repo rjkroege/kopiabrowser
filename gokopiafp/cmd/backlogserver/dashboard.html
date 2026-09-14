@@ -73,6 +73,13 @@
   .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .source-label { font-size: 11px; color: var(--text-muted); margin: -6px 0 10px; }
+  .source-label b { color: var(--text-secondary); font-weight: 600; }
+  .subchart { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--border); }
+  .annotation-legend { display: flex; gap: 16px; font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+  .annotation-legend span { display: inline-flex; align-items: center; gap: 4px; }
+  .annotation-legend .ln { width: 12px; height: 0; border-top: 2px dashed var(--good); display: inline-block; }
+  .annotation-legend .ln.crash { border-top-style: solid; border-color: var(--critical); }
   svg.chart { width: 100%; height: 180px; overflow: visible; }
   svg.chart .gridline { stroke: var(--border); stroke-width: 1; }
   svg.chart .axis-label { fill: var(--text-muted); font-size: 10px; }
@@ -101,34 +108,56 @@
 
 <div class="summary-bar" id="summaryBar"></div>
 
+<div class="annotation-legend">
+  <span><span class="ln"></span> graceful reload (our own action — redeploy, --reload-domains)</span>
+  <span><span class="ln crash"></span> crash-like restart (fileproviderd-initiated, unannounced)</span>
+</div>
+
 <div class="grid">
   <div class="card">
+    <h2>fileproviderd / extension CPU usage (%)</h2>
+    <div class="source-label"><b>Source:</b> this tool's own process sampling (proc_pidinfo, no exec — see cpustats.go) of two separate subjects: <b>fileproviderd itself</b> and <b>our own extension process</b></div>
+    <div id="chart-cpu"></div>
+    <div class="legend" id="legend-cpu"></div>
+  </div>
+
+  <div class="card">
     <h2>dir.enumerate / item.get call volume (per minute)</h2>
+    <div class="source-label"><b>Source:</b> KopiaBrowser extension (logged by us, when a request reaches our code)</div>
     <div id="chart-op"></div>
     <div class="legend" id="legend-op"></div>
   </div>
 
   <div class="card">
     <h2>Request dispatch cadence — p50 / p99 inter-arrival (ms)</h2>
+    <div class="source-label"><b>Source:</b> KopiaBrowser extension (Manager.Call dispatch timing, prompts/090)</div>
     <div id="chart-dispatch"></div>
     <div class="legend" id="legend-dispatch"></div>
   </div>
 
   <div class="card">
     <h2>store.Store.mu wait — p50 / p99 (µs)</h2>
+    <div class="source-label"><b>Source:</b> KopiaBrowser extension (our own store lock, prompts/090 — closes prompts/006)</div>
     <div id="chart-lock"></div>
     <div class="legend" id="legend-lock"></div>
   </div>
 
   <div class="card">
     <h2>fileproviderd reconciliation_table (is_pending buckets)</h2>
+    <div class="source-label"><b>Source:</b> fileproviderd itself (its own sqlite reconciliation_table, prompts/080 — best-effort, needs -reconciliation-db)</div>
     <div id="chart-reconcile"></div>
     <div class="legend" id="legend-reconcile"></div>
+    <div class="subchart">
+      <h2 style="margin-bottom:2px">…vs. requests actually reaching the extension (same time window)</h2>
+      <div class="source-label"><b>Source:</b> KopiaBrowser extension — deliberately plotted separately, not on a shared axis: fileproviderd's bucket counts (10^5–10^6) and our own request rate (10^0–10^3) are different scales entirely (see dataviz "one axis" rule) — compare the two *shapes* over time, not their raw numbers</div>
+      <div id="chart-reconcile-requests"></div>
+    </div>
   </div>
 </div>
 
 <div class="card">
   <h2>Cold starts / relaunches (prompts/090's logColdStart)</h2>
+  <div class="source-label"><b>Source:</b> KopiaBrowser extension (self-reported — "graceful" means <i>our own</i> Session.close() ran first; "crash-like" means fileproviderd tore the process down without one, the same events annotated on every chart above)</div>
   <div id="coldstarts"></div>
 </div>
 
@@ -147,23 +176,31 @@ function fmtAgo(ms) {
 
 // A minimal, dependency-free multi-series line chart: one linear y-axis,
 // x = time. `series` = [{name, color, points:[{t:Date, y:number}]}].
+// `opts.annotations` (optional) = [{t:Date, graceful:bool}] — extension
+// restart events (prompts/090's cold-start log), drawn as vertical markers
+// so every chart on the page can be read against the same restart timeline:
+// graceful (our own reload/redeploy) in --good, crash-like (fileproviderd-
+// initiated, unannounced) in --critical — never a data-series color, since
+// these are status events, not a series (dataviz skill: status colors are
+// reserved, never reused for "series N").
 function drawLineChart(container, series, opts) {
   opts = opts || {};
+  const annotations = opts.annotations || [];
   const w = container.clientWidth || 360, h = 180;
-  const padL = 40, padR = 10, padT = 10, padB = 20;
+  const padL = 40, padR = 10, padT = 14, padB = 20;
   const plotW = w - padL - padR, plotH = h - padT - padB;
 
   const allPts = series.flatMap(s => s.points);
-  if (allPts.length === 0) {
+  if (allPts.length === 0 && annotations.length === 0) {
     container.innerHTML = '<div class="empty">no data yet</div>';
     return;
   }
 
-  const xs = allPts.map(p => p.t.getTime());
+  const xs = allPts.map(p => p.t.getTime()).concat(annotations.map(a => a.t.getTime()));
   const ys = allPts.map(p => p.y);
   let minX = Math.min(...xs), maxX = Math.max(...xs);
-  let minY = opts.zeroBased ? 0 : Math.min(...ys);
-  let maxY = Math.max(...ys);
+  let minY = opts.zeroBased ? 0 : (ys.length ? Math.min(...ys) : 0);
+  let maxY = ys.length ? Math.max(...ys) : 1;
   if (maxX === minX) { minX -= 60000; maxX += 60000; }
   if (maxY === minY) { maxY = minY + 1; }
   const yPad = (maxY - minY) * 0.1;
@@ -185,6 +222,19 @@ function drawLineChart(container, series, opts) {
   // x labels: first/last
   svg += `<text class="axis-label" x="${padL}" y="${h-4}">${fmtTime(new Date(minX))}</text>`;
   svg += `<text class="axis-label" x="${w-padR}" y="${h-4}" text-anchor="end">${fmtTime(new Date(maxX))}</text>`;
+
+  // restart annotations, drawn under the data lines so a dense chart's own
+  // series stay legible on top
+  for (const a of annotations) {
+    const t = a.t.getTime();
+    if (t < minX || t > maxX) continue;
+    const xx = x(t);
+    const color = a.graceful ? 'var(--good)' : 'var(--critical)';
+    const dash = a.graceful ? '3,3' : 'none';
+    const label = a.graceful ? 'graceful reload' : 'crash-like restart';
+    svg += `<line x1="${xx}" y1="${padT}" x2="${xx}" y2="${padT+plotH}" stroke="${color}" stroke-width="1.5" stroke-dasharray="${dash}" opacity="0.7"><title>${label} @ ${fmtTime(a.t)}</title></line>`;
+    svg += `<path d="M${xx-4},${padT-6} L${xx+4},${padT-6} L${xx},${padT} Z" fill="${color}"><title>${label} @ ${fmtTime(a.t)}</title></path>`;
+  }
 
   for (const s of series) {
     if (s.points.length === 0) continue;
@@ -258,28 +308,61 @@ async function loadJSON(path) {
 
 async function refresh() {
   try {
-    const [summary, opEvents, dispatchEvents, lockEvents, coldStarts, reconcile] = await Promise.all([
+    const [summary, opEvents, dispatchEvents, lockEvents, coldStarts, reconcile, cpuEvents] = await Promise.all([
       loadJSON('/api/summary'),
       loadJSON('/api/events?kind=op'),
       loadJSON('/api/events?kind=dispatch'),
       loadJSON('/api/events?kind=lock'),
       loadJSON('/api/coldstarts'),
       loadJSON('/api/reconciliation'),
+      loadJSON('/api/events?kind=cpu'),
     ]);
 
     document.getElementById('liveDot').classList.remove('stale');
     document.getElementById('liveText').textContent = 'live — last refresh ' + fmtTime(new Date());
 
+    // Restart annotations (prompts/090's cold-start log), shared across
+    // every chart below so a viewer can line up any metric's behavior
+    // against exactly when — and why — the extension last restarted.
+    const annotations = coldStarts.map(c => ({t: new Date(c.time), graceful: c.graceful}));
+
     renderSummary(summary);
-    renderOpChart(opEvents);
-    renderDispatchChart(dispatchEvents);
-    renderLockChart(lockEvents);
+    renderCPUChart(cpuEvents, annotations);
+    renderOpChart(opEvents, annotations);
+    renderDispatchChart(dispatchEvents, annotations);
+    renderLockChart(lockEvents, annotations);
     renderColdStarts(coldStarts);
-    renderReconcileChart(reconcile);
+    renderReconcileChart(reconcile, annotations);
+    renderExtensionRequestRateChart(opEvents, annotations);
   } catch (e) {
     document.getElementById('liveDot').classList.add('stale');
     document.getElementById('liveText').textContent = 'error: ' + e.message;
   }
+}
+
+function renderCPUChart(events, annotations) {
+  const container = document.getElementById('chart-cpu');
+  if (events.length === 0) { container.innerHTML = '<div class="empty">no data yet (sampled every few seconds)</div>'; document.getElementById('legend-cpu').innerHTML=''; return; }
+  const byProc = new Map();
+  events.forEach(e => {
+    const proc = e.fields.process || 'unknown';
+    if (!byProc.has(proc)) byProc.set(proc, []);
+    byProc.get(proc).push({t: new Date(e.time), y: e.fields.cpu_percent});
+  });
+  // Fixed color per named process (not cycled by draw order): fileproviderd
+  // is always red, our own extension always blue, so the two never swap
+  // colors depending on which one happened to report first.
+  const fixedColorSlot = {'fileproviderd': 7, 'kopiabrowser-extension': 0};
+  const order = ['fileproviderd', 'kopiabrowser-extension'];
+  const keys = order.concat(Array.from(byProc.keys()).filter(k => !order.includes(k)));
+  let nextFreeSlot = 1; // slots 0 and 7 are reserved above; any other process starts at 1
+  const series = keys.filter(k => byProc.has(k)).map(k => ({
+    name: k,
+    color: seriesColor(k in fixedColorSlot ? fixedColorSlot[k] : nextFreeSlot++),
+    points: byProc.get(k).sort((a,b) => a.t-b.t),
+  }));
+  drawLineChart(container, series, {zeroBased: true, annotations});
+  drawLegend(document.getElementById('legend-cpu'), series);
 }
 
 function renderSummary(s) {
@@ -298,7 +381,7 @@ function renderSummary(s) {
   bar.innerHTML = stats.map(([l,n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
 }
 
-function renderOpChart(events) {
+function renderOpChart(events, annotations) {
   const byKey = bucketCounts(events, e => {
     if (e.fields.op === 'item.get') return 'item.get';
     if (e.fields.op === 'dir.enumerate') return 'dir.enumerate (' + (e.fields.source || '?') + ')';
@@ -306,8 +389,20 @@ function renderOpChart(events) {
   });
   const order = ['item.get', 'dir.enumerate (cache)', 'dir.enumerate (repo)'];
   const series = seriesFromBucketMap(byKey, order.concat(Array.from(byKey.keys()).filter(k => !order.includes(k))));
-  drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true});
+  drawLineChart(document.getElementById('chart-op'), series, {zeroBased: true, annotations});
   drawLegend(document.getElementById('legend-op'), series);
+}
+
+// The reconciliation card's paired mini-chart: total request rate reaching
+// the extension (any op kind) over the same kind of per-minute buckets, so
+// its *shape* can be eyeballed against fileproviderd's own bucket-count
+// chart directly above it — deliberately a separate chart, not a second
+// y-axis on the same one (see that card's own source-label note).
+function renderExtensionRequestRateChart(events, annotations) {
+  const container = document.getElementById('chart-reconcile-requests');
+  const byKey = bucketCounts(events, () => 'requests/min');
+  const series = seriesFromBucketMap(byKey, ['requests/min']);
+  drawLineChart(container, series, {zeroBased: true, annotations});
 }
 
 function latestPerBucketSeries(events, op, field, bucketMs) {
@@ -323,7 +418,7 @@ function latestPerBucketSeries(events, op, field, bucketMs) {
   return byOp;
 }
 
-function renderDispatchChart(events) {
+function renderDispatchChart(events, annotations) {
   const ops = Array.from(new Set(events.map(e => e.fields.op))).filter(Boolean).sort();
   const container = document.getElementById('chart-dispatch');
   if (ops.length === 0) { container.innerHTML = '<div class="empty">no dispatch events yet (flushes every 500 requests per op)</div>'; document.getElementById('legend-dispatch').innerHTML=''; return; }
@@ -340,11 +435,11 @@ function renderDispatchChart(events) {
     series.push({name: op+' p50', color: seriesColor(i*2), points: Array.from(p50.entries()).sort((a,b)=>a[0]-b[0]).map(([t,y])=>({t:new Date(t),y}))});
     series.push({name: op+' p99', color: seriesColor(i*2+1), points: Array.from(p99.entries()).sort((a,b)=>a[0]-b[0]).map(([t,y])=>({t:new Date(t),y}))});
   });
-  drawLineChart(container, series, {zeroBased: true});
+  drawLineChart(container, series, {zeroBased: true, annotations});
   drawLegend(document.getElementById('legend-dispatch'), series);
 }
 
-function renderLockChart(events) {
+function renderLockChart(events, annotations) {
   const container = document.getElementById('chart-lock');
   if (events.length === 0) { container.innerHTML = '<div class="empty">no lock events yet (flushes every 2000 Get/ChildrenOf calls)</div>'; document.getElementById('legend-lock').innerHTML=''; return; }
   const p50 = new Map(), p99 = new Map(), max = new Map();
@@ -356,11 +451,11 @@ function renderLockChart(events) {
   });
   const mk = (name, m, i) => ({name, color: seriesColor(i), points: Array.from(m.entries()).sort((a,b)=>a[0]-b[0]).map(([t,y])=>({t:new Date(t),y}))});
   const series = [mk('p50', p50, 0), mk('p99', p99, 1), mk('max', max, 7)];
-  drawLineChart(container, series, {zeroBased: true});
+  drawLineChart(container, series, {zeroBased: true, annotations});
   drawLegend(document.getElementById('legend-lock'), series);
 }
 
-function renderReconcileChart(samples) {
+function renderReconcileChart(samples, annotations) {
   const container = document.getElementById('chart-reconcile');
   if (samples.length === 0) { container.innerHTML = '<div class="empty">no data — start backlogserver with -reconciliation-db to enable this chart</div>'; document.getElementById('legend-reconcile').innerHTML=''; return; }
   const buckets = new Set();
@@ -371,7 +466,7 @@ function renderReconcileChart(samples) {
     color: seriesColor(i),
     points: samples.filter(s => s.buckets && (b in s.buckets)).map(s => ({t: new Date(s.time), y: s.buckets[b]})),
   }));
-  drawLineChart(container, series, {});
+  drawLineChart(container, series, {annotations});
   drawLegend(document.getElementById('legend-reconcile'), series);
 }
 
