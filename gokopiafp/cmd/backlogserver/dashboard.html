@@ -158,7 +158,7 @@
   </div>
 
   <div class="card">
-    <h2>fileproviderd reconciliation_table (is_pending buckets)</h2>
+    <h2>fileproviderd reconciliation_table (is_pending buckets, log scale)</h2>
     <div class="source-label"><b>Source:</b> fileproviderd itself (its own sqlite reconciliation_table, prompts/080 — best-effort, auto-discovered unless -reconciliation-db names an explicit path)</div>
     <div class="banner" id="reconcile-banner"></div>
     <div id="chart-reconcile"></div>
@@ -190,8 +190,9 @@ function fmtAgo(ms) {
   return Math.round(m/60) + 'h ago';
 }
 
-// A minimal, dependency-free multi-series line chart: one linear y-axis,
-// x = time. `series` = [{name, color, points:[{t:Date, y:number}]}].
+// A minimal, dependency-free multi-series line chart: one y-axis (linear,
+// or log10 with `opts.logScale`), x = time. `series` =
+// [{name, color, points:[{t:Date, y:number}]}].
 // `opts.annotations` (optional) = [{t:Date, graceful:bool}] — extension
 // restart events (prompts/090's cold-start log), drawn as vertical markers
 // so every chart on the page can be read against the same restart timeline:
@@ -199,9 +200,16 @@ function fmtAgo(ms) {
 // initiated, unannounced) in --critical — never a data-series color, since
 // these are status events, not a series (dataviz skill: status colors are
 // reserved, never reused for "series N").
+// `opts.logScale`: for data spanning several orders of magnitude (e.g. the
+// reconciliation chart's is_pending buckets — a handful of items next to
+// millions) a linear axis flattens every small series to the baseline.
+// Values <=0 are floored to 1 (log10(1)=0) rather than dropped, so a
+// legitimately-zero bucket still plots at the bottom of the chart instead
+// of vanishing.
 function drawLineChart(container, series, opts) {
   opts = opts || {};
   const annotations = opts.annotations || [];
+  const logScale = !!opts.logScale;
   const w = container.clientWidth || 360, h = 180;
   const padL = 40, padR = 10, padT = 14, padB = 20;
   const plotW = w - padL - padR, plotH = h - padT - padB;
@@ -215,25 +223,57 @@ function drawLineChart(container, series, opts) {
   const xs = allPts.map(p => p.t.getTime()).concat(annotations.map(a => a.t.getTime()));
   const ys = allPts.map(p => p.y);
   let minX = Math.min(...xs), maxX = Math.max(...xs);
-  let minY = opts.zeroBased ? 0 : (ys.length ? Math.min(...ys) : 0);
-  let maxY = ys.length ? Math.max(...ys) : 1;
   if (maxX === minX) { minX -= 60000; maxX += 60000; }
+
+  // yv(v) maps a raw data value into the space gridlines/points are laid
+  // out in — log10(v), floored at log10(1)=0, when logScale is set;
+  // otherwise the value itself.
+  const yv = logScale ? (v => Math.log10(Math.max(v, 1))) : (v => v);
+
+  const yvs = ys.map(yv);
+  let minY, maxY;
+  if (logScale) {
+    // 0 (== log10(1), the floor every v<=1 maps to) stays visible even
+    // when every series happens to sit above it; a real value under 1
+    // pulls the floor lower still.
+    minY = yvs.length ? Math.min(...yvs, 0) : 0;
+    maxY = yvs.length ? Math.max(...yvs) : 1;
+  } else if (opts.zeroBased) {
+    minY = 0;
+    maxY = yvs.length ? Math.max(...yvs) : 1;
+  } else {
+    minY = yvs.length ? Math.min(...yvs) : 0;
+    maxY = yvs.length ? Math.max(...yvs) : 1;
+  }
   if (maxY === minY) { maxY = minY + 1; }
-  const yPad = (maxY - minY) * 0.1;
+  const yPad = (maxY - minY) * (logScale ? 0.08 : 0.1);
   maxY += yPad;
-  if (!opts.zeroBased) minY -= yPad;
+  if (!opts.zeroBased && !logScale) minY -= yPad;
 
   const x = t => padL + ((t - minX) / (maxX - minX)) * plotW;
-  const y = v => padT + plotH - ((v - minY) / (maxY - minY)) * plotH;
+  const y = v => padT + plotH - ((yv(v) - minY) / (maxY - minY)) * plotH;
 
   let svg = `<svg class="chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">`;
 
-  // gridlines + y labels (4 bands)
-  for (let i = 0; i <= 4; i++) {
-    const v = minY + (maxY - minY) * (i / 4);
-    const yy = y(v);
-    svg += `<line class="gridline" x1="${padL}" y1="${yy}" x2="${w-padR}" y2="${yy}"/>`;
-    svg += `<text class="axis-label" x="2" y="${yy+3}">${fmtNum(v)}</text>`;
+  if (logScale) {
+    // one gridline per power of 10 spanning the visible range, instead of
+    // 4 linearly-spaced bands (which would bunch every low-magnitude
+    // series' gridlines together at the bottom).
+    const startPow = Math.floor(minY), endPow = Math.ceil(maxY);
+    for (let p = startPow; p <= endPow; p++) {
+      const yy = padT + plotH - ((p - minY) / (maxY - minY)) * plotH;
+      if (yy < padT - 1 || yy > padT + plotH + 1) continue;
+      svg += `<line class="gridline" x1="${padL}" y1="${yy}" x2="${w-padR}" y2="${yy}"/>`;
+      svg += `<text class="axis-label" x="2" y="${yy+3}">${fmtNum(Math.pow(10, p))}</text>`;
+    }
+  } else {
+    // gridlines + y labels (4 bands)
+    for (let i = 0; i <= 4; i++) {
+      const v = minY + (maxY - minY) * (i / 4);
+      const yy = y(v);
+      svg += `<line class="gridline" x1="${padL}" y1="${yy}" x2="${w-padR}" y2="${yy}"/>`;
+      svg += `<text class="axis-label" x="2" y="${yy+3}">${fmtNum(v)}</text>`;
+    }
   }
   // x labels: first/last
   svg += `<text class="axis-label" x="${padL}" y="${h-4}">${fmtTime(new Date(minX))}</text>`;
@@ -281,7 +321,9 @@ function drawLineChart(container, series, opts) {
 }
 
 function fmtNum(v) {
-  if (Math.abs(v) >= 1000) return (v/1000).toFixed(1) + 'k';
+  const av = Math.abs(v);
+  if (av >= 1000000) return (v/1000000).toFixed(1) + 'M';
+  if (av >= 1000) return (v/1000).toFixed(1) + 'k';
   if (Number.isInteger(v)) return String(v);
   return v.toFixed(1);
 }
@@ -505,7 +547,7 @@ function renderReconcileChart(samples, annotations, source) {
     color: seriesColor(i),
     points: samples.filter(s => s.buckets && (b in s.buckets)).map(s => ({t: new Date(s.time), y: s.buckets[b]})),
   }));
-  drawLineChart(container, series, {annotations});
+  drawLineChart(container, series, {annotations, logScale: true});
   drawLegend(document.getElementById('legend-reconcile'), series);
 }
 
