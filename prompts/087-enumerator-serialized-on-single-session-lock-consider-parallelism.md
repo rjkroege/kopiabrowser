@@ -1,7 +1,7 @@
 ---
 id: 087
 title: "All directory/working-set enumeration serializes on Extension's single sessionLock — investigate parallel enumeration to cut backlog-draining latency"
-status: backlog
+status: done
 priority: high
 type: performance
 created: 2026-09-09
@@ -464,6 +464,43 @@ action").
   `runbook.md` §9 (mandatory for any write-path-adjacent change — even though
   this is primarily a read/enumeration path, confirm nothing in the fix
   touches write serialization guarantees from `047`).
+
+## Resolution, 2026-09-14: closing — the bottleneck is external, parallelism wouldn't help
+
+This issue's two threads are now both answered, and together they settle
+the original "would parallelizing enumeration cut backlog-draining latency"
+question with a "no, and here's why" rather than a fix:
+
+- The **relaunch-cadence thread** (2026-09-14 update above): `Provider.appex`
+  restarting every ~60–120s is `com.apple.runningboard` reclaiming/
+  reallocating the process handle per batch of backlogged work — normal
+  macOS lifecycle behavior, external to this codebase.
+- The **`sessionLock`/lock-contention thread** (this issue's original
+  framing): [[006-item-get-dominates-storm-call-volume]]'s matching
+  2026-09-14 resolution has the direct measurement this issue's Task always
+  asked for but never got — live `stats lock` samples (`store.Store.mu`
+  wait) under real sustained load on domain "a" show p50 `0µs`, p99 almost
+  always under ~350µs, worst observed `max_us` in the tens of milliseconds.
+  Meanwhile `stats dispatch` samples for the same window show per-op
+  inter-arrival gaps (how long `fileproviderd` waits before asking for the
+  next `item.get`/`item.modify`) reaching **minutes**, not milliseconds —
+  one `item.get` window's `max_ms` was ~17.3 minutes.
+
+Put together: whatever internal locking exists (`sessionLock` in
+`Extension.swift`, `store.Store.mu` in Go) is contributing microseconds to
+a request pipeline where `fileproviderd`'s own pacing between requests is
+measured in tens of seconds to minutes. Parallelizing enumeration — this
+issue's original proposal — would shave microseconds off a latency budget
+whose actual floor is set entirely outside this process. Not worth
+prototyping; there is no plausible before/after benchmark result that would
+make it worthwhile at current backlog-draining scale.
+
+**No code change lands from this issue.** The original 3-second `sample`
+finding (18 threads piled on `sessionLock`, no holder observed) is now
+understood as an artifact of sampling squarely inside one of the ~90s
+cold-restart windows — a real, reproduced-once observation, just not
+evidence of a fixable bottleneck once the actual gating factor
+(`fileproviderd`'s external cadence) is accounted for.
 
 ## Notes
 

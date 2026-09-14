@@ -466,6 +466,25 @@ domain's store, but is not on any request path.
 
 - Kopia config file + cache directory live in the App Group container so app
   and extension share them (`repo.Connect` writes config; `repo.Open` uses it).
+- **Design constraint for any future cache (added 2026-09-14, from live
+  data — [[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]/[[006-item-get-dominates-storm-call-volume]]):**
+  `Provider.appex` is not a resident process. `com.apple.runningboard`
+  reclaims and cold-restarts it roughly every 60–120s under sustained
+  backlog-draining load (confirmed live, `log show` evidence in 087),
+  wiping any purely in-memory state on every cycle. **A cache that only
+  lives in process memory would be invalidated by the extension's own
+  restart cadence before it could pay for itself** — this isn't a
+  hypothetical, it's the actual observed lifecycle under the load
+  conditions a cache would exist to help with. Any new cache aimed at
+  cutting request latency or repo round trips must persist to the App
+  Group container (alongside the existing `kopia/` config+cache,
+  `credentials/`, and each domain's `store/` directory), not assume
+  in-process memory survives between requests. `dir.enumerate`'s existing
+  cache ([[005-dir-enumerate-cache]]) already follows this by accident of
+  design: its `EnumeratedObjectID` marker lives in `store.bbolt` (on disk,
+  in the container), not a Go-side map, which is exactly why it survives a
+  relaunch instead of going cold every ~90 seconds like an in-memory cache
+  would.
 - Repository password: fetched by the Swift layer and passed into `repo.Open`
   through the FFI.
   - **Production target:** macOS Keychain shared app↔extension. This needs a

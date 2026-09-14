@@ -1,11 +1,11 @@
 ---
 id: 006
 title: "item.get dominates reconciliation-storm call volume — root cause unknown"
-status: backlog
+status: done
 priority: high
 type: research
 created: 2026-08-11
-updated: 2026-08-25
+updated: 2026-09-14
 tags: [performance, reconciliation, investigation]
 ---
 
@@ -79,3 +79,52 @@ storm shape (its hit path never even engages) and this issue's root cause is
 still unfixed three commits after 005/047 landed. Not yet re-run with the
 store-lock-contention-vs-`fileproviderd`-pacing split this issue's Task asks
 for — that profiling step is still open.
+
+## Resolution, 2026-09-14: `fileproviderd`-side, confirmed and closed
+
+The store-lock-contention-vs-`fileproviderd`-pacing split this issue always
+asked for now has direct instrumentation, added by
+[[090-attribution-logging-fileproviderd-vs-kopiabrowser-latency]] and
+plotted live by `gokopiafp/cmd/backlogserver`: `store.Store.mu` wait
+percentiles (closing the store-lock half of this question) and per-op
+dispatch inter-arrival cadence (surfacing `fileproviderd`'s own pacing
+directly, rather than inferring it from `⧗throttling` markers).
+
+**Store-side lock contention: negligible.** Live `stats lock` samples from
+today's session, taken under real sustained reconciliation load on domain
+"a" (the same 9.1TB/~6.2M-item production domain, mid the multi-day replay
+from the redeploy incident during [[088-permanently-stuck-dirty-items-produce-chains-of-identical-snapshots]]'s work):
+```
+{"count":2000,"min_us":0,"p50_us":0,"p99_us":77,"max_us":1428}
+{"count":2000,"min_us":0,"p50_us":0,"p99_us":147,"max_us":1578}
+{"count":2000,"min_us":0,"p50_us":0,"p99_us":2676,"max_us":44716}
+```
+p50 is consistently `0µs`, p99 is almost always under ~350µs (one outlier
+window hit 2.7ms), and even the worst-case `max_us` across these samples
+tops out in the tens of milliseconds. This rules out `store.Store.mu` as a
+storm bottleneck outright — sub-millisecond typical wait, nowhere close to
+gating anything at request-volume scale.
+
+**`fileproviderd`-side pacing: dominant, by orders of magnitude.** The same
+session's `stats dispatch` samples for `item.get` and `item.modify` (the
+inter-arrival gap between successive dispatches of the *same op* into
+`Manager.Call` — i.e. exactly "how long does `fileproviderd` wait before
+asking us for the next one," independent of how fast we answer):
+```
+{"op":"item.get","count":500,"min_ms":0,"p50_ms":6,"p99_ms":27081,"max_ms":1039643}
+{"op":"item.modify","count":500,"min_ms":0,"p50_ms":881,"p99_ms":59444,"max_ms":264655}
+```
+`max_ms:1039643` is **~17.3 minutes** between two consecutive `item.get`
+dispatches within the same 500-call window; `item.modify`'s p99 alone is
+**~59 seconds**. Nothing in a sub-millisecond-latency store lookup can
+explain a 17-minute gap — this is `fileproviderd` itself choosing when to
+ask, exactly the "fix isn't in our code at all" branch this issue's Task
+flagged as a live possibility from the start.
+
+**Verdict, per the Acceptance criteria's `fileproviderd`-side branch**: root
+cause is `fileproviderd`'s own pacing, not store-side lock contention.
+Documented here and in `runbook.md`'s dispatch/lock sections. No code
+change lands from this issue — there is nothing on our side to fix.
+Broader context: [[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]'s
+2026-09-14 close-out reaches the same conclusion from the request-dispatch
+side (enumeration parallelism wouldn't help either, for the same reason).

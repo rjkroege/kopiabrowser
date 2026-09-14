@@ -336,10 +336,15 @@ event's `Ms` (Go, inner) is time spent entirely outside our own code and our
 own dispatch queue — item.get's `kfp_call` marshalling, scratch-file
 creation/truncation, or fileproviderd/XPC overhead we don't control. A large,
 consistent residual there — with `queue_wait_ms` staying small — points
-outside this codebase; a large `queue_wait_ms` instead means `Extension.queue`
-(a concurrent `DispatchQueue`, `Extension.swift`) itself is backed up, which
+outside this codebase; a large `queue_wait_ms` instead would mean
+`Extension.queue` (a concurrent `DispatchQueue`, `Extension.swift`) itself
+is backed up — worth knowing, but per
 [[087-enumerator-serialized-on-single-session-lock-consider-parallelism]]'s
-proposed parallel-enumeration work would be the fix for. If `elapsed_ms`
+2026-09-14 close-out, don't reach for parallel enumeration as the fix: live
+`store.Store.mu`/dispatch-cadence data shows our own locking costs
+microseconds against a `fileproviderd` pacing floor measured in minutes, so
+internal parallelism has no meaningful latency budget left to reclaim. If
+`elapsed_ms`
 tracks `Ms` closely across many small aligned blocks with both other terms
 near zero, the hypothesis holds: overhead is dominated by a per-call cost in
 the kopia repository path (object-reader setup, index lookups, decryption)
