@@ -18,10 +18,13 @@ only has to reconcile/index the subtree actually in use, not the whole
 
 - A button that opens a directory picker scoped to a connected source,
   populated from the kopia cache on demand (not an upfront full-tree
-  walk) — replacing whatever the current "how much of this source do you
-  want" control is (see Notes — the exact existing control wasn't
-  identified with confidence, needs confirming with whoever picks this
-  up).
+  walk) — replacing (or standing alongside) the existing per-source
+  "Mount read-write" switch (`SnapshotPickerView.swift:277`,
+  `Toggle(..., isOn: readWriteBinding(row)).toggleStyle(.switch)`), which
+  today is strictly all-or-nothing: flipping it on mounts the *entire*
+  source as one domain. The button gives a second path for "mount
+  something from this source" that scopes to a subpath instead of the
+  whole thing.
 - The picked subtree mounts as its own domain.
 - Multiple subtree mounts of the same source are allowed, but must be
   **strictly disjoint** — no two mounted subtrees where one contains the
@@ -227,15 +230,11 @@ under that model).
 
 ## Notes
 
-- **"The slider" the request referred to** ("rather than the slider in
-  the UI, have a button...") wasn't identified with confidence — grepped
-  the app UI for `Slider`/`Toggle`/`Picker` controls in the domain-add
-  flow and found nothing matching "how much of a source to mount."
-  `SnapshotPickerView.swift` has read-only/read-write `Toggle`s (a
-  visually sliding switch, but for mount mode, not scope) — possibly what
-  was meant, possibly a different control entirely, possibly UI that
-  exists in a part of the app not yet reviewed for this issue. Confirm
-  with the user before assuming which control this replaces.
+- **"The slider" confirmed**: not a literal `Slider` control — a
+  `Toggle` styled `.switch` (a radio-button-shaped control with a sliding
+  visual affordance). `SnapshotPickerView.swift:277`'s per-source "Mount
+  read-write" toggle (and its sibling at :296, per-snapshot "Mount
+  read-only") are the ones meant — see Task 1 above.
 - This is a **backlog** feature/design item, not started — filed per
   `always.md`'s "each work-item will start at a clean context" convention.
 - Read [[083-domain-slicing-ui-and-system-support]] in full first — this
