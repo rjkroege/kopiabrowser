@@ -406,3 +406,82 @@ its own.
   themselves become independently evictable — Apple's own eviction model
   ties eviction to file content, not directory placeholders, so the fix
   belongs in a recursive *action* (this issue), not a per-item policy change.
+
+## Live use findings, 2026-09-14/15: concurrency cap was an invented number, and "stuck" vs. "slow" needed live proof
+
+First real live use immediately surfaced two more issues, both investigated
+and (partially) fixed the same session.
+
+**1. The `inFlight` concurrency cap (`DispatchSemaphore(value: 8)`) was
+never actually justified.** Its code comment cited `prompts/079`/`089` as
+precedent — checked directly, neither one specifies a number; 089 only
+says eviction "needs a concurrency/rate cap" with no value, 079 doesn't
+discuss eviction concurrency at all. `8` was simply invented. This
+project's real, established precedent for "how much to hand `fileproviderd`
+at once" is `DirectoryEnumerator.resolvedSize`/`defaultPageSize`
+(`Enumerator.swift`) — 2000, falling back from `observer.suggestedPageSize`/
+`suggestedBatchSize` when the OS doesn't specify one, capped at
+`hardCapPageSize` (19,999). `evictItem` has no OS-suggested batch size to
+honor (it's a plain one-item-per-call API, no bulk variant), so there's no
+directly analogous value to read — but reusing `defaultPageSize` itself is
+a deliberate match to convention rather than a second guess. **Fixed**:
+`inFlight` now uses `DispatchSemaphore(value: DirectoryEnumerator.defaultPageSize)`.
+
+Real measured cost of the old value of 8, from a live overnight run: a
+selection resolving to 100,000+ candidates (across 8 selected root
+directories) sustained only ~3.2 `evictItem` completions/sec against real
+`fileproviderd` load — ~2.5s average per-call latency at that concurrency,
+by Little's Law (concurrency ÷ throughput). ~9.5 hours in, it had completed
+~109,692 of them. Whether raising the cap to 2000 actually improves
+throughput (vs. `fileproviderd` itself being the serial bottleneck
+regardless of how many requests are outstanding) has **not** been measured
+yet — worth checking after the next real bulk-eviction run.
+
+**2. "No eviction is happening" was a live-diagnosis exercise, not a code
+bug** — worth recording the method since it'll recur. Live symptom: user
+reported evicting a large selection freed almost no disk, then (after a
+fix attempt) reported it looked completely stuck. Diagnosis required, in
+order: (a) confirming `performAction` was even reached at all — `log show`
+proved *unreliable* for this (returned nothing for a window later shown,
+via a live `log stream` capture, to contain the exact events — the same
+non-determinism already noted in `087`'s investigation notes; use
+`log stream > file &` and grep the file, not `log show`, when a specific
+event's presence/absence matters); (b) once confirmed reachable,
+`sample <pid> 5` on the live `Provider.appex` process to find exactly
+which thread/frame was blocked (`Extension.swift:647`,
+`_dispatch_semaphore_wait_slow` on `inFlight.wait()`); (c) **critically,
+not stopping at one sample** — a single snapshot showing a thread parked
+on a semaphore looks identical whether that's a permanent hang or normal
+steady-state saturation. Distinguishing them needed fileproviderd's own
+XPC transaction log (`'evictItemWithIdentifier:completionHandler:':
+Transaction created` vs. `Transaction released` counts, and specifically
+the *timestamp of the most recent* created/released pair against current
+wall-clock time) — created ≈ released and both current-timestamped meant
+real, continuous (if slow) progress, not a hang.
+
+**Likely explanation for "very little disk freed" despite ~109K
+completions**: `hierarchy.evictable`'s candidate list has no way to know
+which candidates are *currently materialized* — `gokopiafp`'s store only
+tracks dirty (locally-edited) content, not a clean file's on-disk
+materialization state, which is entirely `fileproviderd`'s own concern
+(see the Proposed design section above, "What this op does not need to
+check"). A 100,000+-file selection under a domain still mid-reconciliation
+almost certainly contains mostly-never-materialized (already-dataless)
+files; evicting those is a correct, cheap no-op that frees ~0 bytes each.
+Only the rare already-downloaded file contributes real bytes (the
+single-file 2026-09-14 test evicted one `debian.vhdx` and freed ~13GB by
+itself). Not treated as a bug — the action is doing exactly what it says
+(evict everything evictable in the selection), it just can't distinguish
+"evictable" from "worth evicting" without a signal this codebase doesn't
+have.
+
+**Still open, not fixed this session**: `evictionQueue` is a **serial**
+`DispatchQueue` (confirmed in the same `sample` output:
+`DispatchQueue_57: org.liqui.kopiabrowser.eviction (serial)`). A second
+`EvictHierarchy` invocation while one is still running queues silently
+behind the first, with zero feedback — this is exactly what produced the
+"maybe it didn't work" → re-click → two overlapping sweeps confusion
+during live testing. Worth a follow-up: either reject/report a second
+invocation while one's in flight for the same domain, or make the queue
+concurrent per-root (would need its own de-duplication against
+overlapping item selections).

@@ -639,7 +639,21 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         progress.totalUnitCount += Int64(result.candidates.count)
 
                         let group = DispatchGroup()
-                        let inFlight = DispatchSemaphore(value: 8) // don't stress-test fileproviderd, cf. prompts/079/089
+                        // Was a bare `8`, invented with no real justification
+                        // (a comment cited prompts/079/089 as precedent, but
+                        // neither actually specifies a number — found live,
+                        // 2026-09-14/15, after 8 turned out to sustain only
+                        // ~3.2 evictItem/sec against real fileproviderd
+                        // load, ~9.5h to work through one large selection).
+                        // `DirectoryEnumerator.defaultPageSize` is this
+                        // project's actual established precedent for "how
+                        // much to hand fileproviderd at once" (falls back
+                        // from `observer.suggestedPageSize`/`suggestedBatchSize`
+                        // when the OS doesn't specify one) — evictItem has
+                        // no equivalent OS-suggested batch size to honor, so
+                        // reusing that constant here is a deliberate match
+                        // to established convention, not a fresh guess.
+                        let inFlight = DispatchSemaphore(value: DirectoryEnumerator.defaultPageSize)
                         let tally = NSLock()
                         var evictedIDs: [String] = []
 
