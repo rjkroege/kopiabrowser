@@ -9,6 +9,65 @@ updated: 2026-09-15
 tags: [domain-model, fileprovider, performance, ui, scaling, sub-path-mount]
 ---
 
+## Session handoff, 2026-09-15 (read this first if resuming after a restart)
+
+Written immediately before a deliberate assistant restart, so the next
+session (this one or a fresh one) has exact state instead of having to
+reconstruct it. **091 itself is untouched design work below** — nothing
+implemented, no code started. The state worth knowing is all about
+what's live and what's in flight on the branch that produced this issue.
+
+**Branch**: `evict-hierarchy-proposal`, not yet merged to `main`. 8 commits
+ahead: 076's proposal + implementation + two live-use fixes (prefetch-cache
+wiring, concurrency cap 8→2000), then this issue (091) and its "slider"
+clarification. `git log --oneline -8` from repo root shows the exact list.
+Decide whether to merge/rebase onto `main` before starting new work, per
+this project's usual fast-forward pattern (see earlier session history) —
+not done as part of this handoff.
+
+**Live deployment state, verified 2026-09-15 ~11:00**:
+- The concurrency=2000 fix (`Extension.swift`'s `EvictHierarchy` case) is
+  **already built and live** — no pending redeploy. Confirmed via `make
+  app` reporting zero compile/link/codesign steps (fully cached/up to
+  date) after the code change.
+- `Provider.appex` is currently up (PID varies — check `ps aux | grep
+  Provider.appex`) and doing **ordinary reconciliation** (`dir.enumerate`
+  churn), not an eviction sweep. `fileproviderctl dump` still shows
+  domain "a" `stream reset: yes` with reconciliation climbing steadily —
+  the same long-running post-088 replay as the whole rest of this
+  session, not a new condition.
+- **The overnight `EvictHierarchy` sweep (8 items, 100,000+ resolved
+  candidates, started ~20:16 on 09-14) was aborted non-gracefully**, not
+  completed and not paused. Cause: an accidental `make app` run (for the
+  concurrency-cap fix) while `Provider.appex` was actively serving that
+  sweep — confirmed via the `"reason: extension was unregistered"` crash
+  signature at 06:08:17 on 09-15, the same signature as the original 088
+  incident. Whatever that sweep had already evicted stays evicted;
+  nothing about it will resume on its own. If exercising the new
+  concurrency=2000 behavior for real is wanted, re-select a large
+  directory and click "Evict Downloaded Files" again from scratch.
+- **Cleanup performed as part of this handoff**: a diagnostic `log
+  stream` capture (started to catch the `EvictHierarchy` invocation live,
+  `/tmp/evict_live_capture.log`) was left running for ~15 hours and grew
+  to **12.3GB** before being noticed. Killed and deleted just now. If a
+  future session needs the same live-capture technique again (see
+  `076`'s "Live use findings" section for why `log show` alone is
+  unreliable for this), remember to stop it once its diagnostic purpose
+  is served — don't let it run unattended.
+
+**Known open follow-up, not fixed**: `076`'s "still open" note —
+`Extension.swift`'s `evictionQueue` is a **serial** `DispatchQueue`; a
+second `EvictHierarchy` invocation while one is already running queues
+silently behind it, with no user-visible feedback. This is exactly what
+produced the "did it even do anything" confusion during live testing
+that this whole investigation started from. Not fixed this session;
+`076` has the full write-up.
+
+**091 itself (this issue)**: pure proposal, nothing started. Whoever
+picks it up next should read `083-domain-slicing-ui-and-system-support`
+in full first (091's own Notes section says so already) before writing
+any code.
+
 ## Goal
 
 Let a user mount a *subpath* of a kopia source as its own FileProvider
