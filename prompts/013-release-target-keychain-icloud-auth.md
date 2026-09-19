@@ -1,7 +1,7 @@
 ---
 id: 013
 title: "Release target: Keychain-shared auth + iCloud Keychain sync"
-status: backlog
+status: in-progress
 priority: high
 type: feature
 created: 2026-08-07
@@ -77,6 +77,231 @@ tests writing snapshots) and 094 (`EnumeratorTests` batch-size test fails).
 Open coverage gap: extension framework 72.4% and Go total 73.7% vs the 80%
 "logic only" bar the user set — needs seams (XPC, `performAction`,
 scripting hooks, `cmd/` mains); `DomainModel` 80.9% and Go core 86.1% are done.
+
+> **2026-09-19 update:** `main` was fast-forwarded to include the
+> `evict-hierarchy-proposal` work (091/092, 076); the "not merged to `main`"
+> remark above is now stale. 013 work happens on branch
+> `013-release-keychain-icloud-auth`, cut from that `main`.
+
+## Work plan, 2026-09-19 (supersedes the ordering under "Task" where they differ)
+
+**Changed premise: the user has a paid Apple Developer Program account**
+(team `L3UL39T9CD`; the keychain already holds "Apple Development" and
+"iPhone Distribution" certs for it). This resolves Task A.1's
+verify-first risk ("does Keychain Sharing work on the free personal team?") —
+it is moot for this project's own builds. It does **not** remove the need to
+support source builders who lack a paid account; see "Note for users who
+compile from source without a paid account" below.
+
+End state: **one `make release`** produces a signed, version-stamped release
+build; a scripted VM deployment installs it in the macOS VM; the repository
+password lives in a shared Keychain item; an automated test proves it.
+
+Order: A.0 (interim one-liner, independent) → 1 → 3 → 2 → 4. Items 1 and 3
+can be developed in parallel, but 2 and 4 need both.
+
+### 1. Release build — a single `make release`
+
+Today `make release` (012) builds the Go archive with `KFPTAGS=release` and
+an Xcode `Release` configuration, signed with the automatic "Apple
+Development" identity — fine for this Mac, not deployable elsewhere. Goal: one
+command, no manual steps between source and a deployable artifact.
+
+- **Git-revision tagging (required).** Every release build records the
+  revision it was built from, computed once in the Makefile as
+  `REV := $(shell git describe --always --dirty --abbrev=12)` (yields
+  `bebdbdf3a1c2` or `bebdbdf3a1c2-dirty`; will yield `v1.2-3-gabc…` for free
+  once the later tagging scheme lands — deliberately no tag logic now).
+  Stamp it in all of:
+  - `CFBundleVersion` = `git rev-list --count HEAD` (monotonic integer),
+    `CFBundleShortVersionString` = `1.0`, plus a custom Info.plist key
+    `KopiaGitRevision` = `$(REV)`, on **all three** bundles. Note the
+    Provider's `Info.plist` hardcodes `1.0`/`1` today
+    (`app/Provider/Info.plist:19-22`) — switch to `$(MARKETING_VERSION)` /
+    `$(CURRENT_PROJECT_VERSION)` so `xcodebuild` command-line overrides reach it.
+  - The Go archive: `-ldflags "-s -w -X main.revision=$(REV)"` (or the FFI
+    package equivalent), logged once at extension startup so the running
+    revision is visible in unified logging and in `fileproviderctl`-era
+    triage (the skill's rule 3/6 "which binary is actually live?" question
+    becomes a one-line `defaults`/log lookup instead of `strings`).
+  - The artifact name: `dist/KopiaBrowser-$(REV).zip`.
+  - A dirty tree is allowed but visibly `-dirty`; `make release` prints the
+    revision at start and end.
+- **Signing.** Release configuration signs with **Developer ID Application**
+  (the proper identity for a Mac app distributed outside the App Store,
+  needed to run cleanly on any Mac, and — unlike an Apple Development
+  profile — not locked to a device list, so the VM in item 2 needs no device
+  registration). Hardened runtime is already on (`ENABLE_HARDENED_RUNTIME =
+  YES`). Requires the account-side setup in the briefing below.
+- **Notarize + staple** inside the same target
+  (`xcrun notarytool submit --keychain-profile … --wait`, then
+  `xcrun stapler staple`), skippable via `make release NOTARIZE=0` for quick
+  local iteration.
+- **Entitlements for distribution.** Both entitlements files carry a
+  "Development convenience … Remove for distribution builds" `/tmp/kopiabrowser-testrepo/`
+  read-write temporary exception. Release must build without it (per-config
+  `CODE_SIGN_ENTITLEMENTS`, or a Release-only file). Consequence for item 2:
+  in the VM the test repository is reached through the normal
+  user-selected-file path, not the `/tmp` exception.
+- **Preflight** fails fast with a plain message if the Developer ID
+  identity, provisioning profiles, or notarytool profile are missing —
+  rather than a deep `codesign` error.
+- Extend `runbook.md` §0 "Release build" with the one-command flow and the
+  revision-stamp lookup.
+
+### 2. VM deployment
+
+The project already has a macOS VM (UTM/VZ, `macOS 2`, macOS 26.6.2,
+guest running, `ssh macvm` works — alias in `~/.ssh/config`, key auth) and a
+proven workflow in the sibling project: `../kopiaserver/prompts/runbook.md`
+"VM-based testing" and `../kopiaserver/tools/vm/{lib,deploy,health-check,revert}.sh`.
+This repo has no `tools/vm/` yet and its own skill
+(`kopiabrowser-deployment`) is host-only; the global `fskit-vm-debugging`
+skill covers the same VM but is FSKit-specific (this project is FileProvider,
+no `fskitd`), so its device-registration/`fskitd` parts mostly don't apply —
+its deploy/revert/health-check *shape* does.
+
+- Add `tools/vm/` here (copy + adapt from kopiaserver): `lib.sh` (host alias,
+  `ssh_reachable`), `deploy.sh`, `health-check.sh`, `revert.sh`; Makefile
+  targets `vm-deploy` (= `make release NOTARIZE=0` then rsync — or the
+  notarized zip), `vm-health`, `vm-revert`.
+- Deploy = `rsync -a --delete app/build/Release/KopiaBrowser.app
+  macvm:~/Deploy/`, `xattr -cr`, `open`. **Quit any running guest instance
+  gracefully first** — kopiaserver hit a real two-instance bug (2026-09-16)
+  when `rsync --delete` replaced a live bundle; and here a live
+  `Provider.appex` replaced under `fileproviderd` triggers the same
+  stream-reset the `kopiabrowser-deployment` skill warns about (the guest's
+  domains are disposable, but the test would then measure the wrong thing).
+- Guest test repository: adapt kopiaserver's `sync_testrepo` idea (rsync a
+  small fixture repo into the guest); `tools/mkrepo.sh` here already builds
+  the deterministic 3-snapshot fixture.
+- Open guest questions to answer while building this, not assumed: does a
+  Developer-ID build register its `Provider.appex` without the manual
+  System Settings step (FileProvider extensions normally don't need one,
+  unlike FSKit — verify), and does the guest's keychain behave with the
+  login password removed (item 3 depends on it).
+
+### 3. Keychain password saving
+
+Implements Task A below, with these decisions/changes from the original text:
+
+- **A.1 resolved** (paid account) — proceed; do no "surface to user" step.
+- **A.4 changed (recommendation, veto if unwanted):** enable Keychain in
+  **both** Debug and Release, not Release only. Keychain sharing has no
+  reason to be Release-only, and the motivating outage
+  (`.completeFileProtection` while locked) hit a Debug build. The iCloud-sync
+  half (Task B) stays opt-in / release-quality.
+- **Fallback for unentitled builds:** `CredentialStore` selects its backend
+  at build time via a compilation condition (`KEYCHAIN_SHARING`, set by an
+  xcconfig together with the `keychain-access-groups` entitlement) and at
+  runtime treats `errSecMissingEntitlement` (-34018) as "use the file store"
+  with one clear log line — so a build without the entitlement degrades
+  instead of failing (see the source-builder note).
+- Use the data-protection keychain (`kSecUseDataProtectionKeychain: true`)
+  — required for `kSecAttrSynchronizable` later, and avoids legacy
+  login-keychain ACL prompts.
+- Keep the two-function public interface; Task A.5 (migration from the
+  legacy file) and A.6 (-34018 runbook entry) unchanged.
+- Do A.0 first regardless.
+
+### 4. Automated test
+
+- **Unit (pure logic, host):** put the backend behind a small protocol;
+  test selection, migration (file present + Keychain miss → copy → stop
+  reading file), -34018 fallback, and key derivation with an in-memory
+  fake. Runs in `make test-swift-app`.
+- **Real Keychain (host):** a test hosted in the signed app
+  (`TEST_HOST`/`BUNDLE_LOADER`, as `test-swift-app` already does) doing real
+  `SecItem*` add/read/update/delete with the entitlement.
+- **Cross-process, in the VM (the one that actually proves the feature):**
+  `tools/vm/keychain-test.sh` — deploy the release build; launch with a
+  password-setting hook (a `--set-test-credential` launch arg beside
+  `--reload-domains`/`--add-domain`); add a domain against the guest test
+  repo; assert the **extension** process opened the repo (log
+  `opened domain …`), i.e. it read the app-written item; assert no file was
+  written under `credentials/`; then seed a legacy file in a second pass and
+  assert migration. Wire as `make vm-test`.
+- **Not automatable:** iCloud sync between two Macs (Task B.6) — manual
+  checklist in `runbook.md`. The VM is a candidate second Mac, but iCloud
+  sign-in/iCloud Keychain inside a VZ guest is unproven — see risk below.
+  Screen-lock behavior (`AfterFirstUnlock`) is likewise a manual check.
+
+## Briefing: actions Robert needs to take (app signing etc.)
+
+Things only the account holder can do. None require code; 1–4 block item 1's
+signed build, 5 blocks Task B's tests. Current state, checked 2026-09-19:
+the keychain has "Apple Development: Robert Kroeger (5MYWGZ84LW)" and
+"iPhone Distribution: … (L3UL39T9CD)" — **no "Developer ID Application"
+identity**, and the iPhone Distribution cert is not usable for a Mac app.
+
+1. **Create a Developer ID Application certificate** for team L3UL39T9CD
+   (Xcode → Settings → Accounts → Manage Certificates → + → Developer ID
+   Application; or developer.apple.com → Certificates). Account Holder role
+   is required for this certificate type. Confirm with
+   `security find-identity -v -p codesigning`.
+2. **Register/confirm the App IDs** at developer.apple.com → Identifiers:
+   `org.liqui.kopiabrowser`, `org.liqui.kopiabrowser.provider`,
+   `org.liqui.kopiabrowser.extension`, each with **App Groups**
+   (`L3UL39T9CD.org.liqui.kopiabrowser`) and **Keychain Sharing** enabled.
+   (For Debug builds, Xcode's automatic signing will do this on its own
+   once the entitlement is added; Developer ID does not.)
+3. **Create three Developer ID provisioning profiles** (Profiles →
+   + → Distribution → Developer ID, one per App ID) and download/install
+   them. On macOS a Developer ID app using `keychain-access-groups` must
+   embed one. I will wire them into the build by name; tell me the profile
+   names (or place them in `~/Library/Developer/Xcode/UserData/Provisioning
+   Profiles/`).
+4. **Set up notarization credentials** once:
+   `xcrun notarytool store-credentials kopiabrowser-notary --apple-id <id>
+   --team-id L3UL39T9CD --password <app-specific-password>`
+   (app-specific password from appleid.apple.com → Sign-In and Security).
+   I will not handle the password; run this yourself (`! xcrun notarytool …`
+   in the prompt is fine).
+5. **For the iCloud-sync tests (Task B):** decide which second Mac to use.
+   If the VM: sign an Apple ID into the guest (System Settings) and enable
+   iCloud Keychain — this may not work in a VZ guest; if it doesn't, a real
+   second Mac (or dropping automated iCloud verification) is the fallback.
+6. **Decisions I need:** (a) OK to enable Keychain in Debug too (item 3)?
+   (b) Task B.5: iCloud sync default-on, or explicit opt-in toggle?
+   (c) Is "release" for your own Macs only, or for other people too? Own
+   Macs only → Developer ID still recommended (no device registration for the
+   VM); other people → notarization is mandatory, not optional.
+7. **Before I run anything against a live domain:** I will follow the
+   `kopiabrowser-deployment` skill — no `make app`/`make release` while
+   `Provider.appex` is live for a real domain unless you say so, and item 2's
+   `vm-deploy` only ever touches the VM.
+
+## Note for users who compile from source without a paid Apple Developer account
+
+The project owner has a paid Apple Developer Program account, and the
+official release build (Developer ID signed, notarized, Keychain-backed) needs
+one. **Anyone building from source without one can still build and run it**,
+with these differences — this must be documented in `README.md` and
+`runbook.md` §0 when item 1 lands:
+
+- A free account ("Personal Team", Xcode → Settings → Accounts → sign in
+  with an Apple ID) can sign an Apple Development build for **their own Mac
+  only**. It cannot notarize or produce a Developer ID build, and Apple
+  Development profiles are locked to registered devices, so the result will
+  not run on other Macs.
+- **Change the team:** `DEVELOPMENT_TEAM = L3UL39T9CD` (the
+  `project.pbxproj`) and the `L3UL39T9CD.org.liqui.kopiabrowser` App Group
+  string (both `.entitlements` files and `Shared/SharedConstants.swift`) must
+  be replaced with your own team ID; bundle IDs may also need a unique
+  prefix, since `org.liqui.*` belongs to another team.
+- **No Keychain sharing.** `keychain-access-groups` needs a provisioning
+  profile a free account can't get for this entitlement set, so build without
+  the `KEYCHAIN_SHARING` condition/entitlement (a build variable, e.g.
+  `make release KEYCHAIN=0`, planned in item 1/3); the repository password
+  then stays in the `0600` App Group file store, which is the existing
+  behaviour. (Also add the runtime fallback on -34018 described in item 3, so
+  a wrong configuration degrades rather than fails.) Consequently: no iCloud
+  Keychain sync of the password either.
+- **`make release` for free-account builders** should use `SIGN=dev
+  NOTARIZE=0` (or equivalent) and skips Developer ID/notarization
+  preflight; the revision stamp still applies.
+- The App Group container on macOS needs the Team-ID-prefixed form above;
+  a free team supports that for Debug/dev builds.
 
 ## Goal
 
@@ -166,7 +391,7 @@ interim forever.
 
 ### A. Local Keychain sharing (app ↔ extension), gated to the release target
 
-1. Enable the Keychain Sharing App ID capability for
+1. *(Resolved 2026-09-19: paid account — see "Work plan".)* Enable the Keychain Sharing App ID capability for
    `org.liqui.kopiabrowser`/`.provider`/`.extension`. **Risk/verify-first:**
    confirm this works under the free "Apple Development" personal-team
    signing already in use — if it needs a paid Developer Program membership,
