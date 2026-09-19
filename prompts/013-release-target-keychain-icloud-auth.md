@@ -83,6 +83,16 @@ scripting hooks, `cmd/` mains); `DomainModel` 80.9% and Go core 86.1% are done.
 > remark above is now stale. 013 work happens on branch
 > `013-release-keychain-icloud-auth`, cut from that `main`.
 
+## Decisions, 2026-09-19 (from the user — these are settled)
+
+- **Release audience: the user *and other people*.** The `.dmg` produced by
+  `make release` must install and run on an arbitrary other Mac. Developer ID
+  signing, notarization and stapling are therefore **mandatory**, not
+  optional, in the default `make release`.
+- **iCloud Keychain sync is on by default** (Task B.5 resolved; no opt-in).
+- **Keychain sharing applies to Debug too** (Task A.4 resolved).
+- The user has a paid developer account (see the work plan).
+
 ## Work plan, 2026-09-19 (supersedes the ordering under "Task" where they differ)
 
 **Changed premise: the user has a paid Apple Developer Program account**
@@ -124,7 +134,7 @@ command, no manual steps between source and a deployable artifact.
     revision is visible in unified logging and in `fileproviderctl`-era
     triage (the skill's rule 3/6 "which binary is actually live?" question
     becomes a one-line `defaults`/log lookup instead of `strings`).
-  - The artifact name: `dist/KopiaBrowser-$(REV).zip`.
+  - The artifact name: `dist/KopiaBrowser-$(REV).dmg`.
   - A dirty tree is allowed but visibly `-dirty`; `make release` prints the
     revision at start and end.
 - **Signing.** Release configuration signs with **Developer ID Application**
@@ -133,10 +143,16 @@ command, no manual steps between source and a deployable artifact.
   profile — not locked to a device list, so the VM in item 2 needs no device
   registration). Hardened runtime is already on (`ENABLE_HARDENED_RUNTIME =
   YES`). Requires the account-side setup in the briefing below.
-- **Notarize + staple** inside the same target
-  (`xcrun notarytool submit --keychain-profile … --wait`, then
-  `xcrun stapler staple`), skippable via `make release NOTARIZE=0` for quick
-  local iteration.
+- **Package as a `.dmg`** (app plus an `/Applications` symlink; `hdiutil`,
+  or `create-dmg` if we accept the dependency), sign the dmg with the
+  Developer ID identity, then **notarize + staple** (`xcrun notarytool
+  submit --keychain-profile … --wait`, `xcrun stapler staple` on both the
+  app and the dmg). This is the default — the release must pass Gatekeeper
+  on someone else's Mac. `make release NOTARIZE=0` exists only to skip the
+  (minutes-long) notarization for local iteration and prints that its output
+  is not distributable. Final check inside the target:
+  `spctl -a -t open --context context:primary-signature -v <dmg>` and
+  `spctl -a -vv <app>` must both report `accepted, source=Notarized Developer ID`.
 - **Entitlements for distribution.** Both entitlements files carry a
   "Development convenience … Remove for distribution builds" `/tmp/kopiabrowser-testrepo/`
   read-write temporary exception. Release must build without it (per-config
@@ -146,6 +162,13 @@ command, no manual steps between source and a deployable artifact.
 - **Preflight** fails fast with a plain message if the Developer ID
   identity, provisioning profiles, or notarytool profile are missing —
   rather than a deep `codesign` error.
+- **Other people's Macs — the Developer-ID-specific traps to design for:**
+  every executable in the bundle (app, `Provider.appex`, framework, any
+  bundled CLI such as 031's `kopia-paths`) must be signed with hardened
+  runtime and a secure timestamp or notarization rejects it; the embedded
+  Developer ID provisioning profiles must match the entitlements exactly;
+  and nothing in the build may assume this Mac's team-local state (paths,
+  DerivedData, `/tmp` fixtures).
 - Extend `runbook.md` §0 "Release build" with the one-command flow and the
   revision-stamp lookup.
 
@@ -172,6 +195,13 @@ its deploy/revert/health-check *shape* does.
   `Provider.appex` replaced under `fileproviderd` triggers the same
   stream-reset the `kopiabrowser-deployment` skill warns about (the guest's
   domains are disposable, but the test would then measure the wrong thing).
+- **Test the artifact the way another Mac receives it.** `rsync` does not set
+  `com.apple.quarantine`, so an rsync'd app never exercises Gatekeeper. For
+  the release check, copy the `.dmg` to the guest, set the quarantine
+  attribute (`xattr -w com.apple.quarantine "0081;$(date +%s);Safari;" file.dmg`),
+  mount it, drag/copy the app out, and `open` it — this is the closest
+  scripted approximation of a download, and it verifies the notarization
+  ticket end to end. Keep the plain rsync path for fast dev iteration.
 - Guest test repository: adapt kopiaserver's `sync_testrepo` idea (rsync a
   small fixture repo into the guest); `tools/mkrepo.sh` here already builds
   the deterministic 3-snapshot fixture.
@@ -186,11 +216,22 @@ its deploy/revert/health-check *shape* does.
 Implements Task A below, with these decisions/changes from the original text:
 
 - **A.1 resolved** (paid account) — proceed; do no "surface to user" step.
-- **A.4 changed (recommendation, veto if unwanted):** enable Keychain in
-  **both** Debug and Release, not Release only. Keychain sharing has no
-  reason to be Release-only, and the motivating outage
-  (`.completeFileProtection` while locked) hit a Debug build. The iCloud-sync
-  half (Task B) stays opt-in / release-quality.
+- **A.4 changed (decided by the user):** enable Keychain in **both** Debug
+  and Release, not Release only — the motivating outage
+  (`.completeFileProtection` while locked) hit a Debug build. Debug uses
+  automatic signing (Xcode manages the profile); Release uses the Developer ID
+  profiles. Tests must use a distinct keychain service/account namespace and
+  never write synchronizable items, so a Debug/test run can't pollute the
+  user's real iCloud-synced item.
+- **Task B default (decided):** `kSecAttrSynchronizable: true` on write, on by
+  default. Practical consequences to build in: sync only actually happens if
+  the user has iCloud Keychain enabled (otherwise the item stays local — no
+  error, log it once); other users get the same default, so the first-run UI
+  and `runbook.md` must state plainly that the repository password syncs via
+  the user's iCloud Keychain; and I recommend (not required) a small
+  "Sync via iCloud Keychain" switch in settings so someone can turn it off
+  and have the item rewritten device-only. Migration from the legacy file
+  writes the synchronizable item.
 - **Fallback for unentitled builds:** `CredentialStore` selects its backend
   at build time via a compilation condition (`KEYCHAIN_SHARING`, set by an
   xcconfig together with the `keychain-access-groups` entitlement) and at
@@ -239,7 +280,8 @@ identity**, and the iPhone Distribution cert is not usable for a Mac app.
    Application; or developer.apple.com → Certificates). Account Holder role
    is required for this certificate type. Confirm with
    `security find-identity -v -p codesigning`.
-2. **Register/confirm the App IDs** at developer.apple.com → Identifiers:
+2. **Register/confirm the App IDs** (the release goes to other people, so
+   these Developer ID profiles/certs are on the critical path) at developer.apple.com → Identifiers:
    `org.liqui.kopiabrowser`, `org.liqui.kopiabrowser.provider`,
    `org.liqui.kopiabrowser.extension`, each with **App Groups**
    (`L3UL39T9CD.org.liqui.kopiabrowser`) and **Keychain Sharing** enabled.
@@ -261,11 +303,9 @@ identity**, and the iPhone Distribution cert is not usable for a Mac app.
    If the VM: sign an Apple ID into the guest (System Settings) and enable
    iCloud Keychain — this may not work in a VZ guest; if it doesn't, a real
    second Mac (or dropping automated iCloud verification) is the fallback.
-6. **Decisions I need:** (a) OK to enable Keychain in Debug too (item 3)?
-   (b) Task B.5: iCloud sync default-on, or explicit opt-in toggle?
-   (c) Is "release" for your own Macs only, or for other people too? Own
-   Macs only → Developer ID still recommended (no device registration for the
-   VM); other people → notarization is mandatory, not optional.
+6. **Decisions:** all settled 2026-09-19 — see "Decisions" above (release
+   is for others too, so notarization and a `.dmg` are mandatory; iCloud sync
+   default-on; Keychain in Debug too). Nothing outstanding here.
 7. **Before I run anything against a live domain:** I will follow the
    `kopiabrowser-deployment` skill — no `make app`/`make release` while
    `Provider.appex` is live for a real domain unless you say so, and item 2's
@@ -432,7 +472,8 @@ Layered on A, not a replacement.
 4. Security-posture note for the user: an iCloud-synced item leaves the App
    Group sandbox boundary, protected instead by the iCloud account + device
    passcode/Advanced Data Protection.
-5. **Open question for the user, not resolved unilaterally**: default-on
+5. **Resolved 2026-09-19: default-on** (see "Decisions"). Original question:
+   default-on
    vs. an explicit opt-in toggle ("Sync repository password via iCloud
    Keychain"), given the sandbox-boundary tradeoff in item 4.
 6. Testing: no automated test is meaningful (needs two Macs on the same
