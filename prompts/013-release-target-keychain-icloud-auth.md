@@ -9,6 +9,55 @@ updated: 2026-09-19
 tags: [credentialstore, keychain, security, release]
 ---
 
+## Restart instructions, 2026-09-19 (013 planning session — read this first)
+
+State at the end of the planning session: **planning only, no code changed.**
+
+- Branch `013-release-keychain-icloud-auth`, cut from `main` after `main`
+  was fast-forwarded to include `evict-hierarchy-proposal` (091/092/076).
+  Only this file has been edited; commits `fe3bd96a` and `2a54b923`. Confirm
+  with `git status --short` (expect clean) and `git log --oneline -3`.
+- Everything decided is in "Decisions" and "Work plan" below. Settled: release
+  is for the user **and other people** (notarized Developer ID `.dmg`
+  mandatory), iCloud sync **default-on**, Keychain in **Debug too**, paid
+  account (team `L3UL39T9CD`). Do not re-ask these.
+
+**Next steps, in order:**
+
+1. **A.0** — one-liner in `app/KopiaExtension/CredentialStore.swift:44`:
+   drop `.completeFileProtection` from the `Data.write` options. Add/adjust a
+   test if one covers it; run `make test-swift-app`. Safe to run only after
+   `ps aux | grep -i -E "kopiabrowser|Provider.appex" | grep -v grep` shows no
+   live Provider (skill `kopiabrowser-deployment` rules 1, 4) — building is
+   what's risky, not editing.
+2. **Work item 1** (release build: `REV` stamping, Provider `Info.plist`
+   version keys, per-config entitlements dropping the `/tmp` exception,
+   `.dmg` + notarize + staple) and **item 3** (Keychain backend, both
+   configs, -34018 fallback, migration, data-protection keychain, sync
+   default-on) — parallelizable. Then item 2 (`tools/vm/` copied from
+   `../kopiaserver/tools/vm/`), then item 4 (tests).
+3. **Signing is blocked on the user** (briefing section, items 1–4): a
+   Developer ID Application certificate (none in the keychain as of
+   2026-09-19 — check `security find-identity -v -p codesigning`), Developer
+   ID provisioning profiles for the three bundle IDs, and a notarytool
+   keychain profile (the user runs `xcrun notarytool store-credentials`
+   themselves). Until these exist, do the code/unit-test parts and stub the
+   sign/notarize steps behind preflight; ask the user for the profile names.
+
+**VM facts** (`macOS 2`, macOS 26.6.2): UTM VZ guest, running as of
+2026-09-19; `ssh -o BatchMode=yes macvm` works (192.168.64.14, key auth);
+`utmctl` is at `/Applications/UTM.app/Contents/MacOS/utmctl` (not on PATH).
+`~/Deploy` in the guest holds only kopiaserver apps. The workflow model is
+`../kopiaserver/prompts/runbook.md` "VM-based testing"; the global
+`fskit-vm-debugging` skill is FSKit-specific and mostly not applicable.
+
+**Rules for this session's successor:** never build/rebuild/kill against a
+live domain without checking `ps aux` first; `log` is shadowed — use
+`/usr/bin/log`; use `editinacme -nw <files>` to open files for the user;
+don't publish as an Artifact unless asked; the prompt's earlier
+"Session handoff, 2026-09-19" section below is about the 091/092 Debug
+install and is independent of this work.
+
 ## Session handoff, 2026-09-19 (restart + install the pending update — read this first)
 
 Written so the user can restart the assistant (and, if wanted, the app) and
