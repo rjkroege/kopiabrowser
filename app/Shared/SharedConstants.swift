@@ -55,6 +55,23 @@ public enum Shared {
             .appendingPathComponent(domainID, isDirectory: true)
     }
 
+    /// Deletes a domain's on-disk state directory (store.bbolt, prefetch
+    /// cache, stats) — best-effort, meant to be called once
+    /// `NSFileProviderManager.remove` has succeeded for that domain.
+    /// Neither `Session.close` (which only closes the prefetch cache's own
+    /// bbolt handle, `prefetch.Cache.Close`) nor the app's own
+    /// `removeDomain` ever deleted this directory before — a removed
+    /// domain's full local footprint (its prefetch cache especially) used
+    /// to linger as a silent, permanent disk-space orphan (found live
+    /// 2026-09-15: a single removed domain's leftover state accounted for
+    /// 38GB). Subpath slicing (prompts/091) makes this matter more, not
+    /// less — many more domains get created and removed over a project's
+    /// lifetime than whole-source mounting ever did.
+    public static func removeStateDir(for domainID: String) {
+        guard let dir = stateDir(for: domainID) else { return }
+        try? FileManager.default.removeItem(at: dir)
+    }
+
     /// Durable log directory inside the group container: <container>/logs/.
     /// Holds the Go archive's redirected stderr (panics/tracebacks) so a
     /// crashing extension still leaves evidence. Read via tools/diagnose.sh.
@@ -112,14 +129,22 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
     /// permanently read-only view that never changes. `readOnly` must be true
     /// whenever this is set (enforced at repo.open, Go-side).
     public var pinnedManifestID: String?
+    /// Non-nil scopes this domain to a subtree of `source` (prompts/091)
+    /// instead of the whole thing — a plain relative path, no leading slash,
+    /// e.g. "foo/B". `source` itself is unchanged and still identifies the
+    /// single shared snapshot lineage every domain of it — sliced or not —
+    /// commits into; only this domain's own local root differs. Nil means
+    /// "full source," matching every domain before this field existed.
+    public var subpath: String?
 
     public init(id: String = UUID().uuidString, displayName: String, source: String,
-               readOnly: Bool = false, pinnedManifestID: String? = nil) {
+               readOnly: Bool = false, pinnedManifestID: String? = nil, subpath: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.source = source
         self.readOnly = readOnly
         self.pinnedManifestID = pinnedManifestID
+        self.subpath = subpath
     }
 
     public static func loadAll() -> [DomainConfig] {

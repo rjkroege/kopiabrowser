@@ -10,10 +10,10 @@
 //   and returns before ever reaching KopiaFFI — this exercises the
 //   PendingSwitch state machine's branching without touching the real
 //   attached repository.
-// - addDomain/removeDomain are intentionally NOT covered here: they call
-//   NSFileProviderManager.add/.remove, which would leave a real, persistent
-//   FileProvider domain on the machine running these tests. Left to
-//   tools/e2e.sh, per the proposal's Q3 flagged-for-sign-off note.
+// - addDomain/removeDomain are covered through DomainModel.registry, a
+//   DomainRegistry seam (prompts/092) replaced here with a recording fake, so
+//   no real, persistent FileProvider domain is ever registered by these
+//   tests (the original reason they were left to tools/e2e.sh).
 // - refresh and reloadExtension (prompts/025-graceful-restart-path.md) ARE covered, run
 //   against a "ghost" DomainConfig (an id never registered via
 //   NSFileProviderManager.add). NOTE: an earlier version of this file assumed
@@ -298,5 +298,323 @@ final class DomainModelTests: XCTestCase {
 
         XCTAssertFalse(model.statusMessage.isEmpty,
                        "reloadExtension must report something — success, failure, or no-manager — never silently do nothing")
+    }
+
+    // MARK: canMountSubpath (prompts/091 Task 3/5)
+    //
+    // Pure logic over model.domains — unlike addDomain/removeDomain (see
+    // header comment), it never touches NSFileProviderManager, so these
+    // tests populate `domains` directly rather than going through the real
+    // registration path.
+
+    @MainActor
+    func testCanMountSubpathAllowsDisjointSiblings() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo/A")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/B")
+        XCTAssertTrue(result.ok)
+        XCTAssertNil(result.reason)
+    }
+
+    @MainActor
+    func testCanMountSubpathRejectsExactDuplicate() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo/A")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/A")
+        XCTAssertFalse(result.ok)
+        XCTAssertNotNil(result.reason)
+    }
+
+    @MainActor
+    func testCanMountSubpathRejectsAncestorOfExisting() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo/A/deep")]
+
+        // "foo/A" contains the existing "foo/A/deep" — must be rejected in
+        // this direction too, not just descendant-of-existing.
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/A")
+        XCTAssertFalse(result.ok)
+    }
+
+    @MainActor
+    func testCanMountSubpathRejectsDescendantOfExisting() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/A")
+        XCTAssertFalse(result.ok)
+    }
+
+    @MainActor
+    func testCanMountSubpathDoesNotSpuriouslyMatchSiblingPrefix() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo/A")]
+
+        // "foo/A" must not be treated as a path-segment prefix of "foo/AB" —
+        // a raw string-prefix bug this segment-wise check must avoid.
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/AB")
+        XCTAssertTrue(result.ok, "foo/AB must not spuriously overlap foo/A: \(result.reason ?? "")")
+    }
+
+    @MainActor
+    func testCanMountSubpathRejectsFullSourceWhenSubpathDomainExists() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo/A")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: nil)
+        XCTAssertFalse(result.ok)
+    }
+
+    @MainActor
+    func testCanMountSubpathRejectsSubpathWhenFullSourceDomainExists() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Whole", source: "test@x:/y", subpath: nil)]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/A")
+        XCTAssertFalse(result.ok)
+    }
+
+    @MainActor
+    func testCanMountSubpathIgnoresDomainsOfOtherSources() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/other", subpath: "foo/A")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/A")
+        XCTAssertTrue(result.ok, "a same-named subpath on a different source must never overlap")
+    }
+
+    @MainActor
+    func testCanMountSubpathAllowsFirstFullSourceDomain() {
+        let model = DomainModel()
+        model.domains = []
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: nil)
+        XCTAssertTrue(result.ok)
+    }
+
+    // MARK: addDomain/removeDomain via the DomainRegistry seam (prompts/092)
+
+    private final class FakeRegistry: DomainRegistry {
+        var added: [NSFileProviderDomain] = []
+        var removed: [NSFileProviderDomain] = []
+        var addError: Error?
+        var removeError: Error?
+
+        func add(_ domain: NSFileProviderDomain, completion: @escaping (Error?) -> Void) {
+            added.append(domain)
+            completion(addError)
+        }
+
+        func remove(_ domain: NSFileProviderDomain, completion: @escaping (Error?) -> Void) {
+            removed.append(domain)
+            completion(removeError)
+        }
+    }
+
+    private let sliceSource = "test@x:/y"
+
+    /// A model wired to a fake registry and an empty (test-suite) config store.
+    @MainActor
+    private func makeModel() -> (DomainModel, FakeRegistry) {
+        let fake = FakeRegistry()
+        let model = DomainModel()
+        model.registry = fake
+        model.domains = []
+        DomainConfig.saveAll([], intentionalClear: true)
+
+        addTeardownBlock { DomainConfig.saveAll([], intentionalClear: true) }
+
+        return (model, fake)
+    }
+
+    /// addDomain/removeDomain finish on the main actor via a Task hop.
+    private func settle() async throws {
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+
+    @MainActor
+    func testAddSubpathDomainRegistersAndPersistsSubpath() async throws {
+        let (model, fake) = makeModel()
+
+        model.addDomain(displayName: "lifestages", source: sliceSource, readOnly: false, subpath: "lifestages")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 1)
+        XCTAssertEqual(model.domains.count, 1)
+        XCTAssertEqual(model.domains.first?.subpath, "lifestages")
+        XCTAssertEqual(model.domains.first?.source, sliceSource)
+        XCTAssertEqual(fake.added.first?.identifier.rawValue, model.domains.first?.id,
+                       "the registered domain must be the one whose config carries the subpath")
+
+        let persisted = DomainConfig.loadAll()
+        XCTAssertEqual(persisted.count, 1)
+        XCTAssertEqual(persisted.first?.subpath, "lifestages",
+                       "the extension reads DomainConfig.subpath from here to scope repo.open")
+    }
+
+    @MainActor
+    func testAddDisjointSubpathDomainsBothRegister() async throws {
+        let (model, fake) = makeModel()
+
+        model.addDomain(displayName: "photos", source: sliceSource, readOnly: false, subpath: "media/photos")
+        model.addDomain(displayName: "docs", source: sliceSource, readOnly: false, subpath: "docs")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 2)
+        XCTAssertEqual(Set(model.domains.compactMap(\.subpath)), ["media/photos", "docs"])
+        XCTAssertEqual(Set(DomainConfig.loadAll().compactMap(\.subpath)), ["media/photos", "docs"])
+    }
+
+    @MainActor
+    func testAddOverlappingSubpathIsRejectedWithoutRegistering() async throws {
+        let (model, fake) = makeModel()
+        model.domains = [DomainConfig(displayName: "A", source: sliceSource, subpath: "foo")]
+
+        model.addDomain(displayName: "nested", source: sliceSource, readOnly: false, subpath: "foo/bar")
+        try await settle()
+
+        XCTAssertTrue(fake.added.isEmpty, "an overlapping slice must never reach fileproviderd")
+        XCTAssertEqual(model.domains.count, 1)
+        XCTAssertTrue(model.statusMessage.contains("cannot add"), model.statusMessage)
+    }
+
+    @MainActor
+    func testAddFullSourceRejectedWhenASubpathDomainExists() async throws {
+        let (model, fake) = makeModel()
+        model.domains = [DomainConfig(displayName: "A", source: sliceSource, subpath: "foo")]
+
+        model.addDomain(displayName: "whole", source: sliceSource, readOnly: false)
+        try await settle()
+
+        XCTAssertTrue(fake.added.isEmpty)
+        XCTAssertEqual(model.domains.count, 1)
+    }
+
+    @MainActor
+    func testAddExactDuplicateSubpathIsANoOp() async throws {
+        let (model, fake) = makeModel()
+
+        model.addDomain(displayName: "A", source: sliceSource, readOnly: false, subpath: "foo")
+        try await settle()
+        model.addDomain(displayName: "A again", source: sliceSource, readOnly: false, subpath: "foo")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 1)
+        XCTAssertEqual(model.domains.count, 1)
+        XCTAssertTrue(model.statusMessage.contains("already mounted"), model.statusMessage)
+    }
+
+    @MainActor
+    func testAddDomainRegistrationFailureLeavesNoConfig() async throws {
+        let (model, fake) = makeModel()
+        fake.addError = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
+
+        model.addDomain(displayName: "A", source: sliceSource, readOnly: false, subpath: "foo")
+        try await settle()
+
+        XCTAssertTrue(model.domains.isEmpty, "a failed registration must not leave a phantom config behind")
+        XCTAssertTrue(DomainConfig.loadAll().isEmpty)
+        XCTAssertTrue(model.statusMessage.contains("add domain failed"), model.statusMessage)
+    }
+
+    @MainActor
+    func testAddFullSourceDomainStillWorksWithNoSubpath() async throws {
+        let (model, fake) = makeModel()
+
+        model.addDomain(displayName: "whole", source: sliceSource, readOnly: true)
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 1)
+        XCTAssertNil(model.domains.first?.subpath)
+        XCTAssertEqual(model.domains.first?.readOnly, true)
+    }
+
+    @MainActor
+    func testRemoveSubpathDomainUnregistersAndForgetsIt() async throws {
+        let (model, fake) = makeModel()
+        model.addDomain(displayName: "lifestages", source: sliceSource, readOnly: false, subpath: "lifestages")
+        try await settle()
+
+        let config = try XCTUnwrap(model.domains.first)
+        model.removeDomain(config)
+        try await settle()
+
+        XCTAssertEqual(fake.removed.map(\.identifier.rawValue), [config.id])
+        XCTAssertTrue(model.domains.isEmpty)
+        XCTAssertTrue(DomainConfig.loadAll().isEmpty)
+        XCTAssertTrue(model.statusMessage.contains("removed"), model.statusMessage)
+    }
+
+    @MainActor
+    func testRemoveFailureKeepsTheDomainConfig() async throws {
+        let (model, fake) = makeModel()
+        model.addDomain(displayName: "lifestages", source: sliceSource, readOnly: false, subpath: "lifestages")
+        try await settle()
+
+        fake.removeError = NSError(domain: "test", code: 2, userInfo: [NSLocalizedDescriptionKey: "busy"])
+        model.removeDomain(try XCTUnwrap(model.domains.first))
+        try await settle()
+
+        XCTAssertEqual(model.domains.count, 1, "a failed unregister must keep the config so the user can retry")
+        XCTAssertTrue(model.statusMessage.contains("remove failed"), model.statusMessage)
+    }
+
+    // MARK: FileRootedPutBack.relativePath (prompts/061)
+
+    func testRelativePathOfDescendant() {
+        let rel = FileRootedPutBack.relativePath(of: URL(fileURLWithPath: "/mnt/root/a/b"),
+                                                 under: URL(fileURLWithPath: "/mnt/root"))
+        XCTAssertEqual(rel, "a/b")
+    }
+
+    func testRelativePathOfRootItselfIsEmpty() {
+        let rel = FileRootedPutBack.relativePath(of: URL(fileURLWithPath: "/mnt/root/"),
+                                                 under: URL(fileURLWithPath: "/mnt/root"))
+        XCTAssertEqual(rel, "")
+    }
+
+    func testRelativePathOutsideRootIsNil() {
+        XCTAssertNil(FileRootedPutBack.relativePath(of: URL(fileURLWithPath: "/mnt/other/a"),
+                                                    under: URL(fileURLWithPath: "/mnt/root")))
+        XCTAssertNil(FileRootedPutBack.relativePath(of: URL(fileURLWithPath: "/mnt"),
+                                                    under: URL(fileURLWithPath: "/mnt/root")),
+                     "an ancestor of the root is not under it")
+    }
+
+    func testRelativePathDoesNotMatchSiblingWithSharedPrefix() {
+        XCTAssertNil(FileRootedPutBack.relativePath(of: URL(fileURLWithPath: "/mnt/rootless/a"),
+                                                    under: URL(fileURLWithPath: "/mnt/root")),
+                     "component-wise, so /mnt/rootless must not match /mnt/root")
+    }
+
+    // MARK: full-source toggle must ignore subpath slices (prompts/092)
+
+    @MainActor
+    func testFullSourceReadWriteDomainIgnoresSubpathSlices() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "lifestages", source: "test@x:/y", subpath: "lifestages")]
+
+        XCTAssertNil(model.fullSourceReadWriteDomain(for: "test@x:/y"),
+                     "a source with only slices must not look 'mounted' to the full-source toggle")
+    }
+
+    @MainActor
+    func testFullSourceReadWriteDomainFindsTheWholeSourceDomainAmongSlices() {
+        let model = DomainModel()
+        let whole = DomainConfig(displayName: "whole", source: "test@x:/y")
+        model.domains = [DomainConfig(displayName: "s", source: "test@x:/y", subpath: "s"), whole]
+
+        XCTAssertEqual(model.fullSourceReadWriteDomain(for: "test@x:/y")?.id, whole.id)
+    }
+
+    @MainActor
+    func testFullSourceReadWriteDomainIgnoresReadOnlyAndOtherSources() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "ro", source: "test@x:/y", readOnly: true),
+                         DomainConfig(displayName: "other", source: "test@x:/z")]
+
+        XCTAssertNil(model.fullSourceReadWriteDomain(for: "test@x:/y"))
     }
 }

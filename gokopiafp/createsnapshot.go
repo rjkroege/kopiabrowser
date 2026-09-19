@@ -65,6 +65,57 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 	// duration of the upload; release them once the snapshot is done.
 	defer os.RemoveAll(ov.StageDir) //nolint:errcheck
 
+	// prompts/091: a domain scoped to a subtree of source (st.GetMeta("subpath"),
+	// set at repo.open) commits into the *same shared lineage* as every other
+	// domain of source, not an independent one — so its own overlay (rooted at
+	// the subpath, from BuildOverlay above) must be grafted back into the
+	// source's current whole tree before upload, not uploaded on its own.
+	// "Current" is re-fetched fresh here, not st's own possibly-stale
+	// baseManifest, because a sibling slice may have committed since this
+	// session last synced (Task 4's mechanism writeup).
+	uploadRoot := root
+
+	subpath := st.GetMeta("subpath")
+	if subpath != "" {
+		rootDir, ok := root.(*overlayDir)
+		if !ok {
+			return SnapshotResult{}, errors.New("subpath splice: BuildOverlay returned an unexpected root type")
+		}
+
+		// A sibling slice may be a different process whose commit neither
+		// handle here has seen: refresh both, or "current" is stale and the
+		// splice's reads of the sibling's freshly written directories through
+		// the upload handle fail with "object not found" (prompts/092).
+		if rerr := r.read.Refresh(ctx); rerr != nil {
+			return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle before subpath splice")
+		}
+
+		if rerr := r.upload.Refresh(ctx); rerr != nil {
+			return SnapshotResult{}, errors.Wrap(rerr, "refreshing upload handle before subpath splice")
+		}
+
+		current, cerr := r.LatestSnapshot(ctx, source)
+		if cerr != nil {
+			return SnapshotResult{}, errors.Wrap(cerr, "resolving current source root for subpath splice")
+		}
+
+		// Invariant (prompts/092): refuse — before uploading anything — a slice
+		// whose store root is the whole source's root object (see
+		// CheckSliceRootNotWholeSource). Not a heuristic on contents.
+		if rootRec, ok := st.Get(store.RootID); ok {
+			if ierr := CheckSliceRootNotWholeSource(ctx, r, parentManifest, rootRec.Base, subpath); ierr != nil {
+				return SnapshotResult{}, ierr
+			}
+		}
+
+		spliced, serr := buildSpliceRoot(ctx, rootDir.ov, current.RootEntry, subpath, root)
+		if serr != nil {
+			return SnapshotResult{}, errors.Wrap(serr, "splicing subpath into shared lineage")
+		}
+
+		uploadRoot = spliced
+	}
+
 	if afterOverlayHook != nil {
 		afterOverlayHook()
 	}
@@ -82,7 +133,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 
 			u := upload.NewUploader(w)
 
-			man, perr = u.Upload(ctx, root, policyTree, si)
+			man, perr = u.Upload(ctx, uploadRoot, policyTree, si)
 			if perr != nil {
 				return errors.Wrap(perr, "uploading")
 			}
@@ -117,7 +168,26 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, err
 	}
 
-	skipped, err := r.commitSnapshotToStore(ctx, st, man, ov.Captured)
+	manRootJSON, err := EncodeDirEntry(man.RootEntry)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+
+	// storeRootJSON is what this domain's own store.RootID should now hold as
+	// its Base — for a subpath domain that's the subpath's own subtree
+	// *within* the just-uploaded (whole-source) manifest, not the manifest's
+	// raw root, matching hydrate's same convention (session.go's opRepoOpen).
+	// Resolved through the upload handle: it already has the new content: the
+	// read handle hasn't refreshed yet at this point.
+	storeRootJSON := manRootJSON
+	if subpath != "" {
+		storeRootJSON, err = descendPathWith(ctx, r.upload, manRootJSON, subpath)
+		if err != nil {
+			return SnapshotResult{}, errors.Wrap(err, "resolving subpath within freshly uploaded manifest")
+		}
+	}
+
+	skipped, err := r.commitSnapshotToStore(ctx, st, man, storeRootJSON, ov.Captured)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -142,17 +212,12 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		Expired:     expired,
 	})
 
-	rootJSON, err := EncodeDirEntry(man.RootEntry)
-	if err != nil {
-		return SnapshotResult{}, err
-	}
-
 	return SnapshotResult{
 		Manifest: ManifestInfo{
 			ID:        string(man.ID),
 			Source:    man.Source.String(),
 			StartTime: man.StartTime.ToTime(),
-			RootEntry: rootJSON,
+			RootEntry: storeRootJSON,
 		},
 		Counters: *ov.Counters,
 		Expired:  expired,
@@ -218,15 +283,15 @@ func logCommitSkip(st *store.Store, rec store.Record, reason string, siblings ma
 // inconsistency) aborts the commit: a straggler must never poison the whole
 // batch, or one file added as the snapshot starts leaves every pending item
 // dirty forever (the stuck-badge bug).
-func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, captured map[string]uint64) (int, error) {
+// rootJSON is the DirEntry this domain's own store.RootID should be refreshed
+// against — the just-uploaded manifest's own root for a full-source domain,
+// or (prompts/091) that manifest's subpath subtree for a subpath-scoped one;
+// callers resolve this distinction (CreateSnapshot, above) since it depends
+// on st's "subpath" meta, which this function has no other reason to know.
+func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, rootJSON []byte, captured map[string]uint64) (int, error) {
 	modified := st.ModifiedRecords() // O(delta); parent chains resolve via point lookups
 
 	dirCache := map[string]map[string]json.RawMessage{} // itemID -> child name -> DirEntry JSON
-
-	rootJSON, err := EncodeDirEntry(man.RootEntry)
-	if err != nil {
-		return 0, err
-	}
 
 	// listChildren returns the new snapshot's listing of the directory *item*
 	// (resolved by walking item parent chains, so renames are followed).

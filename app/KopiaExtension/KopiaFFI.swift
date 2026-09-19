@@ -166,15 +166,21 @@ public struct RepoOpenArgs: Encodable {
     /// Pins the session to one historical manifest (prompts/054's "Restore
     /// from…") instead of the source's latest snapshot; requires readOnly.
     public var manifestID: String?
+    /// Scopes the domain to a subtree of source (prompts/091) instead of
+    /// the whole thing — a plain relative path, no leading slash. Mirrors
+    /// DomainConfig.subpath; source itself is always the unchanged, full
+    /// shared-lineage identity regardless of this field.
+    public var subpath: String?
 
     public init(configPath: String, password: String, source: String, stateDir: String, readOnly: Bool,
-               manifestID: String? = nil) {
+               manifestID: String? = nil, subpath: String? = nil) {
         self.configPath = configPath
         self.password = password
         self.source = source
         self.stateDir = stateDir
         self.readOnly = readOnly
         self.manifestID = manifestID
+        self.subpath = subpath
     }
 }
 
@@ -272,6 +278,34 @@ public struct RepoSourcesArgs: Encodable {
     public init(configPath: String, password: String) {
         self.configPath = configPath
         self.password = password
+    }
+}
+
+/// One immediate subdirectory of the browsed path (mirrors gokopiafp/session/
+/// ops.go's opSourceListDir dirOut) — prompts/091's subpath picker, listing
+/// one level at a time before any domain exists.
+public struct SourceDirEntryOut: Decodable, Identifiable {
+    public let name: String
+    public var id: String { name }
+}
+
+public struct SourceListDirResult: Decodable {
+    public let entries: [SourceDirEntryOut]
+}
+
+public struct SourceListDirArgs: Encodable {
+    public var configPath: String
+    public var password: String
+    public var source: String
+    /// Slash-separated path relative to source's root, no leading slash;
+    /// empty lists source's own top-level children.
+    public var path: String
+
+    public init(configPath: String, password: String, source: String, path: String = "") {
+        self.configPath = configPath
+        self.password = password
+        self.source = source
+        self.path = path
     }
 }
 

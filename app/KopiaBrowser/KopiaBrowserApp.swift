@@ -66,6 +66,8 @@ struct KopiaBrowserApp: App {
                     // DomainConfig entry behind — identifier-based match since
                     // --remove-domain-id takes a raw identifier, not a config.
                     DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != identifier })
+                    // prompts/091: mirror removeDomain(_:)'s state-dir cleanup too.
+                    Shared.removeStateDir(for: identifier)
                 }
             }
         }

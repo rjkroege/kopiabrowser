@@ -1,13 +1,22 @@
 ---
 id: 083
 title: "UI and system support to create a domain-slice for mounting purposes"
-status: backlog
+status: superseded
 priority: medium
 type: feature
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-09-15
 tags: [domain-model, fileprovider, performance, ui, scaling]
 ---
+
+**Superseded 2026-09-15 by
+[[091-subpath-domain-mounts-disjoint-slices-shallow-placeholder]].** All
+five open tasks below (A-E) are answered there: A (data model) resolved as
+`DomainConfig.subpath: String?`; B (Go/session-side scoping) bounded to
+091's Task 3; C (UI) given concrete shape in 091's Tasks 1/4; D (sizing
+guidance) folded in as 091's Task 6; E (overlap handling) resolved as
+disjoint-only. Left in place as historical record, not deleted — see 091
+for the current, actionable version of this work.
 
 ## Goal
 

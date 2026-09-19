@@ -326,6 +326,60 @@ func (m *Manager) opRepoSources(ctx context.Context, args json.RawMessage) []byt
 	return okResponse(map[string]any{"sources": out})
 }
 
+// opSourceListDir lists the immediate subdirectories of path within
+// source's latest snapshot — the subpath picker's (prompts/091) lazy,
+// one-level-at-a-time browsing primitive, used to choose a subpath to
+// mount as its own domain *before* that domain exists. Needs no open
+// session: like repo.sources, it opens its own throwaway repo handle and
+// closes it before returning. Directories only (the picker is choosing a
+// mount root); an empty path lists the source's top-level children.
+func (m *Manager) opSourceListDir(ctx context.Context, args json.RawMessage) []byte {
+	var a struct {
+		ConfigPath string `json:"configPath"`
+		Password   string `json:"password"`
+		Source     string `json:"source"`
+		Path       string `json:"path,omitempty"`
+	}
+
+	if err := json.Unmarshal(args, &a); err != nil {
+		return errResponse(CodeInvalidRequest, "decoding source.listDir args: %v", err)
+	}
+
+	if a.ConfigPath == "" || a.Password == "" || a.Source == "" {
+		return errResponse(CodeInvalidRequest, "source.listDir needs configPath, password and source")
+	}
+
+	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	if err != nil {
+		return errResponse(openErrorCode(err), "opening repository: %v", err)
+	}
+	defer r.Close(ctx) //nolint:errcheck
+
+	children, err := r.ListDirChildren(ctx, a.Source, a.Path)
+	if err != nil {
+		return errResponse(CodeOpFailed, "listing %q under %q: %v", a.Path, a.Source, err)
+	}
+
+	type dirOut struct {
+		Name string `json:"name"`
+	}
+
+	out := make([]dirOut, 0, len(children))
+
+	for _, childJSON := range children {
+		de, derr := gokopiafp.DecodeDirEntry(childJSON)
+		if derr != nil {
+			return errResponse(CodeOpFailed, "decoding child: %v", derr)
+		}
+
+		out = append(out, dirOut{Name: de.Name})
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+
+	return okResponse(map[string]any{"entries": out})
+}
+
 // availableSources returns the distinct snapshot sources (user@host:path) that
 // actually exist in the repository, sorted. Used purely for diagnostics when a
 // requested source has no snapshot, so the log can point at the real source

@@ -5,9 +5,78 @@ status: backlog
 priority: high
 type: feature
 created: 2026-08-07
-updated: 2026-09-04
+updated: 2026-09-19
 tags: [credentialstore, keychain, security, release]
 ---
+
+## Session handoff, 2026-09-19 (restart + install the pending update — read this first)
+
+Written so the user can restart the assistant (and, if wanted, the app) and
+pick up exactly where the 2026-09-18 session ended. This issue's own design
+below is untouched; the handoff lives here only because the user asked for
+it to be recorded in 013.
+
+**Code state.** Branch `evict-hierarchy-proposal` (not merged to `main`).
+Everything from the 091/092 work is committed in one commit (subject starts
+`092:`; `git log -1`). Nothing is left uncommitted except whatever you do next.
+
+**What "the update" is, and where it already is.** The update is the subpath
+fix set, and it is **already built and installed** — no install step is
+outstanding for the Debug flow:
+
+- `app/build/Debug/KopiaBrowser.app` was built 2026-09-18 21:11 (`make app`),
+  registered with LaunchServices (`lsregister -f -R -trusted`, never `-u`),
+  and launched. The `make test-swift-app` run right after also refreshed the
+  DerivedData copy (`~/Library/Developer/Xcode/DerivedData/KopiaBrowser-*/Build/Products/Debug`);
+  **both registered copies carry the new code**, so whichever one
+  LaunchServices resolves for `Provider.appex` is fine.
+- Contents: slices rebase onto their own subtree (`DescendVia`), the
+  subpath commit refreshes the read+upload handles before splicing, a
+  commit-only guard refuses a slice whose store root *is* the whole source's
+  root object (mounting is never refused), the full-source toggle ignores
+  slices (`fullSourceReadWriteDomain`), the `DomainRegistry` seam, and a
+  bordered "Unmount" button with a confirmation dialog in the picker, slice
+  rows placed under their source.
+- Live state at handoff: **no domains mounted**, `DomainConfig` is `[]`, no
+  `Provider.appex` running, only the KopiaBrowser UI app (pid changes per
+  launch). Repo `rjkroege@adaskin:/a` is clean (latest snapshot `kb02d0c2…`,
+  9.1TB, 0 whole-source copies) after the user's own cleanup.
+
+**After a restart, first steps** (in order):
+
+1. `git log -1 --stat` and `git status --short` to confirm the commit.
+2. `ps aux | grep -i -E "kopiabrowser|Provider.appex" | grep -v grep` —
+   expect only the UI app, no Provider. If the app isn't running:
+   `open app/build/Debug/KopiaBrowser.app`. If a rebuild is ever needed with
+   slices mounted, **unmount every slice first** (skill
+   `kopiabrowser-deployment` rules 1, 4 and 10); never `kill` a Provider.
+3. Live verification that has **not yet been done** (deployed, never tried
+   live): mount one slice from the picker. Expect the row under its source,
+   a visible "Unmount" button, and a confirmation dialog on click. Then
+   `ps aux | grep Provider.appex` to see which copy serves it, the log line
+   `opened domain <name>`, and `fileproviderctl dump` showing
+   `stream reset: no`. Read the picker/extension log lines with
+   `/usr/bin/log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser"'`
+   (bare `log` is shadowed on this machine).
+4. Read `prompts/092-improve-subpath-mounting-ui.md` (why it all happened,
+   incl. the still-open Finder-sidebar "Unmount" item) and the memory note
+   `project_092_subpath_lineage_corruption.md`.
+
+**If the intent is a *Release* install** (this issue's own subject): no
+Release build was made in this session. When wanted: check `ps aux` first,
+quit the running Debug app gracefully (Cmd-Q or `osascript -e 'tell
+application id "org.liqui.kopiabrowser" to quit'`), `make release`, then
+`open app/build/Release/KopiaBrowser.app --args --reload-domains` — a reload,
+not a fresh install, because Debug and Release share bundle IDs and the App
+Group (skill rule 8). Verify with `fileproviderctl dump` (rule 5). Note that
+013 Task A.0 (relax `.completeFileProtection`) is still not done and still
+the top item in this issue.
+
+**Also filed this session:** 093 (Go fixture-count tests broken by Swift
+tests writing snapshots) and 094 (`EnumeratorTests` batch-size test fails).
+Open coverage gap: extension framework 72.4% and Go total 73.7% vs the 80%
+"logic only" bar the user set — needs seams (XPC, `performAction`,
+scripting hooks, `cmd/` mains); `DomainModel` 80.9% and Go core 86.1% are done.
 
 ## Goal
 

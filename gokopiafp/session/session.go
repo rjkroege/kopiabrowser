@@ -95,8 +95,15 @@ type Session struct {
 	// manifest and never changes again, so it skips rebaseToLatest and the
 	// external-change poll entirely — there is nothing to fast-forward onto.
 	pinnedManifest string
-	deb            *debouncer
-	emit           func(kind string, fields map[string]any)
+	// subpath is non-empty for a domain scoped to a subtree of source
+	// (prompts/091) rather than the whole thing — set once at open, never
+	// changes for the session's lifetime. source's own snapshot lineage is
+	// unaffected: subpath only changes what this domain's store hydrates as
+	// its own root and, at commit time, where its overlay gets spliced back
+	// into the shared lineage's current tree (createsnapshot.go).
+	subpath string
+	deb     *debouncer
+	emit    func(kind string, fields map[string]any)
 
 	// prefetch is the prompts/018-prefetch-cache.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
@@ -520,6 +527,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.opRepoValidate(ctx, req.Args)
 	case "repo.sources":
 		return m.opRepoSources(ctx, req.Args)
+	case "source.listDir":
+		return m.opSourceListDir(ctx, req.Args)
 	case "repo.open":
 		return m.opRepoOpen(ctx, req.Args)
 	case "repo.close":
@@ -714,6 +723,10 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		// ManifestID pins the session to one historical manifest ("Restore
 		// from…", prompts/054) instead of the source's latest snapshot.
 		ManifestID string `json:"manifestID,omitempty"`
+		// Subpath scopes this domain to a subtree of source (prompts/091)
+		// instead of the whole thing — a plain relative path, no leading
+		// slash. Empty means "full source," matching every domain today.
+		Subpath string `json:"subpath,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil {
@@ -747,6 +760,14 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	logColdStart(st)
 
+	// prompts/091: persisted alongside baseManifest so CreateSnapshot
+	// (createsnapshot.go), which receives only *store.Store and has no
+	// access to this Session, can tell a subpath-scoped domain apart from a
+	// full-source one at commit time. Set unconditionally on every open
+	// (not just first hydrate) since it's cheap and keeps the store's
+	// on-disk value in sync with whatever this open actually requested.
+	st.SetMeta("subpath", a.Subpath)
+
 	// A previous run may have left a snapshot staging dir (hard links pinning
 	// frozen content) if it was killed mid-upload; no snapshot is running at
 	// open, so any staging is stale — reclaim it.
@@ -766,7 +787,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "opening prefetch cache: %v", err)
 	}
 
-	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, pinnedManifest: a.ManifestID, prefetch: pf}
+	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, pinnedManifest: a.ManifestID, subpath: a.Subpath, prefetch: pf}
 	s.emit = m.emit
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(defaultQuietPeriod, defaultMaxLatency, s.doSnapshot)
@@ -790,7 +811,27 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 			return errResponse(CodeOpFailed, "no snapshot to hydrate from: %v", ierr)
 		}
 
-		if herr := st.Hydrate(info.RootEntry, info.ID, info.StartTime); herr != nil {
+		rootEntry := info.RootEntry
+
+		// prompts/091: a subpath-scoped domain hydrates its store root from
+		// the subtree at Subpath within the resolved manifest's root, not
+		// the manifest's own root — the domain's local view (enumeration,
+		// put-back path walks) is then rooted exactly as if Subpath were
+		// its own top-level source, same as every full-source domain
+		// today. The manifest's true root — and source's single shared
+		// lineage — is untouched by this; only this domain's own local
+		// hydration point differs.
+		if a.Subpath != "" {
+			descended, derr := r.DescendPath(ctx, info.RootEntry, a.Subpath)
+			if derr != nil {
+				s.close(ctx)
+				return errResponse(CodeOpFailed, "resolving subpath %q: %v", a.Subpath, derr)
+			}
+
+			rootEntry = descended
+		}
+
+		if herr := st.Hydrate(rootEntry, info.ID, info.StartTime); herr != nil {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
 		}

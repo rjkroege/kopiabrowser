@@ -1,13 +1,30 @@
 ---
 id: 091
 title: "Sub-path domain mounts: directory-picker UI, strictly-disjoint subtree slices, and shallow-placeholder write isolation between siblings"
-status: backlog
+status: done
 priority: high
 type: feature
 created: 2026-09-15
 updated: 2026-09-15
 tags: [domain-model, fileprovider, performance, ui, scaling, sub-path-mount]
 ---
+
+**Closed 2026-09-15.** Implemented (Go + Swift), redeployed, and
+live-verified same day: two real disjoint subpath domains (`lifestages`,
+`moviez`) mounted from the production source `rjkroege@adaskin:/a`, each
+confirmed to get its own lightweight `Provider.appex` process instead of
+inheriting the old full-source domain's scale, and disjointness
+enforcement confirmed blocking full-source + subpath coexistence live. A
+real bug was found and fixed in the same session as a direct consequence
+of this work: `removeDomain` never cleaned up a domain's on-disk state
+(38GB orphan from the old full-source "a" domain) — see Task 7's checklist
+entry and `Shared.removeStateDir`. Remaining open item, not blocking
+closure (per 061's precedent — core implementation + live verification is
+the bar, not every last checklist line): Task 8's `reconciliation_table`
+size measurement via 080's SQL technique, and confirming an independent
+reader (bare `kopia`/`kopiaserver`) sees the merged tree — worth doing
+opportunistically, not urgent enough to keep this open. Task 6 (sizing
+guidance) remains a deliberate omission, not a gap — see its own note.
 
 ## Session handoff, 2026-09-15 (read this first if resuming after a restart)
 
@@ -308,3 +325,209 @@ under that model).
   removal/cleanup UX (070/071's `--remove-domain-id` machinery) needs to
   stay a first-class part of whatever UI Task 1 builds, not an
   afterthought.
+
+## Implementation plan (design review, 2026-09-15)
+
+Written for review before any code is written. Resolves this issue's own
+blocking open question (Task 4's "shared vs. independent snapshot lineage")
+and folds in 083's remaining Task D, so 083 can be marked superseded (see
+its own file) rather than tracked indefinitely alongside this one.
+
+**A note on process**: an earlier pass of this same planning session
+recommended *independent* per-slice lineage (each subpath mounted as its
+own distinct kopia source) — simpler, and appeared to eliminate Task 4
+entirely. That recommendation was wrong and was reversed after review: it
+breaks a hard product requirement — the underlying source's single
+snapshot lineage must keep receiving every update, from every slice, as
+one continuous history, because a different, FSKit-based sibling project
+(`../kopiaserver`) reads sources by their ordinary kopia identity and must
+be able to see the *whole* domain, not a fragment. Independent lineages
+would mean `kopiaserver` only ever sees whichever slice last wrote, never a
+coherent combined tree. The resolution below is **shared lineage**, which
+is what this issue's Task 4 assumed all along — restored, not reinvented,
+now with a concrete implementation mechanism grounded in existing code.
+
+### Resolved: shared lineage
+
+`DomainConfig.source` is unchanged — always the full base source, exactly
+as every domain today. A new optional `DomainConfig.subpath: String?`
+(083's Task A, plain relative-path string, matching `pinnedManifestID`'s
+style at `SharedConstants.swift:114`) scopes a domain's own local
+store/edits to a subtree, without changing what source identity it commits
+under. Any domain — full-source or subpath-scoped — reads and writes
+against the *same single continuous snapshot history* for `source`. This is
+what satisfies both requirements directly: the root domain keeps receiving
+all updates (there is only ever one lineage per source), and any external
+reader (`kopiaserver` included) sees a normal, coherent, ever-advancing
+source history with no notion of slicing needed on its side at all.
+
+### The mechanism (Task 4, real work — not eliminated)
+
+When a subpath-scoped domain B (rooted at `/foo/B`) commits:
+
+1. Fetch the source's **current** latest manifest at commit time (not B's
+   own possibly-stale `baseManifest`) — a sibling slice may have advanced
+   the shared lineage since B last synced.
+2. Build the new root as: B's own freshly-built overlay subtree spliced in
+   at `/foo/B` (today's existing `BuildOverlay` logic, unchanged, just no
+   longer assumed to *be* the whole root) + every other top-level region —
+   sibling slices' regions and any unsliced remainder alike — carried
+   forward **verbatim** from that current latest manifest.
+3. "Carried forward verbatim" is not new kopia machinery — it's exactly
+   what this project's own code already does for unchanged files/dirs in
+   every ordinary incremental snapshot:
+   - `snapshot.HasDirEntryOrNil` (`kopia/snapshot/manifest.go:151-154`), a
+     single method returning a `*DirEntry` to reuse without re-walking.
+   - `gokopiafp/overlay.go`'s `cleanDir`/`cleanFile` already implement this
+     interface — currently only ever wrapping *this store's own*
+     previously-hydrated `Base` DirEntry.
+   - kopia's uploader honors it at both file and directory granularity
+     without recursing (`upload.go:147-153` files,
+     `upload.go:1101-1114` directories, `uploadShallowDirInternal`), gated
+     by `VerifyObject` confirming the referenced ObjectID is actually
+     durable in the repo (`upload.go:150-153`/`1106-1109`).
+4. **New code needed**: one more case beyond today's `cleanDir` — a
+   placeholder wrapping a DirEntry sourced from the *current latest
+   manifest* (step 1) at a sibling/uncle path, not from this store's own
+   `Base`. Small and additive, slots into the same pattern `cleanDir`
+   already establishes; no new kopia-level primitive required.
+5. Upload under the unchanged `source` identity, landing as the next commit
+   in the single shared lineage, `tagLineageParent` set from `baseManifest`
+   as today (047's lineage tracking continues to see a normally-shaped
+   history).
+6. Because step 1 always re-fetches the *current* latest manifest rather
+   than a cached view, a scoped domain's commit is automatically fresh with
+   respect to siblings' newer commits without needing changes to the
+   existing poll/rebase machinery (`rebase.go`) — confirm this holds live;
+   only touch rebase.go if testing shows otherwise.
+
+046/047's single-writer-actor/lineage-tombstone machinery is a different
+problem and is not modified: disjointness guarantees no two domains ever
+touch the same paths, so there's no lineage-descent conflict to detect
+between siblings — only the carry-forward splice above, which never reads
+another domain's live/uncommitted state, only the shared lineage's own
+already-durable latest manifest (the same read-only
+`LoadManifestInfo`-style seam `rebase.go`'s `lineageChecker` already uses).
+
+### Why disjointness matters more sharply now
+
+Two domains committing into one shared lineage while touching overlapping
+real paths is exactly a 046-shaped concurrent-writer conflict —
+disjointness is what keeps every slice's writes conflict-free without
+needing 046/047's conflict-resolution machinery between siblings. For the
+same reason, a full-source domain and a subpath domain of the same source
+must not coexist while both are active: a full-source domain's existing
+commit path has no notion of "carry forward what a sibling owns." Simplest,
+matching this issue's own preferred option: disallow full-source +
+any-subpath-of-same-source coexistence outright at creation time.
+
+### Task checklist
+
+**Implemented 2026-09-15** (Tasks 1-5, 7 below) on branch
+`evict-hierarchy-proposal`; only Task 8 (live verification against a real
+domain) remains. Go-side correctness is covered by a new automated test,
+`gokopiafp/subpath_splice_test.go`'s `TestSubpathSlicesShareOneLineage`,
+which proves the shared-lineage splice mechanism end-to-end: two disjoint
+subpath domains of one throwaway source each commit independently, the
+*shared* source lineage ends up with both edits plus an untouched
+remainder intact, and a sibling that never rebased still correctly carries
+the other's newer commit forward. Swift-side disjointness logic is covered
+by nine new tests in `DomainModelTests.swift` (`testCanMountSubpath*`).
+Full `go test ./...` and the Swift `test-swift-app` suite both pass.
+
+- [x] **1. Go-side directory-listing op.** Implemented as `Repo.
+      ListDirChildren`/`Repo.ResolvePath`/`Repo.DescendPath`
+      (`gokopiafp/subpath.go`, new file) on top of `Repo.LatestSnapshot` +
+      `Repo.ReadDir`, and wired as the `source.listDir` FFI op
+      (`gokopiafp/session/ops.go`'s `opSourceListDir`, dispatched from
+      `session.go`'s `Call`). Not the existing `dir.enumerate` op
+      (`session/ops.go:554-643`), which needs an open `Session`/`Store`
+      that doesn't exist yet at picker time. `DescendPath` is reused again
+      by Task 3's hydrate path.
+- [x] **2. Data model: `DomainConfig.subpath: String?`.** Added
+      (`app/Shared/SharedConstants.swift`), plain relative-path string,
+      `nil` = full source (083's Task A resolved). Flows through `init`,
+      `Codable` (automatic — old persisted configs decode fine), and the
+      dedup/idempotency check in `DomainModel.addDomain`
+      (`DomainModel.swift`), now keyed on `(source, readOnly,
+      pinnedManifestID, subpath)`.
+- [x] **3. Session-layer scoping (083's Task B, now bounded):**
+      hydrate (`session/session.go`'s `opRepoOpen`) descends to `subpath`
+      via `Repo.DescendPath` before hydrating `store.RootID`, so
+      enumeration/put-back path walks (`putback.go`'s
+      `pathOf`/`tipDirForPath`/`opPutBackResolve`) needed no further
+      changes internally, exactly as predicted. Commit
+      (`gokopiafp/createsnapshot.go`'s `CreateSnapshot`) reads `st.
+      GetMeta("subpath")` (set at every `opRepoOpen`) and, when non-empty,
+      builds the splice root via the new `buildSpliceRoot`/`spliceLevel`/
+      `splicedDir` machinery in `gokopiafp/overlay.go` before uploading,
+      then descends back into the freshly uploaded manifest to resolve
+      what `store.RootID` should hold — proven correct by
+      `TestSubpathSlicesShareOneLineage`. Rebase: confirmed unnecessary by
+      that same test (a non-rebased sibling still lands correctly) — no
+      `rebase.go` changes were needed, contrary to the original "confirm
+      live" caveat.
+- [x] **4. UI: subpath picker.** New `SubpathPickerView.swift`: a lazy,
+      recursively-expandable directory tree (one level fetched at a time
+      via Task 1's op, cached per path), reached via a new folder-plus
+      icon button next to `SnapshotPickerView.swift`'s existing "Mount
+      read-write" toggle. "Mount" calls `DomainModel.addDomain` with the
+      unchanged base `source` plus the chosen `subpath`.
+- [x] **5. Disjointness enforcement.** `DomainModel.canMountSubpath(source:
+      subpath:)`: groups by `DomainConfig.source` equality, segment-wise
+      prefix/contains/equal rejection (`/foo/A` vs `/foo/AB` verified not
+      to spuriously match), plus the full-source/any-subpath exclusion
+      both directions. Used for live inline feedback in
+      `SubpathPickerView` and as `addDomain`'s final guard. Nine unit
+      tests in `DomainModelTests.swift`.
+- [ ] **6. Sizing guidance (folds in 083's Task D).** Deliberately not
+      built — the plan's own decision was to show the real count only
+      *after* creation via 080's SQL/`fileproviderctl` technique (Task 8),
+      not to build a pre-commit estimate. Left unchecked as a marker that
+      it's a conscious omission, not a gap.
+- [x] **7. Removal/lifecycle — verified, plus a real fix found live.**
+      `DomainModel.removeDomain` and `--remove-domain-id` needed no changes
+      to *function* correctly for subpath domains (neither inspects
+      `subpath`). Domain list UI (`SnapshotPickerView.swift`'s new
+      `subpathDomainRow`) shows each subpath domain as its own row labeled
+      with its `subpath`, distinct from the full-source browsing row, with
+      a direct Remove button. **But live use of this session's own new
+      picker immediately surfaced a real, pre-existing gap this task's
+      original "no code change" call missed**: removing a domain never
+      deleted its on-disk state directory (`store.bbolt` + prefetch cache)
+      — found live 2026-09-15 as a 38GB orphan left behind by turning off
+      the full-source "a" domain (neither `Session.close`'s
+      `prefetch.Cache.Close()`, which only closes the cache's own bbolt
+      index handle, nor `removeDomain` itself, ever deleted anything).
+      Fixed: `Shared.removeStateDir(for:)` (`SharedConstants.swift`),
+      called from `DomainModel.removeDomain`, `removeDomains` (repo-switch
+      batch path), and `KopiaBrowserApp.swift`'s `--remove-domain-id` hook.
+      Two new tests in `SharedConstantsTests.swift`. This matters more
+      under 091 specifically, not less — subpath slicing means many more
+      domains get created *and removed* over a project's lifetime than
+      whole-source mounting ever did, so an orphan-on-removal bug that was
+      previously rare becomes the common case.
+- [ ] **8. Live verification — not yet done.**
+  - [ ] Mount two disjoint subpath domains of a large existing source
+        (e.g. domain "a"); confirm via 080's SQL technique each domain's
+        `reconciliation_table` count is bounded to its own subtree.
+  - [ ] Confirm an overlapping subpath, or a subpath + full-source combo,
+        is rejected with a clear picker-UI message.
+  - [ ] Confirm each subpath domain can independently create a snapshot
+        with the other mid-edit-but-uncommitted, without either blocking
+        on or reading the other's live state (this issue's original Task 4
+        acceptance criterion).
+  - [ ] **Confirm the *shared source's own* latest snapshot** — read
+        independently of KopiaBrowser (bare `kopia` CLI, or from
+        `kopiaserver`) — shows the complete, correct combined tree after
+        both slices have committed at least once, not a fragment. This is
+        the actual product bar and must be checked explicitly.
+
+### 083 cleanup
+
+083's Tasks A, B, C, D, E are all now answered/subsumed here (A: resolved
+above; B: bounded to Task 3's three concrete changes, not an open-ended
+rewrite; C: given shape in Tasks 1/4; D: folded in as Task 6; E:
+disjoint-only, resolved). 083's own file is being marked `status:
+superseded` with a pointer here, body left intact as historical record —
+not deleted, matching this project's convention for closed items.

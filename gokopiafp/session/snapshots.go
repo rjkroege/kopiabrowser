@@ -260,7 +260,20 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 		}
 	}
 
-	res, err := gokopiafp.Rebase(ctx, s.repo, s.st, latest.RootEntry, latest.ID, latest.StartTime)
+	// A subpath domain's store root is the subtree at s.subpath, not the
+	// manifest's whole-source root (prompts/091). Rebasing onto the full root
+	// re-rooted the slice onto the entire source, and the next commit then
+	// spliced that whole tree in at /<subpath> (prompts/092).
+	newRoot := latest.RootEntry
+
+	if s.subpath != "" {
+		newRoot, err = gokopiafp.DescendVia(ctx, s.repo, latest.RootEntry, s.subpath)
+		if err != nil {
+			return errors.Wrapf(err, "resolving subpath %q in latest manifest %q", s.subpath, latest.ID)
+		}
+	}
+
+	res, err := gokopiafp.Rebase(ctx, s.repo, s.st, newRoot, latest.ID, latest.StartTime)
 	if err != nil {
 		return err
 	}

@@ -27,7 +27,17 @@ struct SnapshotPickerView: View {
         /// picker offers a distinct icon and a direct "Put Back…" instead of
         /// the usual mount toggles.
         var isFile: Bool = false
-        var id: String { source }
+        /// prompts/091: non-nil identifies this row as one subpath-scoped
+        /// domain of `source`, shown as its own distinguishable row rather
+        /// than collapsed into the full-source browsing row below (which
+        /// always has subpath == nil) — a source can have any number of
+        /// disjoint subpath domains alongside, or instead of, a full-source
+        /// one.
+        var subpath: String?
+
+        /// source alone is no longer unique once a source can have several
+        /// subpath domains — distinguish each row by its subpath too.
+        var id: String { subpath.map { "\(source)\u{0}\($0)" } ?? source }
 
         var displayName: String {
             config?.displayName ?? SnapshotPickerView.defaultMountName(for: source)
@@ -36,6 +46,13 @@ struct SnapshotPickerView: View {
 
     @State private var searchText = ""
     @State private var expanded: Set<String> = []
+
+    /// The row the "Mount subpath…" button was clicked on (prompts/091);
+    /// non-nil presents SubpathPickerView as a sheet scoped to that source.
+    @State private var subpathPickerRow: PickerSource?
+
+    /// The slice whose "Unmount" was clicked and awaits confirmation (prompts/092).
+    @State private var sliceToUnmount: DomainConfig?
 
     /// All sources found in the connected repository, fetched once via
     /// DomainModel.listSources — the discovery half of the picker (rows for
@@ -63,6 +80,7 @@ struct SnapshotPickerView: View {
 
     private var pickerSources: [PickerSource] {
         var bySource: [String: PickerSource] = [:]
+        var subpathRows: [PickerSource] = []
 
         for src in repoSources {
             bySource[src.source] = PickerSource(source: src.source, config: nil, isFile: src.isFile)
@@ -73,10 +91,38 @@ struct SnapshotPickerView: View {
             // preserve repoSources' answer if both exist rather than
             // silently defaulting to false.
             let isFile = bySource[cfg.source]?.isFile ?? false
-            bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg, isFile: isFile)
+
+            if let subpath = cfg.subpath {
+                // prompts/091: a distinct row, never merged into the
+                // full-source browsing row (below) — multiple subpath
+                // domains of one source must all stay individually visible
+                // and individually removable.
+                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile, subpath: subpath))
+            } else {
+                bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg, isFile: isFile)
+            }
         }
 
-        return bySource.values.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        // prompts/092: each slice renders directly under its own source row
+        // (not sorted by name among all sources, where a just-mounted slice
+        // could sit hundreds of rows away from the source it belongs to).
+        let sourceRows = bySource.values.sorted {
+            $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
+        }
+        var slicesBySource: [String: [PickerSource]] = [:]
+        for slice in subpathRows { slicesBySource[slice.source, default: []].append(slice) }
+
+        var ordered: [PickerSource] = []
+        for row in sourceRows {
+            ordered.append(row)
+            ordered.append(contentsOf: (slicesBySource.removeValue(forKey: row.source) ?? []).sorted {
+                ($0.subpath ?? "").localizedStandardCompare($1.subpath ?? "") == .orderedAscending
+            })
+        }
+        // Slices whose source isn't listed (e.g. the source listing failed) still show.
+        ordered.append(contentsOf: slicesBySource.values.flatMap { $0 })
+
+        return ordered
     }
 
     var body: some View {
@@ -85,9 +131,13 @@ struct SnapshotPickerView: View {
 
             List {
                 ForEach(filteredSources) { row in
-                    sourceRow(row)
-                    if isExpanded(row.id) {
-                        snapshotRows(for: row)
+                    if row.subpath != nil {
+                        subpathDomainRow(row)
+                    } else {
+                        sourceRow(row)
+                        if isExpanded(row.id) {
+                            snapshotRows(for: row)
+                        }
                     }
                 }
             }
@@ -136,6 +186,20 @@ struct SnapshotPickerView: View {
         .background(Color.white)
         .task(id: model.hasRepository) {
             if model.hasRepository { await loadSources() }
+        }
+        .confirmationDialog(
+            "Unmount “\(sliceToUnmount?.displayName ?? "")”?",
+            isPresented: Binding(get: { sliceToUnmount != nil }, set: { if !$0 { sliceToUnmount = nil } }),
+            titleVisibility: .visible,
+            presenting: sliceToUnmount
+        ) { config in
+            Button("Unmount", role: .destructive) { model.removeDomain(config) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Pending edits are saved to the repository first. The files in the repository are not deleted.")
+        }
+        .sheet(item: $subpathPickerRow) { row in
+            SubpathPickerView(model: model, source: row.source, sourceDisplayName: row.displayName)
         }
     }
 
@@ -277,8 +341,47 @@ struct SnapshotPickerView: View {
                 Toggle("Mount read-write", isOn: readWriteBinding(row))
                     .toggleStyle(.switch)
                     .labelsHidden()
+                // prompts/091: a second path for "mount something from this
+                // source" that scopes to a subpath instead of the whole
+                // thing — stands alongside the all-or-nothing toggle above,
+                // doesn't replace it.
+                Button {
+                    subpathPickerRow = row
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .buttonStyle(.plain)
+                .help("Mount a subpath of this source as its own domain")
             }
         }
+        .padding(.vertical, 2)
+    }
+
+    /// A subpath-scoped domain (prompts/091), rendered distinctly from the
+    /// full-source browsing row above it — shows which subpath it's scoped
+    /// to (083's original ask: tell several slices of one source apart) and
+    /// offers direct removal, ghost-domain lifecycle discipline (083's
+    /// closing note) staying as first-class here as it is for any domain.
+    private func subpathDomainRow(_ row: PickerSource) -> some View {
+        HStack {
+            Image(systemName: "folder.fill")
+                .foregroundStyle(.secondary)
+                .frame(width: 12)
+            VStack(alignment: .leading) {
+                HStack(spacing: 4) {
+                    Text(row.displayName).bold()
+                    Text("subpath").italic().font(.caption2).foregroundStyle(.secondary)
+                }
+                Text("\(row.source) → \(row.subpath ?? "")").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Unmount", role: .destructive) {
+                sliceToUnmount = row.config
+            }
+            .buttonStyle(.bordered)
+            .help("Unmount this subpath (edits are saved first; repository files are not deleted)")
+        }
+        .padding(.leading, 20)
         .padding(.vertical, 2)
     }
 
@@ -302,17 +405,15 @@ struct SnapshotPickerView: View {
         .padding(.vertical, 2)
     }
 
-    /// True when a read-write (non-pinned) domain already exists for this
-    /// source; toggling adds or removes it via DomainModel.
+    /// True when a read-write (non-pinned) FULL-source domain already exists for
+    /// this source (subpath slices don't count); toggling adds or removes it via DomainModel.
     private func readWriteBinding(_ row: PickerSource) -> Binding<Bool> {
         Binding(
-            get: { model.domains.contains { $0.source == row.source && !$0.readOnly && $0.pinnedManifestID == nil } },
+            get: { model.fullSourceReadWriteDomain(for: row.source) != nil },
             set: { isOn in
                 if isOn {
                     model.addDomain(displayName: mountNameBinding(row).wrappedValue, source: row.source, readOnly: false)
-                } else if let existing = model.domains.first(where: {
-                    $0.source == row.source && !$0.readOnly && $0.pinnedManifestID == nil
-                }) {
+                } else if let existing = model.fullSourceReadWriteDomain(for: row.source) {
                     model.removeDomain(existing)
                 }
             })

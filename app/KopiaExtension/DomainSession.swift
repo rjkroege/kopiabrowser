@@ -109,7 +109,8 @@ final class DomainSession {
                 source: config.source,
                 stateDir: stateDir.path,
                 readOnly: config.readOnly,
-                manifestID: config.pinnedManifestID))
+                manifestID: config.pinnedManifestID,
+                subpath: config.subpath))
         } catch {
             // Log the underlying open failure (bad password, unreachable
             // backend, unregistered storage type, …) to our subsystem so

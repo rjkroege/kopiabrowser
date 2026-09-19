@@ -12,6 +12,7 @@
 		AB0000000000000000000303 /* DomainModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000103; };
 		AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011D; };
 		AB0000000000000000000B31 /* PutBackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B01; };
+		AB0000000000000000000B34 /* SubpathPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B04; };
 		AB0000000000000000000B33 /* FileRootedPutBack.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B03; };
 		AB0000000000000000000B32 /* PutBackViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B02; };
 		AB0000000000000000000326 /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
@@ -114,6 +115,7 @@
 		AB000000000000000000011D /* SnapshotPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotPickerView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B01 /* PutBackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B03 /* FileRootedPutBack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileRootedPutBack.swift; sourceTree = "<group>"; };
+		AB0000000000000000000B04 /* SubpathPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubpathPickerView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B02 /* PutBackViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackViewTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000104 /* CredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStore.swift; sourceTree = "<group>"; };
 		AB0000000000000000000105 /* KopiaBrowser.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = KopiaBrowser.entitlements; sourceTree = "<group>"; };
@@ -214,6 +216,7 @@
 				AB000000000000000000011D /* SnapshotPickerView.swift */,
 				AB0000000000000000000B01 /* PutBackView.swift */,
 				AB0000000000000000000B03 /* FileRootedPutBack.swift */,
+				AB0000000000000000000B04 /* SubpathPickerView.swift */,
 				AB0000000000000000000111 /* Assets.xcassets */,
 				AB0000000000000000000105 /* KopiaBrowser.entitlements */,
 			);
@@ -455,6 +458,7 @@
 				AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */,
 				AB0000000000000000000B31 /* PutBackView.swift in Sources */,
 				AB0000000000000000000B33 /* FileRootedPutBack.swift in Sources */,
+				AB0000000000000000000B34 /* SubpathPickerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

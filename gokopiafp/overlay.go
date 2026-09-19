@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -586,3 +587,152 @@ var (
 	_ fs.Directory              = (*overlayDir)(nil)
 	_ snapshot.HasDirEntryOrNil = (*overlayDir)(nil)
 )
+
+// ---------------------------------------------------- subpath splice (091)
+
+// splicedDir represents a directory identical to base except that its
+// child named childName is replaced by replacement — prompts/091's Task 4
+// shallow-placeholder mechanism, grafting a subpath-scoped domain's own
+// freshly built overlay subtree back into the shared lineage's *current*
+// tree at commit time, without touching any other child. Every other child
+// of base is served as an unmodified clean placeholder (entryForBase),
+// read lazily from the repo only if the uploader ever actually needs to
+// recurse into it — which kopia's own short-circuit means it never does
+// for an untouched subtree (cleanDir/cleanFile/cleanSymlink all implement
+// HasDirEntryOrNil).
+type splicedDir struct {
+	ov          *overlay
+	base        *snapshot.DirEntry // the directory being patched, from the shared lineage's current manifest
+	childName   string
+	replacement fs.Entry
+}
+
+func (d *splicedDir) Name() string       { return d.base.Name }
+func (d *splicedDir) Size() int64        { return 0 }
+func (d *splicedDir) ModTime() time.Time { return d.base.ModTime.ToTime() }
+func (d *splicedDir) IsDir() bool        { return true }
+func (d *splicedDir) Sys() any           { return nil }
+
+func (d *splicedDir) Mode() os.FileMode {
+	return os.FileMode(d.base.Permissions) | os.ModeDir //nolint:gosec
+}
+
+func (d *splicedDir) Owner() fs.OwnerInfo {
+	return fs.OwnerInfo{UserID: d.base.UserID, GroupID: d.base.GroupID}
+}
+
+func (d *splicedDir) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
+func (d *splicedDir) LocalFilesystemPath() string { return "" }
+func (d *splicedDir) Close()                      {}
+
+// DirEntryOrNil always forces the uploader to recurse: this directory's
+// content genuinely differs from base's own stored DirEntry (one child is
+// replaced), so base's ObjectID must never be reused verbatim for it.
+func (d *splicedDir) DirEntryOrNil(_ context.Context) (*snapshot.DirEntry, error) {
+	return nil, nil
+}
+
+func (d *splicedDir) SupportsMultipleIterations() bool { return true }
+
+func (d *splicedDir) Child(ctx context.Context, name string) (fs.Entry, error) {
+	return fs.IterateEntriesAndFindChild(ctx, d, name) //nolint:wrapcheck
+}
+
+func (d *splicedDir) Iterate(ctx context.Context) (fs.DirectoryIterator, error) {
+	baseJSON, err := EncodeDirEntry(d.base)
+	if err != nil {
+		return nil, err
+	}
+
+	children, err := readDirWith(ctx, d.ov.rep, baseJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make([]fs.Entry, 0, len(children)+1)
+	replaced := false
+
+	for _, childJSON := range children {
+		de, derr := DecodeDirEntry(childJSON)
+		if derr != nil {
+			return nil, derr
+		}
+
+		if de.Name == d.childName {
+			entries = append(entries, d.replacement)
+			replaced = true
+
+			continue
+		}
+
+		entries = append(entries, d.ov.entryForBase(de))
+	}
+
+	if !replaced {
+		// The subpath's leaf didn't exist yet under base — the very first
+		// snapshot introducing this path. Still correct: the replacement
+		// is simply a new child rather than a swapped one.
+		entries = append(entries, d.replacement)
+	}
+
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	return fs.StaticIterator(entries, nil), nil
+}
+
+var (
+	_ fs.Directory              = (*splicedDir)(nil)
+	_ snapshot.HasDirEntryOrNil = (*splicedDir)(nil)
+)
+
+// buildSpliceRoot grafts overlayRoot (a subpath-scoped domain's own freshly
+// built overlay tree, from BuildOverlay) back into currentRootJSON — the
+// shared lineage's current latest manifest's root — at the position named
+// by subpath (a slash-separated relative path, no leading slash), so the
+// resulting tree the uploader walks is once again a complete, correct
+// whole-source tree.
+func buildSpliceRoot(ctx context.Context, ov *overlay, currentRootJSON []byte, subpath string, overlayRoot fs.Directory) (fs.Directory, error) {
+	segs := strings.Split(strings.Trim(subpath, "/"), "/")
+	if len(segs) == 0 || segs[0] == "" {
+		return nil, errors.New("buildSpliceRoot needs a non-empty subpath")
+	}
+
+	return spliceLevel(ctx, ov, currentRootJSON, segs, overlayRoot)
+}
+
+// spliceLevel recursively wraps each ancestor of subpath (from dirJSON down
+// to, but not including, overlayRoot's own level) in a splicedDir, so only
+// the single chain of directories actually on the path to subpath is ever
+// patched — every sibling subtree at every level is left as an untouched,
+// lazily-resolved clean placeholder.
+func spliceLevel(ctx context.Context, ov *overlay, dirJSON []byte, segs []string, replacement fs.Entry) (*splicedDir, error) {
+	de, err := DecodeDirEntry(dirJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(segs) == 1 {
+		return &splicedDir{ov: ov, base: de, childName: segs[0], replacement: replacement}, nil
+	}
+
+	children, err := readDirWith(ctx, ov.rep, dirJSON)
+	if err != nil {
+		return nil, err
+	}
+
+	childJSON, found, err := childNamed(children, segs[0])
+	if err != nil {
+		return nil, err
+	}
+
+	if !found {
+		return nil, errors.Errorf("path segment %q not found while splicing", segs[0])
+	}
+
+	inner, err := spliceLevel(ctx, ov, childJSON, segs[1:], replacement)
+	if err != nil {
+		return nil, err
+	}
+
+	return &splicedDir{ov: ov, base: de, childName: segs[0], replacement: inner}, nil
+}

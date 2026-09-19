@@ -126,6 +126,32 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertTrue(url!.path.hasSuffix("domains/some-domain-id"), url!.path)
     }
 
+    // prompts/091: removeDomain used to leave a domain's on-disk state
+    // (store.bbolt, prefetch cache) behind forever — found live 2026-09-15
+    // as a 38GB orphan. removeStateDir is the fix; this proves it actually
+    // deletes a populated directory, not just a no-op on an absent one.
+    func testRemoveStateDirDeletesAPopulatedDirectory() throws {
+        let id = "sharedconstants-removestatedir-\(UUID().uuidString)"
+        guard let dir = Shared.stateDir(for: id) else { return XCTFail("stateDir returned nil") }
+
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("store", isDirectory: true),
+            withIntermediateDirectories: true)
+        try Data("fake prefetch content".utf8).write(
+            to: dir.appendingPathComponent("store/prefetch-fake"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+
+        Shared.removeStateDir(for: id)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+    }
+
+    func testRemoveStateDirOnAbsentDirectoryIsANoOp() {
+        // Must never throw/crash for a domain that was never opened (no
+        // state dir ever created) — removeDomain calls this unconditionally.
+        Shared.removeStateDir(for: "sharedconstants-never-existed-\(UUID().uuidString)")
+    }
+
     func testLogDirAndExtensionAndAppLogPaths() {
         XCTAssertNotNil(Shared.logDir)
         XCTAssertEqual(Shared.extensionLogPath?.lastPathComponent, "extension-stderr.log")

@@ -10,6 +10,26 @@ import os
 
 let appLog = Logger(subsystem: "org.liqui.kopiabrowser", category: "app")
 
+/// Registers and removes File Provider domains. The seam between DomainModel's
+/// mount/unmount logic and the real fileproviderd: production uses
+/// SystemDomainRegistry; tests substitute a recording fake so exercising
+/// addDomain/removeDomain (including subpath mounts, prompts/091/092) never
+/// leaves a real, persistent domain on the machine.
+protocol DomainRegistry {
+    func add(_ domain: NSFileProviderDomain, completion: @escaping (Error?) -> Void)
+    func remove(_ domain: NSFileProviderDomain, completion: @escaping (Error?) -> Void)
+}
+
+struct SystemDomainRegistry: DomainRegistry {
+    func add(_ domain: NSFileProviderDomain, completion: @escaping (Error?) -> Void) {
+        NSFileProviderManager.add(domain, completionHandler: completion)
+    }
+
+    func remove(_ domain: NSFileProviderDomain, completion: @escaping (Error?) -> Void) {
+        NSFileProviderManager.remove(domain, completionHandler: completion)
+    }
+}
+
 @MainActor
 final class DomainModel: ObservableObject {
     @Published var domains: [DomainConfig] = DomainConfig.loadAll()
@@ -29,6 +49,9 @@ final class DomainModel: ObservableObject {
     /// Tokens for the resync observers registered in `init` (prompts/071):
     /// removed in `deinit` so the throwaway `DomainModel()` instances the
     /// scripting hooks construct don't leak an observer per process launch.
+    /// How domains reach fileproviderd; replaced by tests (see DomainRegistry).
+    var registry: DomainRegistry = SystemDomainRegistry()
+
     private var domainConfigObserver: NSObjectProtocol?
     private var didBecomeActiveObserver: NSObjectProtocol?
 
@@ -468,7 +491,7 @@ final class DomainModel: ObservableObject {
                 identifier: NSFileProviderDomainIdentifier(rawValue: cfg.id),
                 displayName: cfg.displayName)
 
-            NSFileProviderManager.remove(domain) { error in
+            registry.remove(domain) { error in
                 Task { @MainActor in
                     if let error {
                         // Stop the switch: leave the current repo intact rather
@@ -478,6 +501,7 @@ final class DomainModel: ObservableObject {
                     }
                     self.domains.removeAll { $0.id == cfg.id }
                     DomainConfig.saveAll(self.domains)
+                    Shared.removeStateDir(for: cfg.id)
                     step()
                 }
             }
@@ -488,7 +512,8 @@ final class DomainModel: ObservableObject {
 
     // MARK: domains
 
-    func addDomain(displayName: String, source: String, readOnly: Bool, pinnedManifestID: String? = nil) {
+    func addDomain(displayName: String, source: String, readOnly: Bool, pinnedManifestID: String? = nil,
+                   subpath: String? = nil) {
         // Idempotency guard (prompts/071): a stale toggle in SnapshotPickerView
         // can turn "on" a row that already has a matching domain (e.g. added by
         // a scripting hook this instance hasn't heard about yet); without this,
@@ -496,18 +521,31 @@ final class DomainModel: ObservableObject {
         // of a no-op.
         guard !domains.contains(where: {
             $0.source == source && $0.readOnly == readOnly && $0.pinnedManifestID == pinnedManifestID
+                && $0.subpath == subpath
         }) else {
             statusMessage = "\(displayName) is already mounted for this source"
             return
         }
 
+        // prompts/091 Task 3/5: reject a subpath that overlaps any existing
+        // domain of the same source (or coexists with a full-source one),
+        // both directions — the picker (Task 1/4) is expected to check this
+        // live too, but addDomain is the final, authoritative guard.
+        if subpath != nil || domains.contains(where: { $0.source == source }) {
+            let check = canMountSubpath(source: source, subpath: subpath)
+            guard check.ok else {
+                statusMessage = "cannot add \(displayName): \(check.reason ?? "overlaps an existing domain")"
+                return
+            }
+        }
+
         let config = DomainConfig(displayName: displayName, source: source, readOnly: readOnly,
-                                  pinnedManifestID: pinnedManifestID)
+                                  pinnedManifestID: pinnedManifestID, subpath: subpath)
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
             displayName: displayName)
 
-        NSFileProviderManager.add(domain) { error in
+        registry.add(domain) { error in
             Task { @MainActor in
                 if let error {
                     self.statusMessage = "add domain failed: \(error.localizedDescription)"
@@ -526,6 +564,70 @@ final class DomainModel: ObservableObject {
     /// readOnly is implied by pinning (Go rejects the combination otherwise).
     func addRestoreDomain(displayName: String, source: String, manifestID: String) {
         addDomain(displayName: displayName, source: source, readOnly: true, pinnedManifestID: manifestID)
+    }
+
+    /// The read-write, non-pinned, FULL-source domain for `source`, if any.
+    /// Subpath slices (prompts/091) are deliberately excluded: the picker's
+    /// "Mount read-write" toggle means "the whole source", and before this
+    /// helper it matched any read-write domain of the source — so it showed ON
+    /// for a source that only had slices, and switching it OFF removed a slice.
+    func fullSourceReadWriteDomain(for source: String) -> DomainConfig? {
+        domains.first { $0.source == source && !$0.readOnly && $0.pinnedManifestID == nil && $0.subpath == nil }
+    }
+
+    /// True if a domain scoped to `subpath` (nil = full source) could be
+    /// created for `source` without overlapping any domain already mounted
+    /// for that same source (prompts/091 Task 3): segment-wise prefix/
+    /// contains/equal comparison, plus the full-source + any-subpath
+    /// exclusion — a full-source domain and any subpath domain of the same
+    /// source are never allowed to coexist, in either direction. Exposed so
+    /// the subpath picker (Task 4) can surface a rejection inline as the
+    /// user browses, not just as a post-hoc validation error from addDomain.
+    func canMountSubpath(source: String, subpath: String?) -> (ok: Bool, reason: String?) {
+        let candidateSegs = pathSegments(subpath)
+
+        for existing in domains where existing.source == source {
+            let existingSegs = pathSegments(existing.subpath)
+
+            if candidateSegs.isEmpty || existingSegs.isEmpty {
+                return (false, "a full-source domain and a subpath domain of the same source can't coexist")
+            }
+
+            if isPathPrefix(candidateSegs, of: existingSegs) || isPathPrefix(existingSegs, of: candidateSegs) {
+                let existingLabel = existing.subpath ?? "(full source)"
+                return (false, "overlaps the existing domain scoped to \"\(existingLabel)\"")
+            }
+        }
+
+        return (true, nil)
+    }
+
+    private func pathSegments(_ subpath: String?) -> [String] {
+        (subpath ?? "").split(separator: "/").map(String.init)
+    }
+
+    /// True if `a` is a path-segment prefix of `b` (or equal) — segment-wise,
+    /// so "foo/A" never spuriously matches "foo/AB".
+    private func isPathPrefix(_ a: [String], of b: [String]) -> Bool {
+        guard a.count <= b.count else { return false }
+        return Array(b.prefix(a.count)) == a
+    }
+
+    /// Lists the immediate subdirectories of `path` within `source`'s latest
+    /// snapshot, without needing a domain/session for it to exist yet — the
+    /// subpath picker's (prompts/091 Task 1/4) lazy, one-level-at-a-time
+    /// browsing primitive. `path` is relative to source's root, no leading
+    /// slash; empty lists source's own top-level children.
+    func listSubpathChildren(source: String, path: String) async throws -> [SourceDirEntryOut] {
+        guard let configURL = Shared.kopiaConfigPath,
+              let password = CredentialStore.password(account: configURL.path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
+        }
+
+        let result: SourceListDirResult = try KopiaFFI.call(op: "source.listDir", args: SourceListDirArgs(
+            configPath: configURL.path, password: password, source: source, path: path))
+
+        return result.entries
     }
 
     /// Lists snapshot manifests for `source` by opening a throwaway, read-only
@@ -575,7 +677,7 @@ final class DomainModel: ObservableObject {
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
             displayName: config.displayName)
 
-        NSFileProviderManager.remove(domain) { error in
+        registry.remove(domain) { error in
             Task { @MainActor in
                 if let error {
                     self.statusMessage = "remove failed: \(error.localizedDescription)"
@@ -584,6 +686,7 @@ final class DomainModel: ObservableObject {
 
                 self.domains.removeAll { $0.id == config.id }
                 DomainConfig.saveAll(self.domains)
+                Shared.removeStateDir(for: config.id)
                 self.statusMessage = "domain \(config.displayName) removed"
             }
         }
