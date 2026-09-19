@@ -11,6 +11,12 @@ tags: [ui, domain-model, sub-path-mount]
 
 ## Session handoff, 2026-09-16 (read this first if resuming after a restart)
 
+> **Superseded 2026-09-19:** everything listed below as uncommitted is now
+> committed (`7f9c95b2`, "092: fix subpath rebase/commit nesting…"), the deployment
+> gap it describes was closed on 2026-09-18, and the current restart/install
+> instructions are in [[013-release-target-keychain-icloud-auth]]'s "Session
+> handoff, 2026-09-19". Kept below as history.
+
 Written immediately before a deliberate assistant restart (the user's own
 words: "restart you to acquire updates"), so a fresh session has exact
 state instead of reconstructing it. **This issue's own body (below the
