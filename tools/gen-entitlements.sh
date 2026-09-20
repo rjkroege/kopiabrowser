@@ -4,19 +4,17 @@
 # keychain-access-groups plus the /tmp test-repository exception.
 #
 #   X.entitlements                 base (Debug)
-#   X.nokeychain.entitlements      `make KEYCHAIN=0`: no keychain-access-groups
 #   X.release.entitlements         Release: no /tmp exception
-#   X.nokeychain.release.entitlements  both removed
 #
-# CODE_SIGN_ENTITLEMENTS = X$(ENTITLEMENTS_SUFFIX)$(ENTITLEMENTS_CONFIG_SUFFIX).entitlements
-# (suffix set by the Makefile, config suffix by the Release configuration).
+# CODE_SIGN_ENTITLEMENTS = X$(ENTITLEMENTS_CONFIG_SUFFIX).entitlements (the Release
+# configuration sets the config suffix). keychain-access-groups stays in both: the
+# repository lives only in the Keychain (prompts/095), so the app needs it.
 #
 #   tools/gen-entitlements.sh          rewrite the generated files
 #   tools/gen-entitlements.sh --check  fail if a committed variant is stale
 set -e
 cd "$(dirname "$0")/.."
 
-KEYCHAIN_KEY=keychain-access-groups
 TMP_KEY=com.apple.security.temporary-exception.files.absolute-path.read-write
 PB=/usr/libexec/PlistBuddy
 mode=${1:-write}
@@ -42,9 +40,7 @@ gen() { # base out [key-to-delete...]
 }
 
 for base in app/KopiaBrowser/KopiaBrowser app/Provider/Provider; do
-	gen "$base.entitlements" "$base.nokeychain.entitlements" "$KEYCHAIN_KEY"
 	gen "$base.entitlements" "$base.release.entitlements" "$TMP_KEY"
-	gen "$base.entitlements" "$base.nokeychain.release.entitlements" "$KEYCHAIN_KEY" "$TMP_KEY"
 done
 
 exit $stale

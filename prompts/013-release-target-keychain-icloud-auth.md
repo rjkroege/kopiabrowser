@@ -40,7 +40,7 @@ nothing mounted; that is why `FORCE=1` was used.
 Developer-ID run from a clean commit. 2026-09-20: item 3's password-only design was
 superseded by [[095-sync-whole-repository-via-keychain]] (the whole repository in the
 Keychain, no config file; kopia support in [[096-kopia-open-repository-from-memory]]) —
-`CredentialStore` remains only for `--reset-repository`; next is item 2 (VM tooling).
+`CredentialStore` was removed (c617294b); the VM tooling is now optional (below).
 
 **2026-09-20 — first end-to-end cross-Mac verification (user-reported).** The
 notarized Developer-ID `releases/KopiaBrowser-39d1d51eb2a4.dmg` (build 3314, from a clean
@@ -49,8 +49,10 @@ download, and the app picked up the repository from iCloud Keychain and worked �
 token pasted and no file copied. This shows in one run: the Developer-ID profile and
 `keychain-access-groups` work at runtime, iCloud Keychain sync works in a VZ guest, the
 whole-repository record (095) round-trips between Macs, and the release passes Gatekeeper
-on another machine. Not yet done: the scripted `tools/vm/` tooling and the automated
-`make vm-test` (items 2 and 4) — this run was manual.
+on another machine. **Decision (2026-09-20, user): scripting the VM is an optional,
+low-priority fix-up** — the manual test of a notarized dmg in the VM is sufficient, so
+items 2 and 4 below (the `tools/vm/` scripts and `make vm-test`) are *optional* and not
+on the critical path; pick them up only if repeated manual VM runs become a chore.
 
 **Remaining, in order (item 1 done — see below):**
 
@@ -152,11 +154,11 @@ on another machine. Not yet done: the scripted `tools/vm/` tooling and the autom
    `dist/KopiaBrowser-$(REV).dmg`); per-config entitlements without the
    `/tmp` exception; `.dmg` packaging; preflight; sign/notarize/staple steps
    stubbed behind preflight until the signing prerequisites exist.
-4. **Item 2 — VM tooling.** Copy/adapt `../kopiaserver/tools/vm/`
+4. **OPTIONAL, low priority — Item 2, VM tooling.** Copy/adapt `../kopiaserver/tools/vm/`
    (`lib.sh`, `deploy.sh`, `health-check.sh`, `revert.sh`); Makefile
    `vm-deploy`/`vm-health`/`vm-revert`. Needs 2 and 3. Re-check VM facts
    (macOS 26.6.2 guest, `ssh macvm`, `utmctl` path) first.
-5. **Item 4 — Tests.** Real-`SecItem*` test hosted in the app; cross-process
+5. **OPTIONAL, low priority — Item 4, automated tests.** Real-`SecItem*` test hosted in the app; cross-process
    VM test `tools/vm/keychain-test.sh` (`make vm-test`); manual runbook
    checklist for iCloud sync and screen-lock.
 6. **Docs.** `runbook.md` §0 release flow + revision lookup, -34018
