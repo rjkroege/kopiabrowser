@@ -36,6 +36,8 @@ them. Observed 2026-09-19: an idle `Provider.appex` is respawned by
 `fileproviderd` after `lsregister -f`, so the quit guard can trip even with
 nothing mounted; that is why `FORCE=1` was used.
 
+**Item 3 is complete (manual two-Mac iCloud sync check aside); next is item 1.**
+
 **Remaining, in order (item 1 done — see below):**
 
 1. **A.0 live check — DONE 2026-09-20 (locked-screen evidence).**
@@ -88,9 +90,11 @@ nothing mounted; that is why `FORCE=1` was used.
    (`*.nokeychain.entitlements`, `ENTITLEMENTS_SUFFIX` / `KEYCHAIN_CONDITION`,
    `tools/check-entitlements.sh`, README section). Verified: an unentitled build
    with the Keychain code compiled in gets `unavailable` (-34018) from the real
-   OS and the facade falls back to the file store. Not exercised live: the UI
-   toggle, and turning sync off against the production credential (it would
-   delete the synced copy from other Macs).
+   OS and the facade falls back to the file store. The UI toggle (toolbar
+   key icon > "Sync password via iCloud Keychain") was confirmed by the user
+   in the running app on 2026-09-20, iCloud Keychain being enabled on this Mac.
+   Not exercised: turning sync off against the production credential (it would
+   delete the synced copy from other Macs; user chose to skip it for now).
    **Live result, 07:04:** launching the new build migrated the production
    credential (app process: `migrated credential from the file store to the
    keychain`) and deleted `credentials/<b64 …/kopia/config>`; then mounting a
