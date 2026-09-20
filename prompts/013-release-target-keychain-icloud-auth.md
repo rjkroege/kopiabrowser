@@ -9,6 +9,68 @@ updated: 2026-09-19
 tags: [credentialstore, keychain, security, release]
 ---
 
+## Progress and ordered checklist, 2026-09-19 (work through in order — read this first)
+
+**Done (commit `dfc45328`, branch `013-release-keychain-icloud-auth`):**
+- **A.0** — `.completeFileProtection` dropped from `CredentialStore.setPassword`
+  (`app/KopiaExtension/CredentialStore.swift:44`). Built (`make app`) and
+  `make test-swift-app` green (51 tests, 2 skipped, 0 failures). Not yet
+  live-verified across a screen lock.
+- **Side-quest: single build location.** Every `xcodebuild` in the Makefile
+  now passes `SYMROOT=app/build`, so test builds no longer put a second
+  registered copy in DerivedData. The DerivedData copy was deleted and its
+  stale LaunchServices entries removed (`lsregister -u` on the dead paths;
+  `-gc` alone did not remove them). Note DerivedData still holds
+  intermediates/index/logs — harmless, no products.
+- **Side-quest: quit guard.** `make app|release|test-swift|test-swift-cover|
+  test-swift-app` depend on `quit-app` (`tools/quit-app.sh`): graceful quit,
+  then a hard stop if any `Provider.appex` is still alive; `FORCE=1`
+  overrides (only with nothing mounted). Documented in `runbook.md` and the
+  `kopiabrowser-deployment` skill (rule 0).
+
+**Environment change:** the host is now **macOS 27** (Darwin 27.0.0); the
+VM guest is still 26.6.2. Earlier OS-level findings (fileproviderd
+respawn/stream-reset behaviour, LaunchServices registration, screen-lock
+credential reads) may no longer hold — re-verify live before relying on
+them. Observed 2026-09-19: an idle `Provider.appex` is respawned by
+`fileproviderd` after `lsregister -f`, so the quit guard can trip even with
+nothing mounted; that is why `FORCE=1` was used.
+
+**Remaining, in order:**
+
+1. **A.0 live check (optional).** Re-enter a domain's password (rewrites the
+   credential file), lock the screen, confirm reads keep working. Old files
+   keep their old protection class until rewritten.
+2. **Item 3 — Keychain backend** (Debug first; needs no Developer ID).
+   Backend protocol; `KEYCHAIN_SHARING` compilation condition + xcconfig;
+   `keychain-access-groups` entitlement (automatic signing covers Debug);
+   data-protection keychain; `kSecAttrSynchronizable` default-on; -34018
+   fallback to the file store; migration from the legacy file; unit tests
+   against an in-memory fake, distinct service namespace, never synchronizable
+   in tests.
+3. **Item 1 — Release build (code parts).** `REV` stamping (Makefile, three
+   `Info.plist`s incl. Provider's hardcoded `1.0`/`1`, Go `-X main.revision`,
+   `dist/KopiaBrowser-$(REV).dmg`); per-config entitlements without the
+   `/tmp` exception; `.dmg` packaging; preflight; sign/notarize/staple steps
+   stubbed behind preflight until the signing prerequisites exist.
+4. **Item 2 — VM tooling.** Copy/adapt `../kopiaserver/tools/vm/`
+   (`lib.sh`, `deploy.sh`, `health-check.sh`, `revert.sh`); Makefile
+   `vm-deploy`/`vm-health`/`vm-revert`. Needs 2 and 3. Re-check VM facts
+   (macOS 26.6.2 guest, `ssh macvm`, `utmctl` path) first.
+5. **Item 4 — Tests.** Real-`SecItem*` test hosted in the app; cross-process
+   VM test `tools/vm/keychain-test.sh` (`make vm-test`); manual runbook
+   checklist for iCloud sync and screen-lock.
+6. **Docs.** `runbook.md` §0 release flow + revision lookup, -34018
+   troubleshooting entry, first-run note that the password syncs via iCloud
+   Keychain, source-builder (no paid account) note in `README.md`.
+
+**Blocked on the user (signing — see Briefing):** Developer ID Application
+certificate; App IDs with App Groups + Keychain Sharing; three Developer ID
+provisioning profiles (tell me the names); `xcrun notarytool
+store-credentials` (user runs it); choice of second Mac for the iCloud test.
+These gate only the signed/notarized parts of item 1 and the iCloud check —
+steps 1–2 and the code parts of 3 can proceed without them.
+
 ## Restart instructions, 2026-09-19 (013 planning session — read this first)
 
 State at the end of the planning session: **planning only, no code changed.**
