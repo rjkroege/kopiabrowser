@@ -71,9 +71,10 @@ REV      := $(shell git describe --always --dirty --abbrev=12)
 BUILDNUM := $(shell git rev-list --count HEAD)
 XCREV    := MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$(BUILDNUM) KOPIA_GIT_REVISION=$(REV)
 
-# The two entitlements variants must differ only by keychain-access-groups.
+# The entitlements variants are generated from the two base files
+# (tools/gen-entitlements.sh); fail if a committed variant is stale.
 check-entitlements:
-	@./tools/check-entitlements.sh
+	@./tools/gen-entitlements.sh --check
 
 # Quit the running app and refuse to build under a live Provider.appex.
 # A prerequisite of everything that writes app/build.

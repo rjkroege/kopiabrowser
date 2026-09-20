@@ -609,7 +609,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = "KopiaBrowser/KopiaBrowser$(ENTITLEMENTS_SUFFIX).entitlements";
+				CODE_SIGN_ENTITLEMENTS = "KopiaBrowser/KopiaBrowser$(ENTITLEMENTS_SUFFIX)$(ENTITLEMENTS_CONFIG_SUFFIX).entitlements";
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -629,7 +629,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = "KopiaBrowser/KopiaBrowser$(ENTITLEMENTS_SUFFIX).entitlements";
+				ENTITLEMENTS_CONFIG_SUFFIX = .release;
+				CODE_SIGN_ENTITLEMENTS = "KopiaBrowser/KopiaBrowser$(ENTITLEMENTS_SUFFIX)$(ENTITLEMENTS_CONFIG_SUFFIX).entitlements";
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -648,7 +649,7 @@
 		AB0000000000000000000915 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = "Provider/Provider$(ENTITLEMENTS_SUFFIX).entitlements";
+				CODE_SIGN_ENTITLEMENTS = "Provider/Provider$(ENTITLEMENTS_SUFFIX)$(ENTITLEMENTS_CONFIG_SUFFIX).entitlements";
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -667,7 +668,8 @@
 		AB0000000000000000000916 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = "Provider/Provider$(ENTITLEMENTS_SUFFIX).entitlements";
+				ENTITLEMENTS_CONFIG_SUFFIX = .release;
+				CODE_SIGN_ENTITLEMENTS = "Provider/Provider$(ENTITLEMENTS_SUFFIX)$(ENTITLEMENTS_CONFIG_SUFFIX).entitlements";
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
