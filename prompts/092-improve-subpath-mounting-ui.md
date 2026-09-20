@@ -221,6 +221,18 @@ behavior (mounting, disjointness rejection, removal-with-cleanup).
   own session-handoff section documents the live-deployment nuance
   (competing `Provider.appex` registrations) still relevant here.
 
+- **Reword the unmount confirmation dialog to inform the data-loss decision
+  (added 2026-09-20).** Today it says only: "Pending edits are saved to the
+  repository first. The files in the repository are not deleted."
+  (`SnapshotPickerView.swift:199`). That is reassuring but hides what the user
+  actually needs to weigh. Better wording should say, in plain terms: what
+  is committed (a real snapshot may be created if there are edits, which can
+  disturb retention — see 072), what is *not* affected (repository contents,
+  other snapshots), what local state is discarded (materialized/cached
+  copies, the domain's state directory), and what is not recoverable by
+  re-mounting. Consider showing the count of pending (uncommitted) edits and
+  naming the source/slice being unmounted.
+
 ---
 
 ## User commentary

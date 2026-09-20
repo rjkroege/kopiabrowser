@@ -36,6 +36,7 @@
 		AB0000000000000000000342 /* ExtensionErrorMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000114; };
 		AB0000000000000000000343 /* SharedConstantsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000115; };
 		AB0000000000000000000344 /* CredentialStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000116; };
+		AB0000000000000000000360 /* CredentialStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000180; };
 		AB0000000000000000000345 /* KopiaFFITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000117; };
 		AB0000000000000000000346 /* TestDomainHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000118; };
 		AB0000000000000000000347 /* DomainSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000119; };
@@ -141,6 +142,7 @@
 		AB0000000000000000000114 /* ExtensionErrorMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionErrorMappingTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000115 /* SharedConstantsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedConstantsTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000116 /* CredentialStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStoreTests.swift; sourceTree = "<group>"; };
+		AB0000000000000000000180 /* CredentialStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStorageTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000117 /* KopiaFFITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KopiaFFITests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000118 /* TestDomainHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestDomainHarness.swift; sourceTree = "<group>"; };
 		AB0000000000000000000119 /* DomainSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainSessionTests.swift; sourceTree = "<group>"; };
@@ -284,6 +286,7 @@
 				AB0000000000000000000114 /* ExtensionErrorMappingTests.swift */,
 				AB0000000000000000000115 /* SharedConstantsTests.swift */,
 				AB0000000000000000000116 /* CredentialStoreTests.swift */,
+				AB0000000000000000000180 /* CredentialStorageTests.swift */,
 				AB0000000000000000000117 /* KopiaFFITests.swift */,
 				AB0000000000000000000118 /* TestDomainHarness.swift */,
 				AB0000000000000000000119 /* DomainSessionTests.swift */,
@@ -495,6 +498,7 @@
 				AB0000000000000000000342 /* ExtensionErrorMappingTests.swift in Sources */,
 				AB0000000000000000000343 /* SharedConstantsTests.swift in Sources */,
 				AB0000000000000000000344 /* CredentialStoreTests.swift in Sources */,
+				AB0000000000000000000360 /* CredentialStorageTests.swift in Sources */,
 				AB0000000000000000000345 /* KopiaFFITests.swift in Sources */,
 				AB0000000000000000000346 /* TestDomainHarness.swift in Sources */,
 				AB0000000000000000000347 /* DomainSessionTests.swift in Sources */,
