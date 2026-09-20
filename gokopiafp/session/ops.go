@@ -211,25 +211,26 @@ func (m *Manager) opRepoConnect(ctx context.Context, args json.RawMessage) []byt
 // set) so a wedged network connect is escapable.
 func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ConfigPath string `json:"configPath"`
-		Password   string `json:"password"`
-		Source     string `json:"source"`
+		repoSource
+		Password string `json:"password"`
+		Source   string `json:"source"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errResponse(CodeInvalidRequest, "decoding repo.validate args: %v", err)
 	}
 
-	if a.ConfigPath == "" || a.Password == "" {
-		log.Printf("[%s] repo.validate: rejected — missing configPath and/or password (configPath=%q source=%q)", tag, a.ConfigPath, a.Source)
-		return errResponse(CodeInvalidRequest, "repo.validate needs configPath and password")
+	if !a.present() || a.Password == "" {
+		log.Printf("[%s] repo.validate: rejected — missing configPath/config and/or password (%s source=%q)", tag, a.describe(), a.Source)
+		return errResponse(CodeInvalidRequest, "repo.validate needs configPath or config, and password")
 	}
 
-	// SECURITY: a.Password is intentionally absent from every log line here.
-	log.Printf("[%s] repo.validate: opening config=%q source=%q", tag, a.ConfigPath, a.Source)
+	// SECURITY: a.Password and the in-memory config are intentionally absent
+	// from every log line here.
+	log.Printf("[%s] repo.validate: opening %s source=%q", tag, a.describe(), a.Source)
 	m.emit("connect.stage", map[string]any{"stage": "opening"})
 
-	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	r, err := a.open(ctx, a.Password)
 	if err != nil {
 		code := openErrorCode(err)
 		log.Printf("[%s] repo.validate: open failed [%s]: %v", tag, code, err)
@@ -276,19 +277,19 @@ func (m *Manager) opRepoValidate(ctx context.Context, args json.RawMessage) []by
 // it opens its own throwaway repo handle and closes it before returning.
 func (m *Manager) opRepoSources(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ConfigPath string `json:"configPath"`
-		Password   string `json:"password"`
+		repoSource
+		Password string `json:"password"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errResponse(CodeInvalidRequest, "decoding repo.sources args: %v", err)
 	}
 
-	if a.ConfigPath == "" || a.Password == "" {
-		return errResponse(CodeInvalidRequest, "repo.sources needs configPath and password")
+	if !a.present() || a.Password == "" {
+		return errResponse(CodeInvalidRequest, "repo.sources needs configPath or config, and password")
 	}
 
-	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	r, err := a.open(ctx, a.Password)
 	if err != nil {
 		return errResponse(openErrorCode(err), "opening repository: %v", err)
 	}
@@ -335,21 +336,21 @@ func (m *Manager) opRepoSources(ctx context.Context, args json.RawMessage) []byt
 // mount root); an empty path lists the source's top-level children.
 func (m *Manager) opSourceListDir(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ConfigPath string `json:"configPath"`
-		Password   string `json:"password"`
-		Source     string `json:"source"`
-		Path       string `json:"path,omitempty"`
+		repoSource
+		Password string `json:"password"`
+		Source   string `json:"source"`
+		Path     string `json:"path,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil {
 		return errResponse(CodeInvalidRequest, "decoding source.listDir args: %v", err)
 	}
 
-	if a.ConfigPath == "" || a.Password == "" || a.Source == "" {
-		return errResponse(CodeInvalidRequest, "source.listDir needs configPath, password and source")
+	if !a.present() || a.Password == "" || a.Source == "" {
+		return errResponse(CodeInvalidRequest, "source.listDir needs configPath or config, password and source")
 	}
 
-	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	r, err := a.open(ctx, a.Password)
 	if err != nil {
 		return errResponse(openErrorCode(err), "opening repository: %v", err)
 	}

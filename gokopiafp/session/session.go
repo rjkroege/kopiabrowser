@@ -715,11 +715,11 @@ const storeSubdir = "store"
 
 func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ConfigPath string `json:"configPath"`
-		Password   string `json:"password"`
-		Source     string `json:"source"`
-		StateDir   string `json:"stateDir"`
-		ReadOnly   bool   `json:"readOnly,omitempty"`
+		repoSource
+		Password string `json:"password"`
+		Source   string `json:"source"`
+		StateDir string `json:"stateDir"`
+		ReadOnly bool   `json:"readOnly,omitempty"`
 		// ManifestID pins the session to one historical manifest ("Restore
 		// from…", prompts/054) instead of the source's latest snapshot.
 		ManifestID string `json:"manifestID,omitempty"`
@@ -733,8 +733,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "decoding repo.open args: %v", err)
 	}
 
-	if a.ConfigPath == "" || a.Source == "" || a.StateDir == "" {
-		return errResponse(CodeInvalidRequest, "repo.open needs configPath, source, stateDir")
+	if !a.present() || a.Source == "" || a.StateDir == "" {
+		return errResponse(CodeInvalidRequest, "repo.open needs configPath or config, source, stateDir")
 	}
 
 	// Pinning to a fixed manifest and allowing writes makes no sense: the
@@ -747,7 +747,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	// kfp_set_log_path); the Recorder owns no file, so there is nothing to close.
 	rec := stats.New()
 
-	r, err := gokopiafp.OpenRepository(ctx, a.ConfigPath, a.Password)
+	r, err := a.open(ctx, a.Password)
 	if err != nil {
 		return errResponse(openErrorCode(err), "opening repository: %v", err)
 	}
@@ -869,6 +869,42 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 // openErrorCode classifies a repo-open failure so the extension can present
 // an actionable message (design P8: wrong password, repo missing, backend
 // unreachable such as Storj offline).
+// repoSource says where an op's repository connection parameters come from:
+// a kopia config file (ConfigPath — tests, CLI tools, legacy) or an in-memory
+// LocalConfig (Config — `storage` + `caching`, prompts/096) so that storage
+// credentials never touch disk. Config wins when both are present. It is
+// embedded in each op's args, so both keys stay flat in the request JSON.
+type repoSource struct {
+	ConfigPath string          `json:"configPath,omitempty"`
+	Config     json.RawMessage `json:"config,omitempty"`
+}
+
+func (s repoSource) present() bool { return s.ConfigPath != "" || len(s.Config) > 0 }
+
+// describe is safe to log: it never includes the in-memory config, which holds
+// credentials.
+func (s repoSource) describe() string {
+	if len(s.Config) > 0 {
+		return "in-memory config"
+	}
+
+	return fmt.Sprintf("config file %q", s.ConfigPath)
+}
+
+func (s repoSource) open(ctx context.Context, password string) (*gokopiafp.Repo, error) {
+	if len(s.Config) == 0 {
+		return gokopiafp.OpenRepository(ctx, s.ConfigPath, password)
+	}
+
+	var lc repo.LocalConfig
+	if err := json.Unmarshal(s.Config, &lc); err != nil {
+		// the error text may quote config fragments; keep it generic.
+		return nil, errors.New("decoding in-memory config")
+	}
+
+	return gokopiafp.OpenRepositoryFromConfig(ctx, &lc, password)
+}
+
 func openErrorCode(err error) string {
 	switch {
 	case errors.Is(err, repo.ErrInvalidPassword):

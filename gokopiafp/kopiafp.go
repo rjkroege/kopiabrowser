@@ -69,6 +69,29 @@ func OpenRepository(ctx context.Context, configPath, password string) (*Repo, er
 	return &Repo{read: read, upload: upload}, nil
 }
 
+// OpenRepositoryFromConfig is OpenRepository for a configuration that exists
+// only in memory (prompts/096): no config file is read or written, so the
+// storage credentials never touch disk. lc carries `storage` and `caching`
+// (its cache directory must be absolute); client options default per device.
+func OpenRepositoryFromConfig(ctx context.Context, lc *repo.LocalConfig, password string) (*Repo, error) {
+	if lc == nil || lc.Storage == nil {
+		return nil, errors.New("in-memory config needs a storage section")
+	}
+
+	read, err := repo.OpenWithLocalConfig(ctx, lc, password, &repo.Options{})
+	if err != nil {
+		return nil, errors.Wrap(err, "opening repository (read)")
+	}
+
+	upload, err := repo.OpenWithLocalConfig(ctx, lc, password, &repo.Options{})
+	if err != nil {
+		read.Close(ctx) //nolint:errcheck
+		return nil, errors.Wrap(err, "opening repository (upload)")
+	}
+
+	return &Repo{read: read, upload: upload}, nil
+}
+
 // Close releases both repository handles.
 func (r *Repo) Close(ctx context.Context) error {
 	rerr := r.read.Close(ctx)
