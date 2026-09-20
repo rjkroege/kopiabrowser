@@ -38,7 +38,21 @@ nothing mounted; that is why `FORCE=1` was used.
 
 **Remaining, in order:**
 
-1. **A.0 live check (optional).** Re-enter a domain's password (rewrites the
+1. **A.0 live check — DONE 2026-09-20 (locked-screen evidence).**
+   `tools/lock-credential-test.sh` (uses `tools/lock-screen.sh`, which locks
+   via `pmset displaysleepnow`). Full run 06:01–06:04 on domain `moviez`: with the
+   screen locked, `kill -9` of the Provider, then a copy of a dataless file
+   made the restarted Provider log `opening session (no cached session)` →
+   `session opened` in 4 s with zero `no stored credential` errors; the 1.4 GB
+   copy completed. Control (`--control-only`, screen still locked, 06:15):
+   the rewritten credential is READABLE, both pre-A.0 credential files are
+   DENIED (`Operation not permitted`) — so macOS 27 still enforces
+   `.completeFileProtection`, and A.0 is what makes the difference. Caveat:
+   the first full run printed a false PASS (its control loop split paths on
+   the space in `Group Containers`); fixed, and the control reran cleanly.
+   Not yet done: confirm the old files are readable when *unlocked*, ruling
+   out a non-lock cause of the denial. (Original item follows.)
+   **A.0 live check (optional).** Re-enter a domain's password (rewrites the
    credential file), lock the screen, confirm reads keep working. Old files
    keep their old protection class until rewritten.
 2. **Item 3 — Keychain backend** (Debug first; needs no Developer ID).
