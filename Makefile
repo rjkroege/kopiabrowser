@@ -71,6 +71,12 @@ REV      := $(shell git describe --always --dirty --abbrev=12)
 BUILDNUM := $(shell git rev-list --count HEAD)
 XCREV    := MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$(BUILDNUM) KOPIA_GIT_REVISION=$(REV)
 
+# Every xcodebuild gets the stamp, Debug and test builds included. Debug and
+# Release share bundle IDs and are both registered with LaunchServices; if a
+# Release carried a higher CFBundleVersion than the Debug being run, adding a
+# domain failed with "a new version of the application is already installed".
+XCSYMROOT += $(XCREV)
+
 # Release signing (prompts/013 item 1). Default: Developer ID + notarization,
 # the only build that runs on other Macs. `make release SIGN=dev` is the local,
 # NON-distributable build (Apple Development signing, no notarization);
@@ -136,12 +142,12 @@ release: release-preflight quit-app
 	$(MAKE) $(BUILD)/libkopiafp.a KFPTAGS=release GOEXTRA='-trimpath -ldflags "-s -w -X main.revision=$(REV)"'
 ifeq ($(SIGN),dev)
 	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
-		-target KopiaBrowser -configuration Release $(XCSYMROOT) $(XCREV) build
+		-target KopiaBrowser -configuration Release $(XCSYMROOT) build
 else
 	rm -rf $(DIST)/KopiaBrowser.xcarchive $(DIST)/export
 	cd app && xcodebuild archive -project KopiaBrowser.xcodeproj -scheme KopiaBrowser \
 		-configuration Release -archivePath ../$(DIST)/KopiaBrowser.xcarchive \
-		$(XCSYMROOT) $(XCREV)
+		$(XCSYMROOT)
 	cd app && xcodebuild -exportArchive -archivePath ../$(DIST)/KopiaBrowser.xcarchive \
 		-exportPath ../$(DIST)/export -exportOptionsPlist ../tools/ExportOptions.plist \
 		-allowProvisioningUpdates
