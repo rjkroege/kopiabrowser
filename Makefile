@@ -63,6 +63,14 @@ endif
 # with -allowProvisioningUpdates (needs the Apple ID signed in to Xcode).
 XCSYMROOT += -allowProvisioningUpdates
 
+# Revision stamping (prompts/013 item 1). REV is `git describe` — a 12-char
+# hash today, `v1.2-3-gabc...` once tags exist, with -dirty for an unclean tree.
+# BUILDNUM is the monotonic commit count (CFBundleVersion). Both go into all
+# three bundles' Info.plists (KopiaGitRevision) and, via -X, the Go archive.
+REV      := $(shell git describe --always --dirty --abbrev=12)
+BUILDNUM := $(shell git rev-list --count HEAD)
+XCREV    := MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$(BUILDNUM) KOPIA_GIT_REVISION=$(REV)
+
 # The two entitlements variants must differ only by keychain-access-groups.
 check-entitlements:
 	@./tools/check-entitlements.sh
@@ -108,10 +116,12 @@ $(BUILD)/libkopiafp.a: $(GO_SRCS)
 # sources. Bundle IDs and the App Group container are identical to Debug;
 # only KFPTAGS (storage backends) and Go/Swift optimization level differ.
 release: quit-app
+	@echo "release: building revision $(REV) (build $(BUILDNUM))"
 	rm -f $(BUILD)/libkopiafp.a
-	$(MAKE) $(BUILD)/libkopiafp.a KFPTAGS=release GOEXTRA='-trimpath -ldflags "-s -w"'
+	$(MAKE) $(BUILD)/libkopiafp.a KFPTAGS=release GOEXTRA='-trimpath -ldflags "-s -w -X main.revision=$(REV)"'
 	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
-		-target KopiaBrowser -configuration Release $(XCSYMROOT) build
+		-target KopiaBrowser -configuration Release $(XCSYMROOT) $(XCREV) build
+	@echo "release: built revision $(REV) -> app/build/Release/KopiaBrowser.app"
 
 # The smoke test (prompts/design.md P3 acceptance): drive the C ABI end to end
 # against the P0 test repository. Run tools/mkrepo.sh first.

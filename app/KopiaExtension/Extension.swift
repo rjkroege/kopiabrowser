@@ -61,7 +61,8 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         #else
         KopiaFFI.setLoggingEnabled(false)
         #endif
-        extLog.info("extension init for domain \(domain.identifier.rawValue, privacy: .public) pid \(ProcessInfo.processInfo.processIdentifier)")
+        let rev = Bundle.main.object(forInfoDictionaryKey: "KopiaGitRevision") as? String ?? "unknown"
+        extLog.info("extension init for domain \(domain.identifier.rawValue, privacy: .public) pid \(ProcessInfo.processInfo.processIdentifier) rev \(rev, privacy: .public)")
 
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()

@@ -67,6 +67,11 @@ var (
 // tag prefixes this package's diagnostic log lines ("[kfp] …").
 const tag = "kfp"
 
+// revision is the git revision this archive was built from, stamped by
+// `make release` (-ldflags "-X main.revision=..."). "dev" for ordinary builds.
+// Logged when the log file opens so "which binary is live?" is one grep.
+var revision = "dev"
+
 //export kfp_set_log_path
 func kfp_set_log_path(path *C.char) { setLogPath(C.GoString(path)) }
 
@@ -95,6 +100,7 @@ func setLogPath(p string) {
 
 	// Direct normal log output (stats events + freeform diagnostics) to the file.
 	log.SetOutput(file)
+	log.Printf("[%s] go archive revision %s", tag, revision)
 
 	// Also direct unhandled runtime panic output to the same file, unconditionally
 	// (a crash is always worth recording). Available in Go 1.23+.
