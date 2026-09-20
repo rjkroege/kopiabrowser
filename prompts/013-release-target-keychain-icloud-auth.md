@@ -36,7 +36,11 @@ them. Observed 2026-09-19: an idle `Provider.appex` is respawned by
 `fileproviderd` after `lsregister -f`, so the quit guard can trip even with
 nothing mounted; that is why `FORCE=1` was used.
 
-**Item 3 is complete (manual two-Mac iCloud sync check aside); next is item 1.**
+**Item 3 is complete (manual two-Mac iCloud sync check aside); item 1 is done except a
+Developer-ID run from a clean commit. 2026-09-20: item 3's password-only design was
+superseded by [[095-sync-whole-repository-via-keychain]] (the whole repository in the
+Keychain, no config file; kopia support in [[096-kopia-open-repository-from-memory]]) —
+`CredentialStore` remains only for `--reset-repository`; next is item 2 (VM tooling).
 
 **Remaining, in order (item 1 done — see below):**
 

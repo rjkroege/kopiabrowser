@@ -487,24 +487,22 @@ domain's store, but is not on any request path.
   would.
 - Repository password: fetched by the Swift layer and passed into `repo.Open`
   through the FFI.
-  - **Keychain (implemented, prompts/013):** a generic-password item in the
-    data-protection keychain, shared app↔extension through a
-    `keychain-access-groups` entitlement (`$(AppIdentifierPrefix)org.liqui.kopiabrowser`,
-    satisfied by Xcode's team provisioning profile). On macOS an App Group is
-    *not* usable as a keychain access group without it (SecItem\* returns
-    `errSecMissingEntitlement` -34018, verified in P5). Class `AfterFirstUnlock`,
-    so the background extension can still read it while the screen is locked;
-    synchronizable (iCloud Keychain) by default. `CredentialStore` is a facade
-    over `FileBackend` and `KeychainBackend`, selected at compile time by
-    `KEYCHAIN_SHARING`, with a runtime -34018 fallback to the file store.
-  - **Legacy file store** (`credentials/<b64-account>`, `0600`): the P5 dev
-    deviation. Now only the migration source and the fallback for builds
-    without the entitlement. Its `.completeFileProtection` was dropped
-    (013 A.0): it made the file unreadable for as long as the screen was
-    locked. A Keychain-enabled build migrates the file into the Keychain on
-    first read and deletes it after a verified read-back.
-  - Only the password is in the Keychain; the kopia config stays in the App
-    Group container and does not sync. Operational detail: runbook §8.1.
+  - **Keychain only (implemented, prompts/013, 095, 096):** the whole connection —
+    kopia's `storage` section, including the cloud credentials, and the password —
+    is one JSON record in the data-protection keychain, shared app↔extension through
+    a `keychain-access-groups` entitlement and synchronised through iCloud Keychain by
+    default (class `AfterFirstUnlock`, so the background extension can read it while
+    the screen is locked). **There is no config file and no credentials file on
+    disk:** the Swift side passes the Go side an in-memory `config` (storage + a
+    device-local caching section) and the vendored kopia opens the repository from it
+    (`repo.OpenWithLocalConfig`). On macOS an App Group is *not* usable as a keychain
+    access group without the entitlement (SecItem\* returns `errSecMissingEntitlement`
+    -34018, verified in P5), so a build without it cannot hold a repository.
+  - **Scope of the first version:** `cdnread` and plain S3 with static keys only;
+    role / session-token / web-identity / path-valued configurations are refused
+    (`RepositoryPolicy`). `hostname`/`username` and mounts are per device and do not
+    sync; a new Mac attaches the repository and the user mounts what they want, so
+    the cost of a new device is predictable. Operational detail: runbook §8.1.
 - Storj: supported via the subtree's `better-storj` branch storage backend;
   connection params entered in the app UI, stored in kopia config as usual.
 - Concurrency: **two** `repo.Repository` handles per domain inside the extension

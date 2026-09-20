@@ -202,11 +202,11 @@ ones a prior Release process created. As above, verify with
 
 ```
 $CONTAINER/
-  kopia/config              # kopia repo config (repo.Connect output)
+  kopia/config              # legacy, no longer written (see §8.1)
   kopia/cache/              # kopia content/metadata cache
-  credentials/<b64-account> # legacy repo-password file, 0600. Only present before the
-                            # Keychain migration or in a build without the keychain
-                            # entitlement (see §8.1 and design §8)
+                            # (no config file and no credentials/ directory since prompts/095:
+                            # the repository connection lives only in the Keychain, §8.1;
+                            # kopia/cache/ is just cached blobs)
   domains/<domain-id>/
     store/store.bbolt       # metadata store (see §4)
     store/delta/            # dirty content, files named <itemID>.<generation>
@@ -1278,71 +1278,88 @@ Constraints:
   sandboxed extension. Dev builds only grant `/tmp/kopiabrowser-testrepo/…`
   (see `Provider.entitlements`); a filesystem repo elsewhere needs its path
   added to a `temporary-exception` entitlement (or use a network backend).
-- The password is stored in the Keychain (see §8.1).
+- The repository connection is stored in the Keychain (see §8.1).
 
-### 8.1 Repository password: Keychain, sync, migration, troubleshooting
+### 8.1 The repository connection: Keychain only, sync, reset, troubleshooting
 
-**Where the password lives.** A generic-password item in the data-protection
-keychain, service `org.liqui.kopiabrowser.repository-password`, account = the
-kopia config path, access group `L3UL39T9CD.org.liqui.kopiabrowser`, class
-`AfterFirstUnlock` (readable while the screen is locked — the old
-`.completeFileProtection` file was not, which froze the background extension
-overnight). The app writes it and the extension reads it, through the
-`keychain-access-groups` entitlement in both entitlements files.
+**Where it lives.** One JSON record in the data-protection keychain — service
+`org.liqui.kopiabrowser.repository`, account `repository`, access group
+`L3UL39T9CD.org.liqui.kopiabrowser`, class `AfterFirstUnlock` — holding kopia's
+`storage` section (**including the cloud credentials**) and the kopia password.
+There is **no kopia config file and no credentials file on disk** (prompts/095,
+096): the app and the extension read the record and hand the Go side an
+in-memory `config` (storage + a device-local caching section), which kopia opens
+through `repo.OpenWithLocalConfig` (the vendored fork, prompts/096). Only kopia's
+cache directory (`kopia/cache/`) remains; it holds cached blobs, not credentials.
+The record carries no `hostname`/`username` (they default per device, so two Macs
+never write snapshots under one identity) and no mounts.
 
-**iCloud Keychain sync is on by default.** The item is written
-synchronizable, so if iCloud Keychain is enabled on this Mac the repository
-password is copied to your other Macs on the same Apple ID. It is protected by
-your iCloud account, not by this app's sandbox. Only the *password* syncs: the
-kopia *config* (backend parameters) does not, so a second Mac still needs the
-import flow in §8. Without iCloud Keychain the item simply stays on this Mac.
+**First-version scope.** Only storage configurations shaped like the production
+repository are accepted: `cdnread` and plain `s3` with static keys (and
+`filesystem` in Debug builds, for the fixture). A config that sets `sessionToken`,
+`roleARN`, `roleEndpoint`, `roleRegion`, `sessionName`, `webIdentityToken` or
+`webIdentityTokenFile` — or any other provider — is refused with a message naming
+the field (never a value) and nothing is stored (`RepositoryPolicy`).
 
-**Turning sync off.** The toolbar's key ("Password") menu has a *Sync password
-via iCloud Keychain* toggle (setting `syncCredentialsViaICloud` in the App
-Group defaults, on by default). Toggling re-stores the existing item, because a
-synchronizable attribute cannot be changed in place. Turning it **off asks for
-confirmation**: deleting a synchronizable item deletes it from your other Macs
-too, so they need the connection token again; this Mac keeps a device-only copy.
-If the re-store fails, the password is parked in the legacy `credentials/` file
-(never lost) and the next read migrates it back to the Keychain.
+**iCloud Keychain sync is on by default**, so on a new Mac the repository arrives
+without a token. Launching KopiaBrowser reads the Keychain; a repository found
+there is announced once and attached (no mounts — you choose those). The connect
+dialog also has **Reconnect from iCloud Keychain** beside the token field, for
+when the record has not arrived yet. iCloud syncs the storage credentials as well
+as the password; it is protected by your iCloud account, not this app's sandbox.
 
-**Migration is one-way.** The first Keychain-enabled launch that finds a legacy
-`credentials/<b64-account>` file copies it into the Keychain, reads it back to
-verify, then **deletes the file** so no plaintext copy remains. Consequently a
-build *without* the entitlement (or an older, file-only build) run afterwards
-finds no credential and fails with `no stored credential for account` until the
-password is entered again in the app. Bisecting to a pre-013 build against a
-production repo needs the password re-entered first.
+**Turning sync off.** The toolbar's key ("Password") menu, *Sync repository via
+iCloud Keychain* (`syncCredentialsViaICloud` in the App Group defaults, on by
+default), re-stores the item because the synchronizable attribute cannot be changed
+in place. Turning it **off asks for confirmation**: deleting a synchronizable item
+deletes it from your other Macs too. There is deliberately no plaintext fallback: if
+the re-add fails twice the record is gone and the token must be pasted again.
+
+**Reset (wipe and re-paste).** Quit KopiaBrowser and unmount every domain, then:
+
+```sh
+open app/build/Debug/KopiaBrowser.app --args --reset-repository
+```
+
+It removes the repository record, the pre-095 password item and file (keyed by
+the old config path), the old config file, the old `credentials/` directory and
+kopia's cache. Then paste the token again. Deleting a synchronizable item also
+deletes it on other Macs.
 
 **Troubleshooting**
 
-- `keychain unavailable (-34018, missing keychain-access-groups entitlement);
-  using the file store` in the log: the running binary was signed without the
-  entitlement, so it degraded to the file store instead of failing. Check:
+- `no repository connection in the keychain — connect a repository in the app first`
+  (extension log): nothing is stored, or it has not synced yet. Use *Reconnect from
+  iCloud Keychain*, or paste the token.
+- `This repository can't be used yet: …` when pasting a token: the policy above;
+  the message names the unsupported field or storage type.
+- `keychain unavailable (-34018 …)` / "This build cannot use the Keychain": the
+  running binary was signed without `keychain-access-groups`. Check:
   ```sh
   codesign -d --entitlements - app/build/Debug/KopiaBrowser.app 2>&1 | grep -A3 keychain-access-groups
   security cms -D -i app/build/Debug/KopiaBrowser.app/Contents/embedded.provisionprofile | plutil -p - | grep -A2 keychain-access-groups
   ```
-  Both must list a group covering `L3UL39T9CD.org.liqui.kopiabrowser` (the
-  profile may hold the wildcard `L3UL39T9CD.*`). If not: rebuild with
-  `make app` (it passes `-allowProvisioningUpdates`, which lets Xcode
-  create/refresh the profile; Xcode must be signed in to the team's Apple ID).
-  Builds made with `make app KEYCHAIN=0` (see README) leave the Keychain code
-  out entirely and use the file store by design; the two `*.nokeychain.entitlements`
-  files are generated from the base entitlements (`tools/gen-entitlements.sh`;
-  `--check` runs in `make test-swift*` and fails if a variant is stale).
-- `no stored credential for account` right after an upgrade: see "Migration is
-  one-way" above; re-enter the password.
+  Both must cover `L3UL39T9CD.org.liqui.kopiabrowser` (the profile may hold the
+  wildcard `L3UL39T9CD.*`). Rebuild with `make app` (it passes
+  `-allowProvisioningUpdates`; Xcode must be signed in). There is **no file
+  fallback any more**: a build without the entitlement cannot hold a repository.
+  `make app KEYCHAIN=0` (README) therefore no longer works for the app; see 095.
 - `keychain read failed: -25308` (interaction not allowed): the Mac has not been
-  unlocked since boot; `AfterFirstUnlock` items are unavailable until the first
-  unlock.
-- Real-Keychain unit tests need the entitlement: run `make test-swift-app`
-  (hosted in the signed app). They use a throwaway service and never create a
-  synchronizable item.
-- **Manual QA (not automatable): iCloud sync.** On two Macs signed in to the same
-  Apple ID with iCloud Keychain enabled, import the config on Mac B and confirm
-  the extension opens its session without re-entering the password. Also test
-  the screen-lock case with `tools/lock-credential-test.sh` (see prompts/013).
+  unlocked since boot; `AfterFirstUnlock` items are unavailable until then.
+- Bisecting to a build from before prompts/095 needs the repository re-pasted into
+  that build (older builds read a config file and a per-path password item).
+- Tests: unhosted `make test-swift` keeps the record in memory; the hosted
+  `make test-swift-app` uses a throwaway service and never a synchronizable item.
+- `An older version of the application is currently in use` when removing or
+  adding a domain: `fileproviderd` sees older-versioned copies of the app registered
+  with LaunchServices (`lsregister -dump | grep KopiaBrowser.app`); unregister the
+  stale copies (`lsregister -u <path>`; build artifacts only), keep just
+  `app/build/Debug`, and retry. Every xcodebuild is stamped with the same build
+  number so Debug is never older than a Release from the same tree.
+- **Manual QA (not automatable): iCloud sync.** On a second Mac signed in to the
+  same Apple ID with iCloud Keychain enabled, install the Developer-ID `.dmg`, launch,
+  and mount a slice with **no token pasted and no file copied**. Success proves the
+  sync, because nothing else can supply the repository parameters.
 
 ## 9. End-to-end checks
 
