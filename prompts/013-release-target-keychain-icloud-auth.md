@@ -57,7 +57,7 @@ nothing mounted; that is why `FORCE=1` was used.
    **A.0 live check (optional).** Re-enter a domain's password (rewrites the
    credential file), lock the screen, confirm reads keep working. Old files
    keep their old protection class until rewritten.
-2. **Item 3 — Keychain backend — CODE DONE 2026-09-20, live migration pending.**
+2. **Item 3 — Keychain backend — CODE DONE and LIVE-VERIFIED 2026-09-20 (migration + cross-process read).**
    Phase 1 (`aa3e0180`): `CredentialStore` facade over `FileBackend` /
    `KeychainBackend`, `CredentialStorage` (selection, migration that
    **deletes the plaintext file after a verified copy** — decided by the user,
@@ -78,7 +78,23 @@ nothing mounted; that is why `FORCE=1` was used.
    new build against a live domain (first read migrates the production
    credential file into the Keychain and deletes it), the settings switch to
    turn iCloud sync off, `KEYCHAIN=0` source-builder variant, and the
-   `runbook.md` -34018 entry. `make test-swift` (138, 55 skipped) and
+   `runbook.md` -34018 entry.
+   **Live result, 07:04:** launching the new build migrated the production
+   credential (app process: `migrated credential from the file store to the
+   keychain`) and deleted `credentials/<b64 …/kopia/config>`; then mounting a
+   small subdomain made the *Provider* (a different process) open its session
+   at 07:04:36 by reading the Keychain item the app wrote — the app↔extension
+   sharing works — and files materialized. Transient
+   `no DomainConfig for domain …` / `item(for:) failed … notAuthenticated`
+   lines during the ~4 s before `session opened` are the domain-creation race
+   seen earlier at 05:21:38 (DomainConfig not yet visible to a freshly spawned
+   Provider), unrelated to the credential. The migrated item is
+   synchronizable (default-on), so it now syncs via iCloud Keychain if enabled
+   on this Mac. An earlier Sep 18 test-container credential file
+   (`…/Data/tmp/kopiabrowser-test-container/kopia/config`) also vanished
+   before this run — most likely migrated by an app-hosted test reading that
+   account through the new Keychain-primary store; unverified. Follow-up: make
+   hosted tests use throwaway accounts only. `make test-swift` (138, 55 skipped) and
    `make test-swift-app` (55) green.
    (Original item text follows.) **Item 3 — Keychain backend** (Debug first; needs no Developer ID).
    Backend protocol; `KEYCHAIN_SHARING` compilation condition + xcconfig;
