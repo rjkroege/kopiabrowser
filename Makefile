@@ -41,13 +41,24 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vendor-kopia libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+.PHONY: vendor-kopia quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+
+# Every xcodebuild invocation writes its products to app/build/<Config>, for
+# targets AND schemes. Without SYMROOT, `xcodebuild -scheme ... test` uses
+# ~/Library/Developer/Xcode/DerivedData, giving a second, competing registered
+# copy of the same bundle IDs (see runbook.md "stale build" gotcha).
+XCSYMROOT := SYMROOT=$(CURDIR)/app/build
+
+# Quit the running app and refuse to build under a live Provider.appex.
+# A prerequisite of everything that writes app/build.
+quit-app:
+	@./tools/quit-app.sh
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
-app: $(BUILD)/libkopiafp.a
+app: quit-app $(BUILD)/libkopiafp.a
 	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
-		-target KopiaBrowser -configuration Debug build
+		-target KopiaBrowser -configuration Debug $(XCSYMROOT) build
 
 libkopiafp: $(BUILD)/libkopiafp.a
 
@@ -78,11 +89,11 @@ $(BUILD)/libkopiafp.a: $(GO_SRCS)
 # rule above would otherwise skip a rebuild that only changes flags, not
 # sources. Bundle IDs and the App Group container are identical to Debug;
 # only KFPTAGS (storage backends) and Go/Swift optimization level differ.
-release:
+release: quit-app
 	rm -f $(BUILD)/libkopiafp.a
 	$(MAKE) $(BUILD)/libkopiafp.a KFPTAGS=release GOEXTRA='-trimpath -ldflags "-s -w"'
 	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
-		-target KopiaBrowser -configuration Release build
+		-target KopiaBrowser -configuration Release $(XCSYMROOT) build
 
 # The smoke test (prompts/design.md P3 acceptance): drive the C ABI end to end
 # against the P0 test repository. Run tools/mkrepo.sh first.
@@ -111,19 +122,19 @@ cover: test-cover
 
 # Swift-side unit tests (KopiaExtension logic — e.g. eviction-safety
 # invariants in Item). Needs the FFI archive since the framework links it.
-test-swift: $(BUILD)/libkopiafp.a
+test-swift: quit-app $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
-		-scheme KopiaExtensionTests -configuration Debug \
+		-scheme KopiaExtensionTests -configuration Debug $(XCSYMROOT) \
 		-destination 'platform=macOS,arch=arm64'
 
 # Same run, instrumented for coverage. xcodebuild refuses to write into an
 # existing result bundle, so clear last run's first. The bundle is left in
 # place afterward (open it, or run `xcrun xccov view --report --files-for-target
 # KopiaExtension ...`) for line-by-line inspection beyond the summary below.
-test-swift-cover: $(BUILD)/libkopiafp.a
+test-swift-cover: quit-app $(BUILD)/libkopiafp.a
 	rm -rf $(BUILD)/swift-tests.xcresult
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
-		-scheme KopiaExtensionTests -configuration Debug \
+		-scheme KopiaExtensionTests -configuration Debug $(XCSYMROOT) \
 		-destination 'platform=macOS,arch=arm64' \
 		-enableCodeCoverage YES \
 		-resultBundlePath ../$(BUILD)/swift-tests.xcresult
@@ -139,9 +150,9 @@ test-swift-html: test-swift-cover
 # App-target unit tests (DomainModel: token decode, import gating, the
 # switch-confirmation state machine — prompts/026-swift-test-coverage-70-percent.md §5). Hosted
 # in KopiaBrowser.app (TEST_HOST/BUNDLE_LOADER), so this briefly launches it.
-test-swift-app: $(BUILD)/libkopiafp.a
+test-swift-app: quit-app $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
-		-scheme KopiaBrowserTests -configuration Debug \
+		-scheme KopiaBrowserTests -configuration Debug $(XCSYMROOT) \
 		-destination 'platform=macOS,arch=arm64'
 
 clean:

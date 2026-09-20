@@ -41,7 +41,7 @@ public enum CredentialStore {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            try Data(password.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+            try Data(password.utf8).write(to: url, options: [.atomic])
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             return true
         } catch {

@@ -75,6 +75,13 @@ no` and unchanged reconciliation counts across two consecutive reloads) —
 see `prompts/025-graceful-restart-path.md`'s "Open questions" for the
 original open item this closes.
 
+> **2026-09-19:** the Makefile now passes `SYMROOT=app/build` to every
+> `xcodebuild` (test schemes included), so `make test-swift*` no longer builds
+> into DerivedData, and `make app`/`release`/`test-*` first run
+> `tools/quit-app.sh` (graceful quit; hard stop if a `Provider.appex` is
+> still running; `FORCE=1` overrides). The gotcha below therefore only
+> applies to DerivedData copies built before this change.
+
 **Gotcha: reload can silently keep serving a stale build if the domain was
 ever registered against a *different* build output location.** `make
 app`/`make release` build into `app/build/Debug` (or `Release`) —

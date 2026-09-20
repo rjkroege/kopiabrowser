@@ -50,6 +50,20 @@ on purpose. Confirmed live (`prompts/062`, 2026-08-27) to avoid the
 stream-reset fallback entirely (`fileproviderctl dump` showed
 `stream reset: no` across two consecutive reloads).
 
+## 0. The Makefile now enforces rules 1 and 4 and single-location builds (2026-09-19)
+
+`make app`, `make release`, `make test-swift`, `make test-swift-cover` and
+`make test-swift-app` all depend on `quit-app` (`tools/quit-app.sh`): it asks
+KopiaBrowser to quit gracefully (`osascript ... to quit`), waits, then
+**fails the build** if any `Provider.appex` is still alive (quitting the UI
+does not stop a Provider serving a domain — unmount/disconnect first, never
+kill). `FORCE=1 make app` overrides the Provider check; only with nothing
+mounted. Raw `xcodebuild` bypasses this — run `make quit-app` first.
+Every `xcodebuild` also passes `SYMROOT=app/build`, so test builds no longer
+land in DerivedData; **the text of rule 3 below describes the pre-2026-09-19
+layout** and now applies only to stale DerivedData copies still on disk or
+registered (delete them and re-`lsregister` `app/build/...`).
+
 ## 3. Know which binary is *actually* live before you rebuild it
 
 Three different build outputs can each be "the KopiaBrowser that's
