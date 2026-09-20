@@ -120,7 +120,11 @@ Never patch `kopia/` in place in this repo — the fork clone is the source of t
 - **Kopia fork:** branch `in-memory-config` in `/Users/rjkroege/tools/_builds/kopia`,
   forked from `localisms` (1090bf77), one commit `b699cac2` (`repo/open.go`,
   `repo/maintenance/maintenance_run.go`, new `repo/open_local_config_test.go`).
-  **Local only — not pushed.** Its new tests pass; `go test ./repo/
+  **Local only — not pushed.** *Update 2026-09-20 (per the user):* that commit was
+  undone with `git reset --mixed`; the branch is now at the `localisms` tip with the
+  three files as **uncommitted working-tree changes** (recover the commit with
+  `git cherry-pick b699cac2` while it is still in the reflog). The vendored copy
+  here is committed. Its new tests pass; `go test ./repo/
   ./repo/maintenance/...` passes except `TestMetrics_CompressibleData` (36 vs 33),
   which fails identically on unmodified `localisms`.
 - **Vendored:** `kopia/` re-vendored from that branch (`1933c1c8`). Before the
@@ -144,15 +148,19 @@ Never patch `kopia/` in place in this repo — the fork clone is the source of t
 - **Not done here:** the Swift side (095) — the Keychain item, `hasRepository`,
   arrival polling, the connect-dialog affordance, wipe and re-paste.
 
-## Open questions (for 095, not blocking this issue)
+## Decisions on the open questions (2026-09-20, from the user)
 
-- Which provider fields go in the device-only item, given that kopia rewrites
-  nothing? Candidates: `sessionToken`, `webIdentityToken` (static, expiring
-  inputs). Path-valued fields are unsupported for sync.
-- The production repo is `cdnread` (S3 write + CDN read). If day-one scope is that
-  provider only, the classification is small and can be tested exhaustively.
-- Whether `hostname`/`username` should be user-visible so two Macs are never one
-  identity by accident.
+- **First-version provider scope: only providers shaped like the production repo**
+  (`cdnread`, and plain S3 with static access keys). A configuration with a role,
+  session token, web-identity token or path-valued field is refused with a clear
+  message; there is **no device-only item in the first version** (nothing in the
+  supported shape is short-lived or device-bound). The scope grows as needed.
+- **`hostname`/`username` do not sync**; they stay per-device defaults. Revisit when
+  needed.
+- Verified on 2026-09-20 (values not printed): the production `cdnread` config sets
+  `accessKeyID`, `secretAccessKey`, `bucket`, `endpoint`, `region`, `cdnURL`,
+  `duration`; `sessionToken`, `roleARN`, `roleEndpoint`, `roleRegion`, `sessionName`
+  are empty.
 
 ## Acceptance criteria
 
