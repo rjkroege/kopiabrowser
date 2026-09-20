@@ -119,7 +119,21 @@ nothing mounted; that is why `FORCE=1` was used.
    fallback to the file store; migration from the legacy file; unit tests
    against an in-memory fake, distinct service namespace, never synchronizable
    in tests.
-3. **Item 1 — Release build (code parts).** `REV` stamping (Makefile, three
+3. **Item 1 — Release build — CODE DONE 2026-09-20 (three commits), Developer ID
+   path UNVERIFIED (no certificate / notary profile yet).** Done: revision
+   stamping in all three bundles + Go archive + extension init log
+   (`9c0ea0a8`); entitlements generated from the base files, Release without the
+   `/tmp` exception, verified with `codesign` (`352d3ec8`); `make release`
+   preflight, `xcodebuild archive`+`-exportArchive` (`tools/ExportOptions.plist`),
+   `tools/package-release.sh` (notarize + staple app, `.dmg` with `/Applications`
+   link, sign + notarize + staple dmg, spctl checks), `SIGN=dev|devid`,
+   `NOTARIZE=0|1`, runbook §0 (this commit). Verified: default `make release`
+   fails fast with a plain preflight message; `make release SIGN=dev` builds a
+   dmg; the devid packaging steps were only dry-run (`DRY_RUN=1`).
+   **Still to do once the signing prerequisites exist:** run `make release`
+   end to end, fix whatever Developer ID export/notarization rejects, and run
+   the Gatekeeper check on another Mac / the VM (item 2).
+   (Original item text follows.) **Item 1 — Release build (code parts).** `REV` stamping (Makefile, three
    `Info.plist`s incl. Provider's hardcoded `1.0`/`1`, Go `-X main.revision`,
    `dist/KopiaBrowser-$(REV).dmg`); per-config entitlements without the
    `/tmp` exception; `.dmg` packaging; preflight; sign/notarize/staple steps

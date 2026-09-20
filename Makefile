@@ -41,7 +41,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vendor-kopia check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+.PHONY: vendor-kopia release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
 # targets AND schemes. Without SYMROOT, `xcodebuild -scheme ... test` uses
@@ -70,6 +70,20 @@ XCSYMROOT += -allowProvisioningUpdates
 REV      := $(shell git describe --always --dirty --abbrev=12)
 BUILDNUM := $(shell git rev-list --count HEAD)
 XCREV    := MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$(BUILDNUM) KOPIA_GIT_REVISION=$(REV)
+
+# Release signing (prompts/013 item 1). Default: Developer ID + notarization,
+# the only build that runs on other Macs. `make release SIGN=dev` is the local,
+# NON-distributable build (Apple Development signing, no notarization);
+# NOTARIZE=0 skips just the (minutes-long) notarization.
+SIGN           ?= devid
+NOTARIZE       ?= 1
+NOTARY_PROFILE ?= kopiabrowser-notary
+ifeq ($(SIGN),dev)
+override NOTARIZE := 0
+endif
+DIST        := dist
+DMG         := $(DIST)/KopiaBrowser-$(REV).dmg
+RELEASE_APP := $(if $(filter dev,$(SIGN)),app/build/Release/KopiaBrowser.app,$(DIST)/export/KopiaBrowser.app)
 
 # The entitlements variants are generated from the two base files
 # (tools/gen-entitlements.sh); fail if a committed variant is stale.
@@ -116,13 +130,27 @@ $(BUILD)/libkopiafp.a: $(GO_SRCS)
 # rule above would otherwise skip a rebuild that only changes flags, not
 # sources. Bundle IDs and the App Group container are identical to Debug;
 # only KFPTAGS (storage backends) and Go/Swift optimization level differ.
-release: quit-app
-	@echo "release: building revision $(REV) (build $(BUILDNUM))"
+release: release-preflight quit-app
+	@echo "release: building revision $(REV) (build $(BUILDNUM)), SIGN=$(SIGN) NOTARIZE=$(NOTARIZE)"
 	rm -f $(BUILD)/libkopiafp.a
 	$(MAKE) $(BUILD)/libkopiafp.a KFPTAGS=release GOEXTRA='-trimpath -ldflags "-s -w -X main.revision=$(REV)"'
+ifeq ($(SIGN),dev)
 	cd app && xcodebuild -project KopiaBrowser.xcodeproj \
 		-target KopiaBrowser -configuration Release $(XCSYMROOT) $(XCREV) build
-	@echo "release: built revision $(REV) -> app/build/Release/KopiaBrowser.app"
+else
+	rm -rf $(DIST)/KopiaBrowser.xcarchive $(DIST)/export
+	cd app && xcodebuild archive -project KopiaBrowser.xcodeproj -scheme KopiaBrowser \
+		-configuration Release -archivePath ../$(DIST)/KopiaBrowser.xcarchive \
+		$(XCSYMROOT) $(XCREV)
+	cd app && xcodebuild -exportArchive -archivePath ../$(DIST)/KopiaBrowser.xcarchive \
+		-exportPath ../$(DIST)/export -exportOptionsPlist ../tools/ExportOptions.plist \
+		-allowProvisioningUpdates
+endif
+	./tools/package-release.sh "$(RELEASE_APP)" "$(DMG)" "$(SIGN)" "$(NOTARIZE)" "$(NOTARY_PROFILE)"
+	@echo "release: built revision $(REV) -> $(DMG)"
+
+release-preflight:
+	@SIGN=$(SIGN) NOTARIZE=$(NOTARIZE) NOTARY_PROFILE=$(NOTARY_PROFILE) ./tools/release-preflight.sh
 
 # The smoke test (prompts/design.md P3 acceptance): drive the C ABI end to end
 # against the P0 test repository. Run tools/mkrepo.sh first.
