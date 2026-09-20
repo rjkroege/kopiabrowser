@@ -164,7 +164,9 @@ ones a prior Release process created. As above, verify with
 $CONTAINER/
   kopia/config              # kopia repo config (repo.Connect output)
   kopia/cache/              # kopia content/metadata cache
-  credentials/<b64-account> # repo password, 0600 (P5 dev store; see design §8)
+  credentials/<b64-account> # legacy repo-password file, 0600. Only present before the
+                            # Keychain migration or in a build without the keychain
+                            # entitlement (see §8.1 and design §8)
   domains/<domain-id>/
     store/store.bbolt       # metadata store (see §4)
     store/delta/            # dirty content, files named <itemID>.<generation>
@@ -1236,8 +1238,59 @@ Constraints:
   sandboxed extension. Dev builds only grant `/tmp/kopiabrowser-testrepo/…`
   (see `Provider.entitlements`); a filesystem repo elsewhere needs its path
   added to a `temporary-exception` entitlement (or use a network backend).
-- The password is stored per §"App Group container layout" credentials file
-  (dev store; production uses the Keychain — design §8).
+- The password is stored in the Keychain (see §8.1).
+
+### 8.1 Repository password: Keychain, sync, migration, troubleshooting
+
+**Where the password lives.** A generic-password item in the data-protection
+keychain, service `org.liqui.kopiabrowser.repository-password`, account = the
+kopia config path, access group `L3UL39T9CD.org.liqui.kopiabrowser`, class
+`AfterFirstUnlock` (readable while the screen is locked — the old
+`.completeFileProtection` file was not, which froze the background extension
+overnight). The app writes it and the extension reads it, through the
+`keychain-access-groups` entitlement in both entitlements files.
+
+**iCloud Keychain sync is on by default.** The item is written
+synchronizable, so if iCloud Keychain is enabled on this Mac the repository
+password is copied to your other Macs on the same Apple ID. It is protected by
+your iCloud account, not by this app's sandbox. Only the *password* syncs: the
+kopia *config* (backend parameters) does not, so a second Mac still needs the
+import flow in §8. Without iCloud Keychain the item simply stays on this Mac.
+
+**Migration is one-way.** The first Keychain-enabled launch that finds a legacy
+`credentials/<b64-account>` file copies it into the Keychain, reads it back to
+verify, then **deletes the file** so no plaintext copy remains. Consequently a
+build *without* the entitlement (or an older, file-only build) run afterwards
+finds no credential and fails with `no stored credential for account` until the
+password is entered again in the app. Bisecting to a pre-013 build against a
+production repo needs the password re-entered first.
+
+**Troubleshooting**
+
+- `keychain unavailable (-34018, missing keychain-access-groups entitlement);
+  using the file store` in the log: the running binary was signed without the
+  entitlement, so it degraded to the file store instead of failing. Check:
+  ```sh
+  codesign -d --entitlements - app/build/Debug/KopiaBrowser.app 2>&1 | grep -A3 keychain-access-groups
+  security cms -D -i app/build/Debug/KopiaBrowser.app/Contents/embedded.provisionprofile | plutil -p - | grep -A2 keychain-access-groups
+  ```
+  Both must list a group covering `L3UL39T9CD.org.liqui.kopiabrowser` (the
+  profile may hold the wildcard `L3UL39T9CD.*`). If not: rebuild with
+  `make app` (it passes `-allowProvisioningUpdates`, which lets Xcode
+  create/refresh the profile; Xcode must be signed in to the team's Apple ID).
+  Builds made with `KEYCHAIN=0` (see README) intentionally take this path.
+- `no stored credential for account` right after an upgrade: see "Migration is
+  one-way" above; re-enter the password.
+- `keychain read failed: -25308` (interaction not allowed): the Mac has not been
+  unlocked since boot; `AfterFirstUnlock` items are unavailable until the first
+  unlock.
+- Real-Keychain unit tests need the entitlement: run `make test-swift-app`
+  (hosted in the signed app). They use a throwaway service and never create a
+  synchronizable item.
+- **Manual QA (not automatable): iCloud sync.** On two Macs signed in to the same
+  Apple ID with iCloud Keychain enabled, import the config on Mac B and confirm
+  the extension opens its session without re-entering the password. Also test
+  the screen-lock case with `tools/lock-credential-test.sh` (see prompts/013).
 
 ## 9. End-to-end checks
 
