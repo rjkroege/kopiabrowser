@@ -36,7 +36,7 @@ them. Observed 2026-09-19: an idle `Provider.appex` is respawned by
 `fileproviderd` after `lsregister -f`, so the quit guard can trip even with
 nothing mounted; that is why `FORCE=1` was used.
 
-**Remaining, in order:**
+**Remaining, in order (item 1 done — see below):**
 
 1. **A.0 live check — DONE 2026-09-20 (locked-screen evidence).**
    `tools/lock-credential-test.sh` (uses `tools/lock-screen.sh`, which locks
@@ -50,8 +50,10 @@ nothing mounted; that is why `FORCE=1` was used.
    `.completeFileProtection`, and A.0 is what makes the difference. Caveat:
    the first full run printed a false PASS (its control loop split paths on
    the space in `Group Containers`); fixed, and the control reran cleanly.
-   Not yet done: confirm the old files are readable when *unlocked*, ruling
-   out a non-lock cause of the denial. (Original item follows.)
+   Unlocked control (06:19, `--control-only` with the screen unlocked): all
+   three files READABLE, so the denial was caused by the lock, not by the
+   files. (The script's verdict text says "under lock"; when unlocked, read
+   it as "readable unlocked".) A.0 is closed. (Original item follows.)
    **A.0 live check (optional).** Re-enter a domain's password (rewrites the
    credential file), lock the screen, confirm reads keep working. Old files
    keep their old protection class until rewritten.
