@@ -8,6 +8,10 @@
 	<array>
 		<string>L3UL39T9CD.org.liqui.kopiabrowser</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)org.liqui.kopiabrowser</string>
+	</array>
 	<key>com.apple.security.network.client</key>
 	<true/>
 	<key>com.apple.security.files.user-selected.read-write</key>

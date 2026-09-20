@@ -1,0 +1,75 @@
+// KeychainBackend against the REAL data-protection keychain (prompts/013).
+// Hosted in the signed KopiaBrowser app (TEST_HOST/BUNDLE_LOADER) so the
+// keychain-access-groups entitlement is in effect. Each test uses its own
+// throwaway service and NEVER creates a synchronizable item, so it cannot
+// touch or pollute the user's real iCloud-synced repository password.
+
+import XCTest
+@testable import KopiaExtension
+
+final class KeychainBackendTests: XCTestCase {
+    private var backend: KeychainBackend!
+    private let account = "/tmp/keychaintest/config"
+
+    override func setUp() {
+        super.setUp()
+        backend = KeychainBackend(service: "org.liqui.kopiabrowser.test.\(UUID().uuidString)",
+                                  synchronizable: false)
+    }
+
+    override func tearDown() {
+        backend.remove(account: account)
+        super.tearDown()
+    }
+
+    func testEntitlementIsInEffect() {
+        // -34018 here means the app was not signed with keychain-access-groups.
+        XCTAssertNotEqual(backend.read(account: account), .unavailable,
+                          "keychain-access-groups entitlement missing (errSecMissingEntitlement)")
+    }
+
+    func testRoundTripUpdateAndRemove() {
+        XCTAssertEqual(backend.read(account: account), .missing)
+        XCTAssertEqual(backend.write("first", account: account), .stored)
+        XCTAssertEqual(backend.read(account: account), .found("first"))
+        XCTAssertEqual(backend.write("second", account: account), .stored, "update in place")
+        XCTAssertEqual(backend.read(account: account), .found("second"))
+        XCTAssertTrue(backend.remove(account: account))
+        XCTAssertEqual(backend.read(account: account), .missing)
+    }
+
+    func testItemIsNotSynchronizableInTests() {
+        XCTAssertEqual(backend.write("x", account: account), .stored)
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: backend.service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: KeychainBackend.accessGroup,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnAttributes as String: true,
+        ]
+        var out: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(q as CFDictionary, &out), errSecSuccess)
+        let attrs = out as? [String: Any]
+        XCTAssertEqual(attrs?[kSecAttrSynchronizable as String] as? Bool ?? false, false)
+        XCTAssertEqual(attrs?[kSecAttrAccessible as String] as? String,
+                       kSecAttrAccessibleAfterFirstUnlock as String)
+    }
+
+    func testMigrationFromLegacyFileEndToEnd() {
+        // Real keychain primary + an in-memory legacy source.
+        final class Legacy: CredentialBackend {
+            var pw: String?
+            func read(account: String) -> CredentialLookup { pw.map(CredentialLookup.found) ?? .missing }
+            func write(_ p: String, account: String) -> CredentialWrite { pw = p; return .stored }
+            func remove(account: String) -> Bool { pw = nil; return true }
+        }
+        let legacy = Legacy(); legacy.pw = "from-file"
+        let storage = CredentialStorage(primary: backend, legacy: legacy)
+
+        XCTAssertEqual(storage.password(account: account), "from-file")
+        XCTAssertNil(legacy.pw, "plaintext legacy copy deleted after verified migration")
+        XCTAssertEqual(backend.read(account: account), .found("from-file"))
+    }
+}

@@ -43,6 +43,7 @@
 		AB0000000000000000000348 /* EnumeratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011A; };
 		AB0000000000000000000349 /* ExtensionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011B; };
 		AB000000000000000000034C /* DomainModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011C; };
+		AB0000000000000000000361 /* KeychainBackendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000181; };
 		AB000000000000000000034D /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 /* End PBXBuildFile section */
 
@@ -149,6 +150,7 @@
 		AB000000000000000000011A /* EnumeratorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnumeratorTests.swift; sourceTree = "<group>"; };
 		AB000000000000000000011B /* ExtensionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionTests.swift; sourceTree = "<group>"; };
 		AB000000000000000000011C /* DomainModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainModelTests.swift; sourceTree = "<group>"; };
+		AB0000000000000000000181 /* KeychainBackendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainBackendTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000206 /* KopiaBrowserTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KopiaBrowserTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -300,6 +302,7 @@
 			isa = PBXGroup;
 			children = (
 				AB000000000000000000011C /* DomainModelTests.swift */,
+				AB0000000000000000000181 /* KeychainBackendTests.swift */,
 				AB0000000000000000000B02 /* PutBackViewTests.swift */,
 			);
 			path = KopiaBrowserTests;
@@ -512,6 +515,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AB000000000000000000034C /* DomainModelTests.swift in Sources */,
+				AB0000000000000000000361 /* KeychainBackendTests.swift in Sources */,
 				AB0000000000000000000B32 /* PutBackViewTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -702,6 +706,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.extension;
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) KEYCHAIN_SHARING";
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/CKopiaFP";
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -738,6 +743,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.liqui.kopiabrowser.extension;
 				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) KEYCHAIN_SHARING";
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/CKopiaFP";
 				VERSIONING_SYSTEM = "apple-generic";
 			};

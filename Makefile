@@ -49,6 +49,11 @@ GOEXTRA     ?=
 # copy of the same bundle IDs (see runbook.md "stale build" gotcha).
 XCSYMROOT := SYMROOT=$(CURDIR)/app/build
 
+# keychain-access-groups (prompts/013) is a restricted entitlement: Xcode must
+# create/refresh a provisioning profile for it, which xcodebuild only does
+# with -allowProvisioningUpdates (needs the Apple ID signed in to Xcode).
+XCSYMROOT += -allowProvisioningUpdates
+
 # Quit the running app and refuse to build under a live Provider.appex.
 # A prerequisite of everything that writes app/build.
 quit-app:

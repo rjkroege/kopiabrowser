@@ -57,7 +57,30 @@ nothing mounted; that is why `FORCE=1` was used.
    **A.0 live check (optional).** Re-enter a domain's password (rewrites the
    credential file), lock the screen, confirm reads keep working. Old files
    keep their old protection class until rewritten.
-2. **Item 3 — Keychain backend** (Debug first; needs no Developer ID).
+2. **Item 3 — Keychain backend — CODE DONE 2026-09-20, live migration pending.**
+   Phase 1 (`aa3e0180`): `CredentialStore` facade over `FileBackend` /
+   `KeychainBackend`, `CredentialStorage` (selection, migration that
+   **deletes the plaintext file after a verified copy** — decided by the user,
+   see memory `keychain-migration-deletes-plaintext-credential`; -34018
+   fallback), fakes-based tests. `FileBackend` takes an injectable directory
+   because on macOS 27 an unhosted xctest is refused the App Group container
+   (TCC `kTCCServiceSystemPolicyAppData`). Phase 2 (this commit):
+   `keychain-access-groups` = `$(AppIdentifierPrefix)org.liqui.kopiabrowser`
+   in both entitlements files, `KEYCHAIN_SHARING` defined on the
+   KopiaExtension framework target (Debug and Release), and
+   `-allowProvisioningUpdates` in the Makefile. Xcode satisfied the
+   entitlement with its existing wildcard "Mac Team Provisioning Profile: *"
+   (`keychain-access-groups: L3UL39T9CD.*`) — no new App ID/profile needed
+   for Debug. Real-keychain tests hosted in the app
+   (`KeychainBackendTests`, throwaway service, never synchronizable): pass.
+   Accessibility is `AfterFirstUnlock`, *not* `...ThisDeviceOnly` (a
+   synchronizable item cannot be ThisDeviceOnly). **Not yet done:** run the
+   new build against a live domain (first read migrates the production
+   credential file into the Keychain and deletes it), the settings switch to
+   turn iCloud sync off, `KEYCHAIN=0` source-builder variant, and the
+   `runbook.md` -34018 entry. `make test-swift` (138, 55 skipped) and
+   `make test-swift-app` (55) green.
+   (Original item text follows.) **Item 3 — Keychain backend** (Debug first; needs no Developer ID).
    Backend protocol; `KEYCHAIN_SHARING` compilation condition + xcconfig;
    `keychain-access-groups` entitlement (automatic signing covers Debug);
    data-protection keychain; `kSecAttrSynchronizable` default-on; -34018
