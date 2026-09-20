@@ -250,12 +250,24 @@ final class DomainModelTests: XCTestCase {
 
     /// Cleans up whatever fileproviderd may have speculatively registered for
     /// `config` (prompts/004-stray-ghost-domain.md) — mirrors DomainModel's own domain
-    /// construction so it targets the exact same identifier.
-    private func removeIfRegistered(_ config: DomainConfig) {
+    /// construction so it targets the exact same identifier. It must AWAIT the
+    /// removal: fileproviderd registers the ghost asynchronously and the test
+    /// process may exit first, which is how every test run used to leave a stale
+    /// `swifttest-*` domain (and a leftover Provider) behind.
+    private func removeGhost(_ config: DomainConfig) async {
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
             displayName: config.displayName)
-        NSFileProviderManager.remove(domain) { _ in }
+
+        // give the speculative registration a moment to land, then remove — twice,
+        // since the first attempt can still race it.
+        for _ in 0..<2 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+
+            let done = expectation(description: "remove ghost \(config.id)")
+            NSFileProviderManager.remove(domain) { _ in done.fulfill() }
+            await fulfillment(of: [done], timeout: 5)
+        }
     }
 
     // MARK: refresh (never registers or removes a domain itself, but see the
@@ -267,7 +279,7 @@ final class DomainModelTests: XCTestCase {
         let config = DomainConfig(id: "swifttest-refresh-\(UUID().uuidString)",
                                   displayName: "swifttest-refresh-ghost-\(UUID().uuidString)",
                                   source: "test@x:/y", readOnly: false)
-        defer { removeIfRegistered(config) }
+        addTeardownBlock { await self.removeGhost(config) }
 
         model.refresh(config)
 
@@ -288,7 +300,7 @@ final class DomainModelTests: XCTestCase {
         let config = DomainConfig(id: "swifttest-reload-\(UUID().uuidString)",
                                   displayName: "swifttest-reload-ghost-\(UUID().uuidString)",
                                   source: "test@x:/y", readOnly: false)
-        defer { removeIfRegistered(config) }
+        addTeardownBlock { await self.removeGhost(config) }
 
         model.reloadExtension(config)
 
