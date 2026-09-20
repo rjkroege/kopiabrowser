@@ -146,9 +146,49 @@ final class DomainModel: ObservableObject {
     /// already-attached repo, so there is nothing to add before one is attached.
     /// Re-evaluated on each render (connect/import publish statusMessage, which
     /// re-renders), so the gate updates as soon as a repo is attached.
-    var hasRepository: Bool {
-        guard let cfg = Shared.kopiaConfigPath else { return false }
-        return FileManager.default.fileExists(atPath: cfg.path)
+    @Published private(set) var hasRepository = RepositoryStore.isAttached()
+
+    /// Re-reads the Keychain. Cheap enough to call after every import, on
+    /// activation, and from the "Reconnect from iCloud Keychain" button.
+    func refreshRepositoryState() {
+        hasRepository = RepositoryStore.isAttached()
+    }
+
+    /// The connect dialog's "Reconnect from iCloud Keychain" (prompts/095): attach
+    /// the repository iCloud Keychain delivered, with no token pasted. Attaches the
+    /// repository only — mounts are chosen manually, so the cost of a new device is
+    /// predictable. Returns whether a repository was found.
+    @discardableResult
+    func reconnectFromKeychain() -> Bool {
+        switch RepositoryStore.load() {
+        case .found:
+            refreshRepositoryState()
+            announceKeychainRepository()
+            return true
+        case .missing:
+            statusMessage = "No KopiaBrowser repository found in iCloud Keychain yet. It can take a few minutes to arrive on a new Mac — try again, or paste a token."
+        case .corrupt:
+            statusMessage = "The repository in iCloud Keychain could not be read. Paste a token to replace it."
+        case .unavailable:
+            statusMessage = "This build cannot use the Keychain (missing keychain-access-groups entitlement)."
+        case .failed:
+            statusMessage = "The Keychain could not be read (is the Mac unlocked?)."
+        }
+
+        return false
+    }
+
+    /// At launch: if the Keychain already holds a repository this device has not
+    /// been told about, say so once ("found a pre-existing KopiaBrowser connection
+    /// and re-established it").
+    func announceKeychainRepositoryIfNew() {
+        guard hasRepository, !Shared.defaults.bool(forKey: Shared.repositoryAnnouncedKey) else { return }
+        announceKeychainRepository()
+    }
+
+    private func announceKeychainRepository() {
+        Shared.defaults.set(true, forKey: Shared.repositoryAnnouncedKey)
+        statusMessage = "Found your KopiaBrowser repository in iCloud Keychain and reconnected. Pick what to mount."
     }
 
     // MARK: repository password sync (prompts/013)
@@ -156,58 +196,41 @@ final class DomainModel: ObservableObject {
     /// Mirrors `Shared.syncCredentialsViaICloud` for the UI.
     @Published var syncCredentialsViaICloud = Shared.syncCredentialsViaICloud
 
-    /// Turns iCloud Keychain sync of the repository password on or off and
-    /// re-stores the stored item to match. Turning it off also removes the
-    /// synced copy from the user's other Macs (the UI confirms first).
+    /// Turns iCloud Keychain sync of the repository connection (storage
+    /// credentials and password) on or off and re-stores it to match. Turning it off
+    /// also removes the synced copy from the user's other Macs (the UI confirms
+    /// first).
     func setCredentialSync(_ enabled: Bool) {
         guard enabled != syncCredentialsViaICloud else { return }
 
-        guard let cfg = Shared.kopiaConfigPath, hasRepository else {
+        guard hasRepository else {
             Shared.syncCredentialsViaICloud = enabled
             syncCredentialsViaICloud = enabled
             return
         }
 
-        if CredentialStore.setSyncEnabled(enabled, account: cfg.path) {
+        if RepositoryStore.setSyncEnabled(enabled) {
             syncCredentialsViaICloud = enabled
             statusMessage = enabled
-                ? "The repository password now syncs through iCloud Keychain."
-                : "The repository password is now stored on this Mac only."
+                ? "The repository connection now syncs through iCloud Keychain."
+                : "The repository connection is now stored on this Mac only."
         } else {
             syncCredentialsViaICloud = Shared.syncCredentialsViaICloud
-            statusMessage = "couldn't change password syncing; if the repository stops opening, re-enter its token"
+            refreshRepositoryState()
+            statusMessage = "couldn't change syncing; if the repository stops opening, paste its token again"
         }
     }
 
     // MARK: repository connection
 
+    /// Development/test path: attach a filesystem repository (the P0 fixture,
+    /// `--add-test-domain`). Filesystem is refused by RepositoryPolicy in a Release
+    /// build.
     func connect(storagePath: String, password: String) {
-        guard let configURL = Shared.kopiaConfigPath else {
-            statusMessage = "no app group container — check entitlements"
-            return
-        }
+        let storage: [String: Any] = ["type": "filesystem", "config": ["path": storagePath]]
 
-        do {
-            try FileManager.default.createDirectory(
-                at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-
-            let cacheDir = configURL.deletingLastPathComponent().appendingPathComponent("cache").path
-
-            try KopiaFFI.callVoid(op: "repo.connect", args: RepoConnectArgs(
-                configPath: configURL.path,
-                password: password,
-                storageType: "filesystem",
-                storagePath: storagePath,
-                cacheDir: cacheDir))
-
-            if !CredentialStore.setPassword(password, account: configURL.path) {
-                statusMessage = "connected, but storing the repository password failed"
-                return
-            }
-
+        if attachRepository(storage: storage, password: password) {
             statusMessage = "connected: \(storagePath)"
-        } catch {
-            statusMessage = "connect failed: \(error.localizedDescription)"
         }
     }
 
@@ -219,11 +242,6 @@ final class DomainModel: ObservableObject {
     @discardableResult
     func importConfig(fromPath userConfigPath: String, source: String, password: String,
                       displayName: String, readOnly: Bool) -> Bool {
-        guard let containerConfig = Shared.kopiaConfigPath else {
-            statusMessage = "no app group container — check entitlements"
-            return false
-        }
-
         do {
             let raw = try Data(contentsOf: URL(fileURLWithPath: userConfigPath))
 
@@ -245,8 +263,9 @@ final class DomainModel: ObservableObject {
     /// containing the storage connection info AND the repository password, so it
     /// is a complete, self-contained descriptor — no config file or separate
     /// password entry needed. SECURITY: the token embeds the password; it is
-    /// never logged and never persisted by the UI. Only the derived storage
-    /// config is written to disk and the password goes to the CredentialStore.
+    /// never logged and never persisted by the UI. The storage config and the password
+    /// are stored together as one Keychain record (RepositoryStore); nothing is
+    /// written to disk.
     @discardableResult
     func importToken(_ token: String, source: String, displayName: String,
                      readOnly: Bool) -> Bool {
@@ -300,58 +319,30 @@ final class DomainModel: ObservableObject {
     /// prompts/026-swift-test-coverage-70-percent.md Q2): only touches the two size keys, never
     /// cacheDirectory itself.
     static func withDefaultedCacheSizes(_ caching: [String: Any]) -> [String: Any] {
-        var caching = caching
-        let defaultCacheBytes = 5_242_880_000
-
-        if (caching["maxCacheSize"] as? Int ?? 0) <= 0 {
-            caching["maxCacheSize"] = defaultCacheBytes
-        }
-        if (caching["maxMetadataCacheSize"] as? Int ?? 0) <= 0 {
-            caching["maxMetadataCacheSize"] = defaultCacheBytes
-        }
-
-        return caching
+        RepositoryConnection.withDefaultedCacheSizes(caching)
     }
 
-    /// Shared tail for both config-file and token imports: rewrite the cache
-    /// directory into the writable container and persist the config and
-    /// password. Never logs the password. Attaching a repository and adding a
-    /// domain to it are separate actions (prompts/054's picker adds domains
-    /// for sources it discovers inside the repo), so this does not add one.
+    /// Shared tail for every import: check the storage configuration against what
+    /// this version supports, then store the repository connection (storage config +
+    /// password) as one Keychain record. Nothing is written to disk. Never logs the
+    /// password. Attaching a repository and adding a domain to it are separate
+    /// actions (prompts/054's picker adds domains for sources it discovers inside
+    /// the repo), so this does not add one.
     @discardableResult
-    private func writeConfigAndPassword(config: [String: Any], password: String) -> Bool {
-        guard let containerConfig = Shared.kopiaConfigPath else {
-            statusMessage = "no app group container — check entitlements"
+    private func attachRepository(storage: [String: Any], password: String) -> Bool {
+        if case .unsupported(let why) = RepositoryPolicy.check(storage: storage) {
+            statusMessage = "This repository can't be used yet: \(why)."
             return false
         }
 
-        do {
-            var cfg = config
-
-            // rewrite the cache directory to a writable container path
-            let cacheDir = containerConfig.deletingLastPathComponent()
-                .appendingPathComponent("cache", isDirectory: true)
-            try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-
-            var caching = cfg["caching"] as? [String: Any] ?? [:]
-            caching["cacheDirectory"] = cacheDir.path
-            cfg["caching"] = Self.withDefaultedCacheSizes(caching)
-
-            try FileManager.default.createDirectory(
-                at: containerConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let out = try JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted])
-            try out.write(to: containerConfig, options: [.atomic])
-
-            if !CredentialStore.setPassword(password, account: containerConfig.path) {
-                statusMessage = "imported config, but storing the password failed"
-                return false
-            }
-
-            return true
-        } catch {
-            statusMessage = "import failed: \(error.localizedDescription)"
+        guard RepositoryStore.save(RepositoryConnection(storage: storage, password: password)) else {
+            statusMessage = "couldn't store the repository connection in the Keychain"
             return false
         }
+
+        refreshRepositoryState()
+        Shared.defaults.set(true, forKey: Shared.repositoryAnnouncedKey)
+        return true
     }
 
     /// Shared tail for both config-file and token imports that also add a
@@ -360,9 +351,14 @@ final class DomainModel: ObservableObject {
     @discardableResult
     private func finishImport(config: [String: Any], password: String, source: String,
                               displayName: String, readOnly: Bool) -> Bool {
-        guard writeConfigAndPassword(config: config, password: password) else { return false }
+        guard let storage = config["storage"] as? [String: Any] else {
+            statusMessage = "the config has no storage section"
+            return false
+        }
 
-        let storageType = ((config["storage"] as? [String: Any])?["type"] as? String) ?? "?"
+        guard attachRepository(storage: storage, password: password) else { return false }
+
+        let storageType = (storage["type"] as? String) ?? "?"
         appLog.info("imported \(storageType, privacy: .public) config for \(source, privacy: .public)")
 
         // Validate + warm the cache before adding the domain (P4): opening
@@ -391,7 +387,7 @@ final class DomainModel: ObservableObject {
         let storageType = (storage["type"] as? String) ?? "?"
         appLog.info("importTokenRepoOnly: decoded \(storageType, privacy: .public) storage")
 
-        guard writeConfigAndPassword(config: ["storage": storage], password: password) else { return false }
+        guard attachRepository(storage: storage, password: password) else { return false }
         statusMessage = "repository connected"
         return true
     }
@@ -409,9 +405,8 @@ final class DomainModel: ObservableObject {
     /// validate credentials/reachability and warm the shared metadata cache,
     /// showing staged progress; add the domain only on success (followup P4).
     func validateAndAddDomain(source: String, displayName: String, readOnly: Bool) {
-        guard let configURL = Shared.kopiaConfigPath,
-              let password = CredentialStore.password(account: configURL.path) else {
-            statusMessage = "no repository config/password to validate"
+        guard let spec = RepositoryStore.openSpec() else {
+            statusMessage = "no repository connection to validate"
             return
         }
 
@@ -419,11 +414,11 @@ final class DomainModel: ObservableObject {
         connectProgress = ConnectProgress(stage: "Connecting…", requestId: requestId)
         statusMessage = ""
 
-        // SECURITY: log the non-secret validate inputs (config path + source),
-        // never the password.
-        appLog.info("validate: config=\(configURL.path, privacy: .public) source=\(source, privacy: .public) req=\(requestId, privacy: .public)")
+        // SECURITY: log the non-secret validate inputs (source), never the
+        // password or the in-memory config (which holds credentials).
+        appLog.info("validate: in-memory config source=\(source, privacy: .public) req=\(requestId, privacy: .public)")
 
-        let args = RepoValidateArgs(configPath: configURL.path, password: password, source: source)
+        let args = RepoValidateArgs(config: spec.config, password: spec.password, source: source)
 
         Task.detached {
             do {
@@ -647,13 +642,12 @@ final class DomainModel: ObservableObject {
     /// browsing primitive. `path` is relative to source's root, no leading
     /// slash; empty lists source's own top-level children.
     func listSubpathChildren(source: String, path: String) async throws -> [SourceDirEntryOut] {
-        guard let configURL = Shared.kopiaConfigPath,
-              let password = CredentialStore.password(account: configURL.path) else {
+        guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }
 
         let result: SourceListDirResult = try KopiaFFI.call(op: "source.listDir", args: SourceListDirArgs(
-            configPath: configURL.path, password: password, source: source, path: path))
+            config: spec.config, password: spec.password, source: source, path: path))
 
         return result.entries
     }
@@ -664,8 +658,7 @@ final class DomainModel: ObservableObject {
     /// mount anything (prompts/054), so it works whether or not `source`
     /// already has a domain.
     func listSnapshots(source: String) async throws -> [ManifestOut] {
-        guard let configURL = Shared.kopiaConfigPath,
-              let password = CredentialStore.password(account: configURL.path) else {
+        guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }
 
@@ -675,7 +668,7 @@ final class DomainModel: ObservableObject {
         defer { try? FileManager.default.removeItem(at: stateDir) }
 
         let opened: RepoOpenResult = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
-            configPath: configURL.path, password: password, source: source,
+            config: spec.config, password: spec.password, source: source,
             stateDir: stateDir.path, readOnly: true))
         defer { try? KopiaFFI.callVoid(op: "repo.close", handle: opened.handle, args: nil as KopiaFFI.Nothing?) }
 
@@ -689,13 +682,12 @@ final class DomainModel: ObservableObject {
     /// repository, mounted or not — the picker's discovery mechanism
     /// (prompts/054), so sources without a domain yet are still browsable.
     func listSources() async throws -> [SourceOut] {
-        guard let configURL = Shared.kopiaConfigPath,
-              let password = CredentialStore.password(account: configURL.path) else {
+        guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }
 
         let result: RepoSourcesResult = try KopiaFFI.call(
-            op: "repo.sources", args: RepoSourcesArgs(configPath: configURL.path, password: password))
+            op: "repo.sources", args: RepoSourcesArgs(config: spec.config, password: spec.password))
 
         return result.sources
     }

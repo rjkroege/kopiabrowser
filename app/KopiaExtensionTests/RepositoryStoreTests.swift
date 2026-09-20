@@ -45,7 +45,7 @@ final class RepositoryPolicyTests: XCTestCase {
     }
 
     func testOtherProvidersAreRefused() {
-        for type in ["b2", "azure", "sftp", "gcs", "gdrive", "filesystem", "rclone", "webdav", "storj"] {
+        for type in ["b2", "azure", "sftp", "gcs", "gdrive", "rclone", "webdav", "storj"] {
             guard case .unsupported(let why) = RepositoryPolicy.check(storage: ["type": type, "config": [:]]) else {
                 return XCTFail("\(type) should be refused")
             }
@@ -61,6 +61,15 @@ final class RepositoryPolicyTests: XCTestCase {
             XCTAssertTrue(why.contains(field), why)
             XCTAssertFalse(why.contains("s3cr3t"), "the message must never contain a credential")
         }
+    }
+
+    func testFilesystemIsADebugOnlyDevelopmentType() {
+        let verdict = RepositoryPolicy.check(storage: ["type": "filesystem", "config": ["path": "/tmp/x"]])
+        #if DEBUG
+        XCTAssertEqual(verdict, .supported)
+        #else
+        XCTAssertNotEqual(verdict, .supported)
+        #endif
     }
 
     func testMissingTypeIsRefused() {
@@ -127,3 +136,59 @@ final class RepositoryStorageTests: XCTestCase {
         guard case .missing = store.load() else { return XCTFail("expected missing") }
     }
 }
+
+final class RepositoryInMemoryConfigTests: XCTestCase {
+    func testInMemoryConfigHasStorageAndDeviceLocalCachingOnly() throws {
+        let c = RepositoryConnection(storage: cdnreadStorage(), password: "pw")
+        guard case .object(let obj) = c.inMemoryConfig(cacheDirectory: "/cache/dir") else { return XCTFail("not an object") }
+
+        XCTAssertEqual(Set(obj.keys), ["storage", "caching"], "no hostname/username, no password")
+
+        guard case .object(let caching)? = obj["caching"] else { return XCTFail("no caching") }
+        XCTAssertEqual(caching["cacheDirectory"], .string("/cache/dir"))
+        XCTAssertEqual(caching["maxCacheSize"], .int(5_242_880_000))
+        XCTAssertEqual(caching["maxMetadataCacheSize"], .int(5_242_880_000))
+    }
+
+    func testJSONValueRoundTripsBoolsIntsAndDoubles() throws {
+        let any: [String: Any] = ["b": true, "i": 7, "d": 1.5, "s": "x", "n": NSNull(), "a": [1, "two"], "o": ["k": false]]
+        let encoded = try JSONEncoder().encode(JSONValue(any: any))
+        let back = try JSONDecoder().decode(JSONValue.self, from: encoded)
+
+        guard case .object(let o) = back else { return XCTFail("not an object") }
+        XCTAssertEqual(o["b"], .bool(true))
+        XCTAssertEqual(o["i"], .int(7))
+        XCTAssertEqual(o["d"], .double(1.5))
+        XCTAssertEqual(o["s"], .string("x"))
+        XCTAssertEqual(o["n"], .null)
+        XCTAssertEqual(o["a"], .array([.int(1), .string("two")]))
+        XCTAssertEqual(o["o"], .object(["k": .bool(false)]))
+    }
+
+    func testFFIArgsCarryEitherConfigPathOrConfigNeverBoth() throws {
+        let inMem = try JSONEncoder().encode(RepoValidateArgs(config: .object(["storage": .null]), password: "pw", source: "s"))
+        let objA = try XCTUnwrap(JSONSerialization.jsonObject(with: inMem) as? [String: Any])
+        XCTAssertNotNil(objA["config"]); XCTAssertNil(objA["configPath"])
+
+        let file = try JSONEncoder().encode(RepoValidateArgs(configPath: "/p/config", password: "pw", source: "s"))
+        let objB = try XCTUnwrap(JSONSerialization.jsonObject(with: file) as? [String: Any])
+        XCTAssertEqual(objB["configPath"] as? String, "/p/config"); XCTAssertNil(objB["config"])
+    }
+}
+
+final class RepositoryRewriteTests: XCTestCase {
+    func testRewriteKeepsTheRecord() {
+        let backend = MemoryBackend()
+        let store = RepositoryStorage(backend: backend)
+        XCTAssertTrue(store.save(RepositoryConnection(storage: cdnreadStorage(), password: "pw")))
+
+        XCTAssertTrue(store.rewrite())
+        guard case .found(let c) = store.load() else { return XCTFail("record lost") }
+        XCTAssertEqual(c.password, "pw")
+    }
+
+    func testRewriteWithNothingStoredIsANoOp() {
+        XCTAssertTrue(RepositoryStorage(backend: MemoryBackend()).rewrite())
+    }
+}
+

@@ -35,8 +35,7 @@ enum FileRootedPutBack {
     /// Returns a short human-readable summary of what happened.
     static func run(source: String, manifest: ManifestOut, destinationURL: URL,
                     rwDomains: [DomainConfig], progress: Progress) async throws -> String {
-        guard let configURL = Shared.kopiaConfigPath,
-              let password = CredentialStore.password(account: configURL.path) else {
+        guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }
 
@@ -52,7 +51,7 @@ enum FileRootedPutBack {
         defer { try? FileManager.default.removeItem(at: stateDir) }
 
         let opened: RepoOpenResult = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
-            configPath: configURL.path, password: password, source: source,
+            config: spec.config, password: spec.password, source: source,
             stateDir: stateDir.path, readOnly: true, manifestID: manifest.id))
         defer { try? KopiaFFI.callVoid(op: "repo.close", handle: opened.handle, args: nil as KopiaFFI.Nothing?) }
 

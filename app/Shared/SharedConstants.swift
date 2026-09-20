@@ -49,6 +49,10 @@ public enum Shared {
 
     static let syncCredentialsKey = "syncCredentialsViaICloud"
 
+    /// Set once the app has told the user that it reconnected to a repository it
+    /// found in iCloud Keychain (so the notice is shown once per device).
+    public static let repositoryAnnouncedKey = "repositoryAnnounced"
+
     /// Whether the repository password is stored as an iCloud-Keychain
     /// synchronizable item (prompts/013). On by default. Only the app writes
     /// it; a change takes effect when the item is next rewritten.
@@ -107,6 +111,13 @@ public enum Shared {
         containerRoot?
             .appendingPathComponent("kopia", isDirectory: true)
             .appendingPathComponent("config")
+    }
+
+    /// kopia's local cache directory (content/metadata caches) inside the group
+    /// container. It is the one on-disk piece of the connection that remains; it
+    /// holds cached repository blobs, never credentials (prompts/095, 096).
+    public static var kopiaCacheDirectory: URL? {
+        kopiaConfigPath?.deletingLastPathComponent().appendingPathComponent("cache", isDirectory: true)
     }
 
     /// NSFileProviderServicing service name for cross-domain Put Back

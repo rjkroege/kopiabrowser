@@ -22,7 +22,15 @@ import Foundation
 /// decision). A configuration with a role, session token, web-identity token or
 /// path-valued field is refused rather than half-synced. The list grows as needed.
 public enum RepositoryPolicy {
-    public static let supportedTypes: Set<String> = ["cdnread", "s3"]
+    /// `filesystem` is a development/test type: allowed in Debug builds (the
+    /// fixture repository, `--add-test-domain`) and never in a Release build.
+    public static var supportedTypes: Set<String> {
+        #if DEBUG
+        return ["cdnread", "s3", "filesystem"]
+        #else
+        return ["cdnread", "s3"]
+        #endif
+    }
 
     /// Fields that make a configuration unsupported when set: short-lived
     /// credentials, role/OIDC flows, and a path that only means something on the
@@ -78,6 +86,40 @@ public struct RepositoryConnection {
         self.storage = storage
         self.password = password
     }
+}
+
+extension RepositoryConnection {
+    /// A cache with a zero/absent size makes kopia build a content cache whose
+    /// persistent backing is nil, then crash (SIGSEGV) on the first blob fetch, so
+    /// default the sizes. 5 GB matches kopia's own defaults. Pure: touches only the
+    /// two size keys, never cacheDirectory.
+    public static func withDefaultedCacheSizes(_ caching: [String: Any]) -> [String: Any] {
+        var caching = caching
+        let defaultCacheBytes = 5_242_880_000
+
+        if (caching["maxCacheSize"] as? Int ?? 0) <= 0 {
+            caching["maxCacheSize"] = defaultCacheBytes
+        }
+        if (caching["maxMetadataCacheSize"] as? Int ?? 0) <= 0 {
+            caching["maxMetadataCacheSize"] = defaultCacheBytes
+        }
+
+        return caching
+    }
+
+    /// This device's kopia config, in memory: the synced storage section plus a
+    /// device-local caching section. No hostname/username (they default per
+    /// device). Handed to the Go side as `config`; never written to disk.
+    public func inMemoryConfig(cacheDirectory: String) -> JSONValue {
+        let caching = Self.withDefaultedCacheSizes(["cacheDirectory": cacheDirectory])
+        return JSONValue(any: ["storage": storage, "caching": caching])
+    }
+}
+
+/// Everything an FFI call needs to open the repository from memory.
+public struct RepositoryOpenSpec {
+    public let config: JSONValue
+    public let password: String
 }
 
 struct RepositoryRecord {
@@ -156,13 +198,32 @@ final class RepositoryStorage {
     func remove() -> Bool {
         backend.remove(account: Self.account)
     }
+
+    /// Re-adds the item so attributes derived from settings (synchronizable) follow
+    /// the current setting; they cannot be changed in place. Removing a
+    /// synchronizable item also removes it from the user's other Macs. There is
+    /// deliberately no plaintext fallback: if the re-add fails twice the record is
+    /// lost and the token must be pasted again (the caller says so).
+    func rewrite() -> Bool {
+        guard case .found(let c) = load() else { return true } // nothing to rewrite
+
+        backend.remove(account: Self.account)
+        for _ in 0..<2 {
+            if backend.write((try? RepositoryRecord(connection: c).encoded()) ?? "", account: Self.account) == .stored {
+                return true
+            }
+        }
+
+        return false
+    }
 }
 
 /// The app-wide store. Under tests it uses an isolated, non-synchronizable
 /// service, exactly like CredentialStore, so a test can never touch or sync the
-/// real repository item.
+/// real repository item. Unhosted tests (no keychain entitlement) replace
+/// `storage` with an in-memory backend.
 public enum RepositoryStore {
-    static let storage: RepositoryStorage = {
+    static var storage: RepositoryStorage = {
         if Shared.isRunningTests {
             return RepositoryStorage(backend: KeychainBackend(service: KeychainBackend.repositoryTestService,
                                                               synchronizable: false))
@@ -178,4 +239,56 @@ public enum RepositoryStore {
 
     @discardableResult
     public static func remove() -> Bool { storage.remove() }
+
+    public static func isAttached() -> Bool {
+        if case .found = load() { return true }
+        return false
+    }
+
+    /// The connection plus this device's in-memory config, ready for an FFI call;
+    /// nil when no repository is attached (or the Keychain cannot be read). Also
+    /// makes sure kopia's cache directory exists.
+    public static func openSpec() -> RepositoryOpenSpec? {
+        guard case .found(let c) = load(), let cache = Shared.kopiaCacheDirectory else { return nil }
+
+        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        return RepositoryOpenSpec(config: c.inMemoryConfig(cacheDirectory: cache.path), password: c.password)
+    }
+
+    /// Turn iCloud Keychain sync of the repository on or off and re-store the item
+    /// to match. Returns false — and restores the previous setting — if the item
+    /// could not be re-stored (its token then has to be pasted again).
+    @discardableResult
+    public static func setSyncEnabled(_ enabled: Bool) -> Bool {
+        let previous = Shared.syncCredentialsViaICloud
+        Shared.syncCredentialsViaICloud = enabled
+
+        if storage.rewrite() { return true }
+
+        Shared.syncCredentialsViaICloud = previous
+        return false
+    }
+
+    /// Wipes every trace of a repository connection on this Mac: the repository
+    /// item, the pre-095 password item and file (keyed by the config path), the
+    /// old config file, and kopia's cache. Deleting a synchronizable item also
+    /// deletes it on the user's other Macs. Used by `--reset-repository`.
+    public static func wipeAll() {
+        storage.remove()
+
+        if let cfg = Shared.kopiaConfigPath {
+            CredentialStore.storage.remove(account: cfg.path)
+            try? FileManager.default.removeItem(at: cfg)
+        }
+
+        if let cache = Shared.kopiaCacheDirectory {
+            try? FileManager.default.removeItem(at: cache)
+        }
+
+        if let root = Shared.kopiaConfigPath?.deletingLastPathComponent().deletingLastPathComponent() {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent("credentials", isDirectory: true))
+        }
+
+        Shared.defaults.removeObject(forKey: Shared.repositoryAnnouncedKey)
+    }
 }

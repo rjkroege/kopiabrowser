@@ -84,14 +84,10 @@ final class DomainSession {
             throw NSFileProviderError(.notAuthenticated)
         }
 
-        guard let configURL = Shared.kopiaConfigPath,
-              FileManager.default.fileExists(atPath: configURL.path) else {
-            extLog.error("kopia config missing — connect a repository in the app first")
-            throw NSFileProviderError(.notAuthenticated)
-        }
-
-        guard let password = CredentialStore.password(account: configURL.path) else {
-            extLog.error("no stored repository password — connect a repository in the app first")
+        // The repository connection comes from the Keychain and is passed to the
+        // Go side in memory: there is no config file (prompts/095, 096).
+        guard let spec = RepositoryStore.openSpec() else {
+            extLog.error("no repository connection in the keychain — connect a repository in the app first")
             throw NSFileProviderError(.notAuthenticated)
         }
 
@@ -104,8 +100,8 @@ final class DomainSession {
         let result: RepoOpenResult
         do {
             result = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
-                configPath: configURL.path,
-                password: password,
+                config: spec.config,
+                password: spec.password,
                 source: config.source,
                 stateDir: stateDir.path,
                 readOnly: config.readOnly,

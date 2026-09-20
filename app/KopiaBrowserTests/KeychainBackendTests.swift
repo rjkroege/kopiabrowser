@@ -111,5 +111,62 @@ final class KeychainBackendTests: XCTestCase {
         XCTAssertEqual(c.password, "pw")
         XCTAssertEqual((c.storage["config"] as? [String: Any])?["bucket"] as? String, "b")
     }
+
+    // MARK: repository attach / reconnect / wipe (prompts/095)
+
+    private func token(storage: [String: Any], password: String = "pw") throws -> String {
+        let obj: [String: Any] = ["version": "1", "storage": storage, "password": password]
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        return data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    @MainActor
+    func testTokenImportAttachesTheRepositoryAndReconnectFindsIt() throws {
+        RepositoryStore.remove()
+        defer { RepositoryStore.remove() }
+
+        let model = DomainModel()
+        XCTAssertFalse(model.hasRepository)
+        XCTAssertFalse(model.reconnectFromKeychain(), "nothing in the keychain yet")
+
+        let t = try token(storage: ["type": "cdnread", "config": ["bucket": "b", "accessKeyID": "a", "secretAccessKey": "s"]])
+        XCTAssertTrue(model.importTokenRepoOnly(t))
+        XCTAssertTrue(model.hasRepository)
+        XCTAssertTrue(RepositoryStore.isAttached())
+
+        // a second DomainModel (a "new launch") finds it with no token
+        let relaunched = DomainModel()
+        XCTAssertTrue(relaunched.hasRepository)
+        XCTAssertTrue(relaunched.reconnectFromKeychain())
+        XCTAssertTrue(relaunched.statusMessage.contains("iCloud Keychain"))
+    }
+
+    @MainActor
+    func testUnsupportedConfigurationIsRefusedAndNothingIsStored() throws {
+        RepositoryStore.remove()
+        defer { RepositoryStore.remove() }
+
+        let model = DomainModel()
+        let t = try token(storage: ["type": "cdnread", "config": ["bucket": "b", "roleARN": "arn:aws:iam::1:role/x"]])
+
+        XCTAssertFalse(model.importTokenRepoOnly(t))
+        XCTAssertTrue(model.statusMessage.contains("roleARN"), model.statusMessage)
+        XCTAssertFalse(model.statusMessage.contains("arn:aws"), "never echo a value")
+        XCTAssertFalse(RepositoryStore.isAttached())
+    }
+
+    @MainActor
+    func testWipeAllRemovesTheRepositoryAndTheAnnouncementMarker() throws {
+        let model = DomainModel()
+        XCTAssertTrue(model.importTokenRepoOnly(try token(storage: ["type": "filesystem", "config": ["path": "/tmp/x"]])))
+        XCTAssertTrue(RepositoryStore.isAttached())
+
+        RepositoryStore.wipeAll()
+
+        XCTAssertFalse(RepositoryStore.isAttached())
+        XCTAssertFalse(Shared.defaults.bool(forKey: Shared.repositoryAnnouncedKey))
+    }
 }
 

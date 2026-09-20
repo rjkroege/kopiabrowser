@@ -39,6 +39,17 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        // Scripting hook (prompts/095): wipe every trace of the repository connection
+        // on this Mac — the Keychain record, the pre-095 password item/file, the old
+        // config file and kopia's cache — so the token can be pasted again. Deleting
+        // a synchronizable item also deletes it on the user's other Macs. Unmount
+        // every domain first.
+        //   open KopiaBrowser.app --args --reset-repository
+        if args.contains("--reset-repository") {
+            RepositoryStore.wipeAll()
+            appLog.info("reset-repository: wiped the repository connection on this Mac")
+        }
+
         // Scripting hook: remove exactly one domain by its raw identifier,
         // without touching any others — for cleaning up broken/orphaned
         // registrations (e.g. the KopiaBrowser-Ghost fallout,

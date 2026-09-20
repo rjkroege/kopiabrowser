@@ -48,20 +48,14 @@ enum TestDomainHarness {
                           manifestID: String? = nil) throws -> NSFileProviderDomain {
         try requireFixture()
 
-        guard let configURL = Shared.kopiaConfigPath else {
-            throw XCTSkip("no App Group container available")
-        }
+        // Unhosted xctest has no keychain entitlement (-34018): keep the repository
+        // record in memory. The extension code under test reads it through
+        // RepositoryStore exactly as in production.
+        RepositoryStore.storage = RepositoryStorage(backend: HarnessMemoryBackend.shared)
 
-        try FileManager.default.createDirectory(
-            at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let cacheDir = configURL.deletingLastPathComponent().appendingPathComponent("cache").path
-
-        try KopiaFFI.callVoid(op: "repo.connect", args: RepoConnectArgs(
-            configPath: configURL.path, password: fixturePassword,
-            storageType: "filesystem", storagePath: fixtureRepoPath, cacheDir: cacheDir))
-
-        guard CredentialStore.setPassword(fixturePassword, account: configURL.path) else {
-            throw XCTSkip("could not store fixture repo password")
+        let storage: [String: Any] = ["type": "filesystem", "config": ["path": fixtureRepoPath]]
+        guard RepositoryStore.save(RepositoryConnection(storage: storage, password: fixturePassword)) else {
+            throw XCTSkip("could not store the fixture repository connection")
         }
 
         let config = DomainConfig(id: "swifttest-\(UUID().uuidString)",
@@ -138,5 +132,33 @@ enum TestDomainHarness {
         }
 
         throw XCTSkip("empty path")
+    }
+}
+
+
+/// An in-memory CredentialBackend for unhosted tests (the real Keychain needs the
+/// signed app's entitlement).
+final class HarnessMemoryBackend: CredentialBackend {
+    static let shared = HarnessMemoryBackend()
+
+    private var items: [String: String] = [:]
+    private let lock = NSLock()
+
+    func read(account: String) -> CredentialLookup {
+        lock.lock(); defer { lock.unlock() }
+        return items[account].map(CredentialLookup.found) ?? .missing
+    }
+
+    func write(_ password: String, account: String) -> CredentialWrite {
+        lock.lock(); defer { lock.unlock() }
+        items[account] = password
+        return .stored
+    }
+
+    @discardableResult
+    func remove(account: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        items[account] = nil
+        return true
     }
 }

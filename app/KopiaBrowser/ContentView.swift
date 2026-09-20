@@ -42,12 +42,12 @@ struct ContentView: View {
         .toolbar {
             ToolbarItem {
                 Menu {
-                    Toggle("Sync password via iCloud Keychain", isOn: Binding(
+                    Toggle("Sync repository via iCloud Keychain", isOn: Binding(
                         get: { model.syncCredentialsViaICloud },
                         set: { on in
                             if on { model.setCredentialSync(true) } else { confirmStopSync = true }
                         }))
-                    Text("The repository password syncs to your other Macs through iCloud Keychain, if it is enabled.")
+                    Text("The repository connection (storage credentials and password) syncs to your other Macs through iCloud Keychain, if it is enabled.")
                 } label: {
                     Label("Password", systemImage: "key")
                 }
@@ -60,7 +60,7 @@ struct ContentView: View {
                 }
             }
         }
-        .alert("Stop syncing the repository password?",
+        .alert("Stop syncing the repository?",
                isPresented: $confirmStopSync) {
             Button("Stop Syncing", role: .destructive) { model.setCredentialSync(false) }
             Button("Cancel", role: .cancel) {}
@@ -70,6 +70,10 @@ struct ContentView: View {
         .sheet(isPresented: $showConnectSheet) { connectSheet }
         .sheet(isPresented: $showPutBackSheet) { PutBackView(model: model) }
         .onAppear {
+            // Read the Keychain at start (prompts/095): a repository iCloud Keychain
+            // delivered is announced once; with none, offer the connect dialog.
+            model.refreshRepositoryState()
+            model.announceKeychainRepositoryIfNew()
             if !model.hasRepository { showConnectSheet = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: .pickBackingRepository)) { _ in
@@ -100,13 +104,16 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Pick Backing Repository")
                 .font(.headline)
-            Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; only the derived storage config and password are stored.")
+            Text("Run `kopia repository status -st` to get the token, then paste it below. The token includes the repository password — it is not logged or saved by this app; the storage config and password are stored together in your Keychain (and synced through iCloud Keychain if enabled). If you already connected on another Mac, use “Reconnect from iCloud Keychain” instead.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("Connection token", text: $tokenText)
                 .textFieldStyle(.roundedBorder)
             HStack {
+                Button("Reconnect from iCloud Keychain") {
+                    if model.reconnectFromKeychain() { showConnectSheet = false }
+                }
                 Spacer()
                 Button("Cancel") {
                     tokenText = ""

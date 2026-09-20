@@ -157,8 +157,75 @@ public struct FFIItem: Codable {
     public let symlinkTarget: String?
 }
 
+/// A JSON value that can be nested inside an Encodable FFI argument — used to hand
+/// the Go side the repository's connection config in memory (`config`), so no
+/// config file, and no credential, is written to disk (prompts/096).
+public enum JSONValue: Codable, Equatable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    /// Converts the Foundation object graph JSONSerialization produces.
+    public init(any value: Any) {
+        switch value {
+        case is NSNull:
+            self = .null
+        case let n as NSNumber:
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                self = .bool(n.boolValue)
+            } else if CFNumberIsFloatType(n) {
+                self = .double(n.doubleValue)
+            } else {
+                self = .int(n.int64Value)
+            }
+        case let s as String:
+            self = .string(s)
+        case let a as [Any]:
+            self = .array(a.map(JSONValue.init(any:)))
+        case let d as [String: Any]:
+            self = .object(d.mapValues(JSONValue.init(any:)))
+        default:
+            self = .null
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let i = try? c.decode(Int64.self) { self = .int(i) }
+        else if let d = try? c.decode(Double.self) { self = .double(d) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let b): try c.encode(b)
+        case .int(let i): try c.encode(i)
+        case .double(let d): try c.encode(d)
+        case .string(let s): try c.encode(s)
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        }
+    }
+}
+
 public struct RepoOpenArgs: Encodable {
-    public var configPath: String
+    /// Where the repository's connection parameters come from: a kopia config
+    /// file (`configPath` — tests and CLI tools) or an in-memory config
+    /// (`config`: storage + caching — the app, so nothing is written to disk).
+    public var configPath: String?
+    public var config: JSONValue?
     public var password: String
     public var source: String
     public var stateDir: String
@@ -171,6 +238,17 @@ public struct RepoOpenArgs: Encodable {
     /// DomainConfig.subpath; source itself is always the unchanged, full
     /// shared-lineage identity regardless of this field.
     public var subpath: String?
+
+    public init(config: JSONValue, password: String, source: String, stateDir: String, readOnly: Bool,
+               manifestID: String? = nil, subpath: String? = nil) {
+        self.config = config
+        self.password = password
+        self.source = source
+        self.stateDir = stateDir
+        self.readOnly = readOnly
+        self.manifestID = manifestID
+        self.subpath = subpath
+    }
 
     public init(configPath: String, password: String, source: String, stateDir: String, readOnly: Bool,
                manifestID: String? = nil, subpath: String? = nil) {
@@ -191,9 +269,16 @@ public struct RepoOpenResult: Decodable {
 }
 
 public struct RepoValidateArgs: Encodable {
-    public var configPath: String
+    public var configPath: String?
+    public var config: JSONValue?
     public var password: String
     public var source: String
+
+    public init(config: JSONValue, password: String, source: String) {
+        self.config = config
+        self.password = password
+        self.source = source
+    }
 
     public init(configPath: String, password: String, source: String) {
         self.configPath = configPath
@@ -272,8 +357,14 @@ public struct RepoSourcesResult: Decodable {
 }
 
 public struct RepoSourcesArgs: Encodable {
-    public var configPath: String
+    public var configPath: String?
+    public var config: JSONValue?
     public var password: String
+
+    public init(config: JSONValue, password: String) {
+        self.config = config
+        self.password = password
+    }
 
     public init(configPath: String, password: String) {
         self.configPath = configPath
@@ -294,12 +385,20 @@ public struct SourceListDirResult: Decodable {
 }
 
 public struct SourceListDirArgs: Encodable {
-    public var configPath: String
+    public var configPath: String?
+    public var config: JSONValue?
     public var password: String
     public var source: String
     /// Slash-separated path relative to source's root, no leading slash;
     /// empty lists source's own top-level children.
     public var path: String
+
+    public init(config: JSONValue, password: String, source: String, path: String = "") {
+        self.config = config
+        self.password = password
+        self.source = source
+        self.path = path
+    }
 
     public init(configPath: String, password: String, source: String, path: String = "") {
         self.configPath = configPath
