@@ -29,11 +29,12 @@ on their own Mac, with these differences:
   `app/Provider/*.entitlements`, `app/Shared/SharedConstants.swift` and
   `KeychainBackend.accessGroup` (`app/KopiaExtension/CredentialStore.swift`).
   Bundle IDs (`org.liqui.*`) belong to another team and may need your own prefix.
-- **Build with `make app KEYCHAIN=0`.** This uses the `*.nokeychain.entitlements`
-  files (no `keychain-access-groups`) and leaves out the Keychain code path, so
-  the repository password stays in the `0600` file in the App Group container
-  and does not sync through iCloud Keychain. (A build that has the Keychain code
-  but lacks the entitlement also degrades to that file store, logging
-  `keychain unavailable (-34018 …)`.) Whether a free account can sign the
-  default entitlements is unverified; `KEYCHAIN=0` is the safe choice.
-- Details, troubleshooting and the migration behaviour: `prompts/runbook.md` §8.1.
+- **Keychain-only storage (prompts/095).** The repository connection (storage
+  credentials and password) now lives only in the Keychain, shared between the app
+  and the extension through the `keychain-access-groups` entitlement; there is no
+  config file and no file fallback. So the app **needs that entitlement to hold any
+  repository**. Try the default build first (`make app`): whether a free Personal
+  Team's provisioning profile carries `keychain-access-groups` is unverified. A
+  `make app KEYCHAIN=0` build (which drops the entitlement) still builds and signs
+  but **cannot connect to a repository**; it exists only for signing experiments.
+- Details and troubleshooting: `prompts/runbook.md` §8.1.
