@@ -79,6 +79,18 @@ nothing mounted; that is why `FORCE=1` was used.
    credential file into the Keychain and deletes it), the settings switch to
    turn iCloud sync off, `KEYCHAIN=0` source-builder variant, and the
    `runbook.md` -34018 entry.
+   **Leftovers done 2026-09-20 (separate commits):** D docs (runbook §8.1,
+   design §8); A test isolation (tests use service `org.liqui.kopiabrowser.test`,
+   non-synchronizable; a stray production-service item `wrong-password` left by
+   earlier hosted runs was deleted); B sync switch (toolbar "Password" menu,
+   `Shared.syncCredentialsViaICloud`, `CredentialStorage.rewrite`, confirmation
+   on turning off since deletion syncs to other Macs); C `make KEYCHAIN=0`
+   (`*.nokeychain.entitlements`, `ENTITLEMENTS_SUFFIX` / `KEYCHAIN_CONDITION`,
+   `tools/check-entitlements.sh`, README section). Verified: an unentitled build
+   with the Keychain code compiled in gets `unavailable` (-34018) from the real
+   OS and the facade falls back to the file store. Not exercised live: the UI
+   toggle, and turning sync off against the production credential (it would
+   delete the synced copy from other Macs).
    **Live result, 07:04:** launching the new build migrated the production
    credential (app process: `migrated credential from the file store to the
    keychain`) and deleted `credentials/<b64 …/kopia/config>`; then mounting a

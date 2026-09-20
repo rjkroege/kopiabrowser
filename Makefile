@@ -41,7 +41,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vendor-kopia quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+.PHONY: vendor-kopia check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
 # targets AND schemes. Without SYMROOT, `xcodebuild -scheme ... test` uses
@@ -49,10 +49,23 @@ GOEXTRA     ?=
 # copy of the same bundle IDs (see runbook.md "stale build" gotcha).
 XCSYMROOT := SYMROOT=$(CURDIR)/app/build
 
+# KEYCHAIN=0 builds without the keychain-access-groups entitlement and without
+# the KEYCHAIN_SHARING code path, for builders who lack a paid Apple Developer
+# account (the repository password then stays in the 0600 App Group file, as
+# before prompts/013). Default 1. See README.md.
+KEYCHAIN ?= 1
+ifeq ($(KEYCHAIN),0)
+XCSYMROOT += ENTITLEMENTS_SUFFIX=.nokeychain KEYCHAIN_CONDITION=
+endif
+
 # keychain-access-groups (prompts/013) is a restricted entitlement: Xcode must
 # create/refresh a provisioning profile for it, which xcodebuild only does
 # with -allowProvisioningUpdates (needs the Apple ID signed in to Xcode).
 XCSYMROOT += -allowProvisioningUpdates
+
+# The two entitlements variants must differ only by keychain-access-groups.
+check-entitlements:
+	@./tools/check-entitlements.sh
 
 # Quit the running app and refuse to build under a live Provider.appex.
 # A prerequisite of everything that writes app/build.
@@ -127,7 +140,7 @@ cover: test-cover
 
 # Swift-side unit tests (KopiaExtension logic — e.g. eviction-safety
 # invariants in Item). Needs the FFI archive since the framework links it.
-test-swift: quit-app $(BUILD)/libkopiafp.a
+test-swift: check-entitlements quit-app $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
 		-scheme KopiaExtensionTests -configuration Debug $(XCSYMROOT) \
 		-destination 'platform=macOS,arch=arm64'
@@ -136,7 +149,7 @@ test-swift: quit-app $(BUILD)/libkopiafp.a
 # existing result bundle, so clear last run's first. The bundle is left in
 # place afterward (open it, or run `xcrun xccov view --report --files-for-target
 # KopiaExtension ...`) for line-by-line inspection beyond the summary below.
-test-swift-cover: quit-app $(BUILD)/libkopiafp.a
+test-swift-cover: check-entitlements quit-app $(BUILD)/libkopiafp.a
 	rm -rf $(BUILD)/swift-tests.xcresult
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
 		-scheme KopiaExtensionTests -configuration Debug $(XCSYMROOT) \
@@ -155,7 +168,7 @@ test-swift-html: test-swift-cover
 # App-target unit tests (DomainModel: token decode, import gating, the
 # switch-confirmation state machine — prompts/026-swift-test-coverage-70-percent.md §5). Hosted
 # in KopiaBrowser.app (TEST_HOST/BUNDLE_LOADER), so this briefly launches it.
-test-swift-app: quit-app $(BUILD)/libkopiafp.a
+test-swift-app: check-entitlements quit-app $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
 		-scheme KopiaBrowserTests -configuration Debug $(XCSYMROOT) \
 		-destination 'platform=macOS,arch=arm64'

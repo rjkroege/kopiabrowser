@@ -1287,7 +1287,10 @@ production repo needs the password re-entered first.
   profile may hold the wildcard `L3UL39T9CD.*`). If not: rebuild with
   `make app` (it passes `-allowProvisioningUpdates`, which lets Xcode
   create/refresh the profile; Xcode must be signed in to the team's Apple ID).
-  Builds made with `KEYCHAIN=0` (see README) intentionally take this path.
+  Builds made with `make app KEYCHAIN=0` (see README) leave the Keychain code
+  out entirely and use the file store by design; the two `*.nokeychain.entitlements`
+  files must stay identical to their siblings apart from `keychain-access-groups`
+  (`tools/check-entitlements.sh`, run by `make test-swift*`).
 - `no stored credential for account` right after an upgrade: see "Migration is
   one-way" above; re-enter the password.
 - `keychain read failed: -25308` (interaction not allowed): the Mac has not been

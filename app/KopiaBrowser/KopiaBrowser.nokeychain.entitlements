@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Variant WITHOUT keychain-access-groups, for `make KEYCHAIN=0` (builders
+	     without a paid Apple Developer account). Keep in sync with the sibling file:
+	     tools/check-entitlements.sh enforces it. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>L3UL39T9CD.org.liqui.kopiabrowser</string>
+	</array>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<!-- Development convenience: direct access to the P0 test repository
+	     (tools/mkrepo.sh). Remove for distribution builds. -->
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
+	<array>
+		<string>/tmp/kopiabrowser-testrepo/</string>
+		<string>/private/tmp/kopiabrowser-testrepo/</string>
+	</array>
+</dict>
+</plist>
