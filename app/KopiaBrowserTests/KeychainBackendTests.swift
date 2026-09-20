@@ -97,4 +97,19 @@ final class KeychainBackendTests: XCTestCase {
         model.setCredentialSync(true)
         XCTAssertTrue(Shared.syncCredentialsViaICloud)
     }
+
+    func testRepositoryRecordRoundTripsOnTheRealKeychain() {
+        let backend = KeychainBackend(service: "org.liqui.kopiabrowser.repository.test.\(UUID().uuidString)",
+                                      synchronizable: false)
+        defer { backend.remove(account: RepositoryStorage.account) }
+
+        let store = RepositoryStorage(backend: backend)
+        let storage: [String: Any] = ["type": "cdnread", "config": ["bucket": "b", "accessKeyID": "a", "secretAccessKey": "s"]]
+
+        XCTAssertTrue(store.save(RepositoryConnection(storage: storage, password: "pw")))
+        guard case .found(let c) = store.load() else { return XCTFail("not found") }
+        XCTAssertEqual(c.password, "pw")
+        XCTAssertEqual((c.storage["config"] as? [String: Any])?["bucket"] as? String, "b")
+    }
 }
+

@@ -119,6 +119,9 @@ struct KeychainBackend: CredentialBackend {
     static let productionService = "org.liqui.kopiabrowser.repository-password"
     /// Used by CredentialStore whenever tests are running; never synchronizable.
     static let testService = "org.liqui.kopiabrowser.test"
+    /// The whole-repository item (RepositoryStore, prompts/095) and its test twin.
+    static let repositoryService = "org.liqui.kopiabrowser.repository"
+    static let repositoryTestService = "org.liqui.kopiabrowser.repository.test"
 
     let service: String
     private let syncProvider: () -> Bool
