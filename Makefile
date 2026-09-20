@@ -49,6 +49,11 @@ GOEXTRA     ?=
 # copy of the same bundle IDs (see runbook.md "stale build" gotcha).
 XCSYMROOT := SYMROOT=$(CURDIR)/app/build
 
+# Everything in XCSYMROOT except SYMROOT: `xcodebuild archive` fails
+# ("BuildProductsPath ... no such file") when SYMROOT is overridden, and its
+# products live inside the .xcarchive anyway.
+XCCOMMON :=
+
 # KEYCHAIN=0 builds without the keychain-access-groups entitlement and without
 # the KEYCHAIN_SHARING code path, for builders who lack a paid Apple Developer
 # account (the repository password then stays in the 0600 App Group file, as
@@ -56,12 +61,14 @@ XCSYMROOT := SYMROOT=$(CURDIR)/app/build
 KEYCHAIN ?= 1
 ifeq ($(KEYCHAIN),0)
 XCSYMROOT += ENTITLEMENTS_SUFFIX=.nokeychain KEYCHAIN_CONDITION=
+XCCOMMON += ENTITLEMENTS_SUFFIX=.nokeychain KEYCHAIN_CONDITION=
 endif
 
 # keychain-access-groups (prompts/013) is a restricted entitlement: Xcode must
 # create/refresh a provisioning profile for it, which xcodebuild only does
 # with -allowProvisioningUpdates (needs the Apple ID signed in to Xcode).
 XCSYMROOT += -allowProvisioningUpdates
+XCCOMMON += -allowProvisioningUpdates
 
 # Revision stamping (prompts/013 item 1). REV is `git describe` — a 12-char
 # hash today, `v1.2-3-gabc...` once tags exist, with -dirty for an unclean tree.
@@ -76,6 +83,7 @@ XCREV    := MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$(BUILDNUM) KOPIA_GIT_
 # Release carried a higher CFBundleVersion than the Debug being run, adding a
 # domain failed with "a new version of the application is already installed".
 XCSYMROOT += $(XCREV)
+XCCOMMON += $(XCREV)
 
 # Release signing (prompts/013 item 1). Default: Developer ID + notarization,
 # the only build that runs on other Macs. `make release SIGN=dev` is the local,
@@ -147,7 +155,7 @@ else
 	rm -rf $(DIST)/KopiaBrowser.xcarchive $(DIST)/export
 	cd app && xcodebuild archive -project KopiaBrowser.xcodeproj -scheme KopiaBrowser \
 		-configuration Release -archivePath ../$(DIST)/KopiaBrowser.xcarchive \
-		$(XCSYMROOT)
+		$(XCCOMMON)
 	cd app && xcodebuild -exportArchive -archivePath ../$(DIST)/KopiaBrowser.xcarchive \
 		-exportPath ../$(DIST)/export -exportOptionsPlist ../tools/ExportOptions.plist \
 		-allowProvisioningUpdates
