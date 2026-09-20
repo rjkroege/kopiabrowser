@@ -42,6 +42,16 @@ superseded by [[095-sync-whole-repository-via-keychain]] (the whole repository i
 Keychain, no config file; kopia support in [[096-kopia-open-repository-from-memory]]) —
 `CredentialStore` remains only for `--reset-repository`; next is item 2 (VM tooling).
 
+**2026-09-20 — first end-to-end cross-Mac verification (user-reported).** The
+notarized Developer-ID `releases/KopiaBrowser-39d1d51eb2a4.dmg` (build 3314, from a clean
+commit) was copied to the macOS VM (26.6.2, iCloud signed in), opened as a quarantined
+download, and the app picked up the repository from iCloud Keychain and worked — with no
+token pasted and no file copied. This shows in one run: the Developer-ID profile and
+`keychain-access-groups` work at runtime, iCloud Keychain sync works in a VZ guest, the
+whole-repository record (095) round-trips between Macs, and the release passes Gatekeeper
+on another machine. Not yet done: the scripted `tools/vm/` tooling and the automated
+`make vm-test` (items 2 and 4) — this run was manual.
+
 **Remaining, in order (item 1 done — see below):**
 
 1. **A.0 live check — DONE 2026-09-20 (locked-screen evidence).**
