@@ -125,7 +125,7 @@ method — this applies to the DerivedData path above just as much as a plain
 ### Release build (`make release`)
 
 ```sh
-make release                    # Developer ID signed + notarized dist/KopiaBrowser-<rev>.dmg
+make release                    # Developer ID signed + notarized releases/KopiaBrowser-<rev>.dmg
 make release NOTARIZE=0         # signed, skip the (minutes-long) notarization; NOT distributable
 make release SIGN=dev           # local build on THIS Mac only: Apple Development signed,
                                 # no notarization; NOT distributable
@@ -139,7 +139,7 @@ with the release backends, `xcodebuild archive` + `-exportArchive`
 (`tools/ExportOptions.plist`, method `developer-id`, Xcode creates the
 Developer ID provisioning profiles via `-allowProvisioningUpdates`) produces a
 Developer ID signed app, then `tools/package-release.sh` notarizes and staples
-the app, builds `dist/KopiaBrowser-<rev>.dmg` (app + `/Applications` link),
+the app, builds `releases/KopiaBrowser-<rev>.dmg` (app + `/Applications` link),
 signs the dmg, notarizes and staples it, and checks `spctl -a -t open
 --context context:primary-signature -v <dmg>` and `spctl -a -vv <app>`, both of
 which must say `accepted, source=Notarized Developer ID`.

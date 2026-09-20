@@ -34,5 +34,6 @@ count.out
 /gokopiafp/kvdump
 /gokopiafp/backlogserver
 
-# make release output
+# make release output: dist/ = archive + export intermediates, releases/ = the .dmg files
 dist/
+releases/

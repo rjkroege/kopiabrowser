@@ -96,7 +96,8 @@ ifeq ($(SIGN),dev)
 override NOTARIZE := 0
 endif
 DIST        := dist
-DMG         := $(DIST)/KopiaBrowser-$(REV).dmg
+RELEASES    := releases
+DMG         := $(RELEASES)/KopiaBrowser-$(REV).dmg
 RELEASE_APP := $(if $(filter dev,$(SIGN)),app/build/Release/KopiaBrowser.app,$(DIST)/export/KopiaBrowser.app)
 
 # The entitlements variants are generated from the two base files
