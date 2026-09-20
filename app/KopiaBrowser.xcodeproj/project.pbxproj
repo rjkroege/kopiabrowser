@@ -15,8 +15,8 @@
 		AB0000000000000000000B34 /* SubpathPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B04; };
 		AB0000000000000000000B33 /* FileRootedPutBack.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B03; };
 		AB0000000000000000000B32 /* PutBackViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B02; };
-		AB0000000000000000000326 /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000104; };
 		AB0000000000000000000363 /* RepositoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000183; };
+		AB0000000000000000000365 /* KeychainBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000185; };
 		AB0000000000000000000327 /* DomainSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000010F; };
 		AB0000000000000000000A31 /* PutBackService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000A01; };
 		AB0000000000000000000306 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
@@ -36,8 +36,6 @@
 		AB0000000000000000000341 /* ItemMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000113; };
 		AB0000000000000000000342 /* ExtensionErrorMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000114; };
 		AB0000000000000000000343 /* SharedConstantsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000115; };
-		AB0000000000000000000344 /* CredentialStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000116; };
-		AB0000000000000000000360 /* CredentialStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000180; };
 		AB0000000000000000000364 /* RepositoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000184; };
 		AB0000000000000000000345 /* KopiaFFITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000117; };
 		AB0000000000000000000346 /* TestDomainHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000118; };
@@ -46,7 +44,6 @@
 		AB0000000000000000000349 /* ExtensionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011B; };
 		AB000000000000000000034C /* DomainModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011C; };
 		AB0000000000000000000361 /* KeychainBackendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000181; };
-		AB0000000000000000000362 /* CredentialIsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000182; };
 		AB000000000000000000034D /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 /* End PBXBuildFile section */
 
@@ -122,8 +119,8 @@
 		AB0000000000000000000B03 /* FileRootedPutBack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileRootedPutBack.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B04 /* SubpathPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubpathPickerView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B02 /* PutBackViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackViewTests.swift; sourceTree = "<group>"; };
-		AB0000000000000000000104 /* CredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStore.swift; sourceTree = "<group>"; };
 		AB0000000000000000000183 /* RepositoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryStore.swift; sourceTree = "<group>"; };
+		AB0000000000000000000185 /* KeychainBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainBackend.swift; sourceTree = "<group>"; };
 		AB0000000000000000000105 /* KopiaBrowser.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = KopiaBrowser.entitlements; sourceTree = "<group>"; };
 		AB0000000000000000000106 /* SharedConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedConstants.swift; sourceTree = "<group>"; };
 		AB0000000000000000000107 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
@@ -146,8 +143,6 @@
 		AB0000000000000000000113 /* ItemMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMappingTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000114 /* ExtensionErrorMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionErrorMappingTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000115 /* SharedConstantsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedConstantsTests.swift; sourceTree = "<group>"; };
-		AB0000000000000000000116 /* CredentialStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStoreTests.swift; sourceTree = "<group>"; };
-		AB0000000000000000000180 /* CredentialStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStorageTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000184 /* RepositoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryStoreTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000117 /* KopiaFFITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KopiaFFITests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000118 /* TestDomainHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestDomainHarness.swift; sourceTree = "<group>"; };
@@ -156,7 +151,6 @@
 		AB000000000000000000011B /* ExtensionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionTests.swift; sourceTree = "<group>"; };
 		AB000000000000000000011C /* DomainModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainModelTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000181 /* KeychainBackendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainBackendTests.swift; sourceTree = "<group>"; };
-		AB0000000000000000000182 /* CredentialIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialIsolationTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000206 /* KopiaBrowserTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KopiaBrowserTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -252,8 +246,8 @@
 				AB000000000000000000010D /* KopiaFFI.swift */,
 				AB000000000000000000010F /* DomainSession.swift */,
 				AB0000000000000000000A01 /* PutBackService.swift */,
-				AB0000000000000000000104 /* CredentialStore.swift */,
 				AB0000000000000000000183 /* RepositoryStore.swift */,
+				AB0000000000000000000185 /* KeychainBackend.swift */,
 			);
 			path = KopiaExtension;
 			sourceTree = "<group>";
@@ -294,8 +288,6 @@
 				AB0000000000000000000113 /* ItemMappingTests.swift */,
 				AB0000000000000000000114 /* ExtensionErrorMappingTests.swift */,
 				AB0000000000000000000115 /* SharedConstantsTests.swift */,
-				AB0000000000000000000116 /* CredentialStoreTests.swift */,
-				AB0000000000000000000180 /* CredentialStorageTests.swift */,
 				AB0000000000000000000184 /* RepositoryStoreTests.swift */,
 				AB0000000000000000000117 /* KopiaFFITests.swift */,
 				AB0000000000000000000118 /* TestDomainHarness.swift */,
@@ -311,7 +303,6 @@
 			children = (
 				AB000000000000000000011C /* DomainModelTests.swift */,
 				AB0000000000000000000181 /* KeychainBackendTests.swift */,
-				AB0000000000000000000182 /* CredentialIsolationTests.swift */,
 				AB0000000000000000000B02 /* PutBackViewTests.swift */,
 			);
 			path = KopiaBrowserTests;
@@ -494,8 +485,8 @@
 				AB0000000000000000000323 /* Item.swift in Sources */,
 				AB0000000000000000000324 /* KopiaFFI.swift in Sources */,
 				AB0000000000000000000325 /* SharedConstants.swift in Sources */,
-				AB0000000000000000000326 /* CredentialStore.swift in Sources */,
 				AB0000000000000000000363 /* RepositoryStore.swift in Sources */,
+				AB0000000000000000000365 /* KeychainBackend.swift in Sources */,
 				AB0000000000000000000327 /* DomainSession.swift in Sources */,
 				AB0000000000000000000A31 /* PutBackService.swift in Sources */,
 			);
@@ -510,8 +501,6 @@
 				AB0000000000000000000341 /* ItemMappingTests.swift in Sources */,
 				AB0000000000000000000342 /* ExtensionErrorMappingTests.swift in Sources */,
 				AB0000000000000000000343 /* SharedConstantsTests.swift in Sources */,
-				AB0000000000000000000344 /* CredentialStoreTests.swift in Sources */,
-				AB0000000000000000000360 /* CredentialStorageTests.swift in Sources */,
 				AB0000000000000000000364 /* RepositoryStoreTests.swift in Sources */,
 				AB0000000000000000000345 /* KopiaFFITests.swift in Sources */,
 				AB0000000000000000000346 /* TestDomainHarness.swift in Sources */,
@@ -527,7 +516,6 @@
 			files = (
 				AB000000000000000000034C /* DomainModelTests.swift in Sources */,
 				AB0000000000000000000361 /* KeychainBackendTests.swift in Sources */,
-				AB0000000000000000000362 /* CredentialIsolationTests.swift in Sources */,
 				AB0000000000000000000B32 /* PutBackViewTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

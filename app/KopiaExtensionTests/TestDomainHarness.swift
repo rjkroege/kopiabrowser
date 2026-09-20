@@ -5,7 +5,7 @@
 // than introducing a fake FFI layer.
 //
 // IMPORTANT: DomainSession.open resolves the kopia config through the single,
-// shared Shared.kopiaConfigPath ("one repository at a time", prompts/runbook.md §1) —
+// shared RepositoryStore record ("one repository at a time", prompts/runbook.md §1) —
 // not through a per-domain path. makeDomain() therefore calls repo.connect to
 // point that shared container config at the P0 fixture, exactly like
 // DomainModel.connect(storagePath:password:) (the same thing
@@ -13,7 +13,7 @@
 // tools/e2e.sh run). repo.connect only (re)writes the client config file — it
 // never touches repository content — so it is safe/idempotent to call
 // repeatedly and this harness does so unconditionally, same as
-// `--add-test-domain` already does. Shared.kopiaConfigPath (and Shared.defaults)
+// `--add-test-domain` already does. Shared.kopiaCacheDirectory (and Shared.defaults)
 // transparently redirect to an isolated scratch container while running under
 // XCTest (see Shared.isRunningTests, SharedConstants.swift) — so this switches
 // only that scratch container's repository, never a developer's real attached
@@ -40,7 +40,7 @@ enum TestDomainHarness {
     /// Connects the shared App-Group kopia config to the P0 fixture and
     /// registers a throwaway DomainConfig pointed at `source`. Returns a
     /// same-shaped NSFileProviderDomain — DomainSession.open/Extension only
-    /// need the config to exist in Shared.defaults/CredentialStore, not an
+    /// need the repository record to exist in RepositoryStore, not an
     /// actual fileproviderd registration, so nothing here needs the domain to
     /// be added via NSFileProviderManager.
     @discardableResult

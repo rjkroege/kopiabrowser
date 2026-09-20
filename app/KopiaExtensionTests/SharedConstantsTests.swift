@@ -1,6 +1,6 @@
 // SharedConstants.swift (prompts/design.md §4, §8): DomainConfig Codable round-trip
 // and the Shared.* path helpers. Pure Foundation/UserDefaults logic, no FFI.
-// Shared.defaults/kopiaConfigPath/stateDir/logDir all redirect to an isolated
+// Shared.defaults/kopiaCacheDirectory/stateDir/logDir all redirect to an isolated
 // scratch container while running under XCTest (Shared.isRunningTests) —
 // never the real App Group container a developer's app uses
 // (prompts/002-test-suite-clobbered-shared-kopia-config.md) — so loadAll/saveAll/find are exercised against that dedicated
@@ -159,9 +159,9 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertTrue(Shared.extensionLogPath?.deletingLastPathComponent().path == Shared.logDir?.path)
     }
 
-    func testKopiaConfigPathEndsInKopiaConfig() {
-        XCTAssertTrue(Shared.kopiaConfigPath?.path.hasSuffix("kopia/config") ?? false,
-                     Shared.kopiaConfigPath?.path ?? "nil")
+    func testKopiaCacheDirectoryEndsInKopiaCache() {
+        XCTAssertTrue(Shared.kopiaCacheDirectory?.path.hasSuffix("kopia/cache") ?? false,
+                     Shared.kopiaCacheDirectory?.path ?? "nil")
     }
 
     func testDefaultsResolvesToADedicatedSuiteNotStandard() {
@@ -176,13 +176,13 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertFalse(Shared.defaults === UserDefaults.standard)
     }
 
-    func testKopiaConfigPathIsIsolatedFromTheRealAppGroupContainer() {
+    func testKopiaCacheDirectoryIsIsolatedFromTheRealAppGroupContainer() {
         // Regression guard for prompts/002-test-suite-clobbered-shared-kopia-config.md: under XCTest,
-        // Shared.kopiaConfigPath must never resolve inside the real App Group
+        // Shared.kopiaCacheDirectory must never resolve inside the real App Group
         // container a developer's app uses.
         let realContainer = FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: Shared.appGroupID)
-        guard let real = realContainer, let test = Shared.kopiaConfigPath else { return }
+        guard let real = realContainer, let test = Shared.kopiaCacheDirectory else { return }
         XCTAssertFalse(test.path.hasPrefix(real.path), test.path)
     }
 }

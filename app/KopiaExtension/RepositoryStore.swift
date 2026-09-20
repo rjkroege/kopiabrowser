@@ -219,7 +219,7 @@ final class RepositoryStorage {
 }
 
 /// The app-wide store. Under tests it uses an isolated, non-synchronizable
-/// service, exactly like CredentialStore, so a test can never touch or sync the
+/// service, so a test can never touch or sync the
 /// real repository item. Unhosted tests (no keychain entitlement) replace
 /// `storage` with an in-memory backend.
 public enum RepositoryStore {
@@ -269,24 +269,14 @@ public enum RepositoryStore {
         return false
     }
 
-    /// Wipes every trace of a repository connection on this Mac: the repository
-    /// item, the pre-095 password item and file (keyed by the config path), the
-    /// old config file, and kopia's cache. Deleting a synchronizable item also
-    /// deletes it on the user's other Macs. Used by `--reset-repository`.
+    /// Wipes the repository connection from this Mac: the Keychain record and kopia's
+    /// cache directory (cached blobs). Deleting a synchronizable item also deletes it
+    /// on the user's other Macs. Used by `--reset-repository`.
     public static func wipeAll() {
         storage.remove()
 
-        if let cfg = Shared.kopiaConfigPath {
-            CredentialStore.storage.remove(account: cfg.path)
-            try? FileManager.default.removeItem(at: cfg)
-        }
-
         if let cache = Shared.kopiaCacheDirectory {
             try? FileManager.default.removeItem(at: cache)
-        }
-
-        if let root = Shared.kopiaConfigPath?.deletingLastPathComponent().deletingLastPathComponent() {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent("credentials", isDirectory: true))
         }
 
         Shared.defaults.removeObject(forKey: Shared.repositoryAnnouncedKey)

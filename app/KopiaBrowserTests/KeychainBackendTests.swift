@@ -58,30 +58,6 @@ final class KeychainBackendTests: XCTestCase {
                        kSecAttrAccessibleAfterFirstUnlock as String)
     }
 
-    func testMigrationFromLegacyFileEndToEnd() {
-        // Real keychain primary + an in-memory legacy source.
-        final class Legacy: CredentialBackend {
-            var pw: String?
-            func read(account: String) -> CredentialLookup { pw.map(CredentialLookup.found) ?? .missing }
-            func write(_ p: String, account: String) -> CredentialWrite { pw = p; return .stored }
-            func remove(account: String) -> Bool { pw = nil; return true }
-        }
-        let legacy = Legacy(); legacy.pw = "from-file"
-        let storage = CredentialStorage(primary: backend, legacy: legacy)
-
-        XCTAssertEqual(storage.password(account: account), "from-file")
-        XCTAssertNil(legacy.pw, "plaintext legacy copy deleted after verified migration")
-        XCTAssertEqual(backend.read(account: account), .found("from-file"))
-    }
-
-    func testRewriteOnTheRealKeychain() {
-        let storage = CredentialStorage(primary: backend, legacy: nil)
-        XCTAssertEqual(storage.rewrite(account: account), .nothingToRewrite)
-        XCTAssertEqual(backend.write("keep-me", account: account), .stored)
-        XCTAssertEqual(storage.rewrite(account: account), .rewritten)
-        XCTAssertEqual(backend.read(account: account), .found("keep-me"))
-    }
-
     @MainActor
     func testModelRecordsTheSyncPreference() {
         let key = Shared.syncCredentialsKey
@@ -167,6 +143,39 @@ final class KeychainBackendTests: XCTestCase {
 
         XCTAssertFalse(RepositoryStore.isAttached())
         XCTAssertFalse(Shared.defaults.bool(forKey: Shared.repositoryAnnouncedKey))
+    }
+
+    func testRepositoryRewriteOnTheRealKeychain() {
+        let backend = KeychainBackend(service: "org.liqui.kopiabrowser.repository.test.\(UUID().uuidString)",
+                                      synchronizable: false)
+        defer { backend.remove(account: RepositoryStorage.account) }
+
+        let store = RepositoryStorage(backend: backend)
+        XCTAssertTrue(store.rewrite(), "nothing stored: a no-op")
+
+        let storage: [String: Any] = ["type": "cdnread", "config": ["bucket": "b"]]
+        XCTAssertTrue(store.save(RepositoryConnection(storage: storage, password: "keep-me")))
+        XCTAssertTrue(store.rewrite())
+
+        guard case .found(let c) = store.load() else { return XCTFail("record lost") }
+        XCTAssertEqual(c.password, "keep-me")
+    }
+
+    /// Tests must never write to the production repository service: its item syncs
+    /// through iCloud Keychain by default.
+    func testRepositoryStoreUnderTestDoesNotTouchTheProductionService() {
+        defer { RepositoryStore.remove() }
+
+        let storage: [String: Any] = ["type": "cdnread", "config": ["bucket": "b"]]
+        XCTAssertTrue(RepositoryStore.save(RepositoryConnection(storage: storage, password: "isolated")))
+        XCTAssertTrue(RepositoryStore.isAttached())
+
+        // Read-only look at the production item (it may hold the user's real
+        // repository): whatever it holds, it must not be what this test just saved.
+        let production = KeychainBackend(service: KeychainBackend.repositoryService)
+        if case .found(let text) = production.read(account: RepositoryStorage.account) {
+            XCTAssertFalse(text.contains("isolated"), "the test wrote to the production service")
+        }
     }
 }
 

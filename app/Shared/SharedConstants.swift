@@ -106,18 +106,14 @@ public enum Shared {
         logDir?.appendingPathComponent("app-stderr.log")
     }
 
-    /// Kopia config file location inside the group container.
-    public static var kopiaConfigPath: URL? {
-        containerRoot?
-            .appendingPathComponent("kopia", isDirectory: true)
-            .appendingPathComponent("config")
-    }
-
     /// kopia's local cache directory (content/metadata caches) inside the group
     /// container. It is the one on-disk piece of the connection that remains; it
-    /// holds cached repository blobs, never credentials (prompts/095, 096).
+    /// holds cached repository blobs, never credentials (prompts/095, 096). There is
+    /// no kopia config file: the repository connection lives only in the Keychain.
     public static var kopiaCacheDirectory: URL? {
-        kopiaConfigPath?.deletingLastPathComponent().appendingPathComponent("cache", isDirectory: true)
+        containerRoot?
+            .appendingPathComponent("kopia", isDirectory: true)
+            .appendingPathComponent("cache", isDirectory: true)
     }
 
     /// NSFileProviderServicing service name for cross-domain Put Back
