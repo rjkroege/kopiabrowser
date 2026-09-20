@@ -151,6 +151,34 @@ final class DomainModel: ObservableObject {
         return FileManager.default.fileExists(atPath: cfg.path)
     }
 
+    // MARK: repository password sync (prompts/013)
+
+    /// Mirrors `Shared.syncCredentialsViaICloud` for the UI.
+    @Published var syncCredentialsViaICloud = Shared.syncCredentialsViaICloud
+
+    /// Turns iCloud Keychain sync of the repository password on or off and
+    /// re-stores the stored item to match. Turning it off also removes the
+    /// synced copy from the user's other Macs (the UI confirms first).
+    func setCredentialSync(_ enabled: Bool) {
+        guard enabled != syncCredentialsViaICloud else { return }
+
+        guard let cfg = Shared.kopiaConfigPath, hasRepository else {
+            Shared.syncCredentialsViaICloud = enabled
+            syncCredentialsViaICloud = enabled
+            return
+        }
+
+        if CredentialStore.setSyncEnabled(enabled, account: cfg.path) {
+            syncCredentialsViaICloud = enabled
+            statusMessage = enabled
+                ? "The repository password now syncs through iCloud Keychain."
+                : "The repository password is now stored on this Mac only."
+        } else {
+            syncCredentialsViaICloud = Shared.syncCredentialsViaICloud
+            statusMessage = "couldn't change password syncing; if the repository stops opening, re-enter its token"
+        }
+    }
+
     // MARK: repository connection
 
     func connect(storagePath: String, password: String) {

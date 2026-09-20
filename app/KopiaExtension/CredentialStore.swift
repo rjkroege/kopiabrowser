@@ -121,15 +121,22 @@ struct KeychainBackend: CredentialBackend {
     static let testService = "org.liqui.kopiabrowser.test"
 
     let service: String
-    /// Sync the item through iCloud Keychain. Default on (013 decision).
-    /// Tests must pass false and use their own service so they can never
-    /// create or touch a real synchronised item.
-    let synchronizable: Bool
+    private let syncProvider: () -> Bool
 
-    init(service: String = KeychainBackend.productionService, synchronizable: Bool = true) {
+    /// Sync the item through iCloud Keychain. Default (nil): follow the user's
+    /// setting `Shared.syncCredentialsViaICloud`, itself on by default (013
+    /// decision). Tests must pass false and use their own service so they can
+    /// never create or touch a real synchronised item.
+    init(service: String = KeychainBackend.productionService, synchronizable: Bool? = nil) {
         self.service = service
-        self.synchronizable = synchronizable
+        if let synchronizable {
+            self.syncProvider = { synchronizable }
+        } else {
+            self.syncProvider = { Shared.syncCredentialsViaICloud }
+        }
     }
+
+    var synchronizable: Bool { syncProvider() }
 
     /// Matches a device-only or a synchronised item alike.
     private func query(account: String) -> [String: Any] {
@@ -286,6 +293,24 @@ final class CredentialStorage {
         primary.remove(account: account)
         legacy?.remove(account: account)
     }
+
+    enum RewriteResult: Equatable { case rewritten, nothingToRewrite, failed }
+
+    /// Re-adds the primary item so attributes derived from settings (e.g.
+    /// synchronizable) follow the current setting; they cannot be changed in
+    /// place. Removing a synchronizable item also removes it from the user's
+    /// other Macs. If the re-add fails, the password is parked in the legacy
+    /// store rather than lost; the next read migrates it back.
+    func rewrite(account: String) -> RewriteResult {
+        guard case .found(let p) = primary.read(account: account) else { return .nothingToRewrite }
+        primary.remove(account: account)
+        for _ in 0..<2 {
+            if primary.write(p, account: account) == .stored { return .rewritten }
+        }
+        CredentialStore.log.error("credential rewrite failed; parking the password in the legacy store")
+        _ = legacy?.write(p, account: account)
+        return .failed
+    }
 }
 
 // MARK: public facade
@@ -325,5 +350,22 @@ public enum CredentialStore {
 
     public static func password(account: String) -> String? {
         storage.password(account: account)
+    }
+
+    /// Turn iCloud Keychain sync of the repository password on or off and
+    /// re-store the existing item to match. Returns false — and restores the
+    /// previous setting — if the item could not be re-stored. With no stored
+    /// password yet the setting is simply recorded.
+    @discardableResult
+    public static func setSyncEnabled(_ enabled: Bool, account: String) -> Bool {
+        let previous = Shared.syncCredentialsViaICloud
+        Shared.syncCredentialsViaICloud = enabled
+        switch storage.rewrite(account: account) {
+        case .rewritten, .nothingToRewrite:
+            return true
+        case .failed:
+            Shared.syncCredentialsViaICloud = previous
+            return false
+        }
     }
 }

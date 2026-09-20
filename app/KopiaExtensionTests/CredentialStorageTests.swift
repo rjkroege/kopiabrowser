@@ -121,4 +121,51 @@ final class CredentialStorageTests: XCTestCase {
         XCTAssertEqual(file.items[account], "legacy")
         XCTAssertEqual(file.removes, 0)
     }
+
+    // MARK: rewrite (sync setting changes)
+
+    func testRewriteKeepsThePassword() {
+        let kc = FakeBackend(), file = FakeBackend()
+        kc.items[account] = "pw"
+        let s = CredentialStorage(primary: kc, legacy: file)
+        XCTAssertEqual(s.rewrite(account: account), .rewritten)
+        XCTAssertEqual(kc.items[account], "pw")
+        XCTAssertGreaterThanOrEqual(kc.removes, 1, "re-added, not updated in place")
+        XCTAssertTrue(file.items.isEmpty)
+    }
+
+    func testRewriteWithNothingStoredIsANoOp() {
+        let kc = FakeBackend()
+        let s = CredentialStorage(primary: kc, legacy: FakeBackend())
+        XCTAssertEqual(s.rewrite(account: account), .nothingToRewrite)
+        XCTAssertEqual(kc.removes, 0)
+    }
+
+    func testFailedRewriteParksPasswordAndNextReadMigratesItBack() {
+        let kc = FakeBackend(), file = FakeBackend()
+        kc.items[account] = "pw"
+        let s = CredentialStorage(primary: kc, legacy: file)
+        kc.failWrites = true
+
+        XCTAssertEqual(s.rewrite(account: account), .failed)
+        XCTAssertNil(kc.items[account])
+        XCTAssertEqual(file.items[account], "pw", "never lose the only copy")
+
+        kc.failWrites = false
+        XCTAssertEqual(s.password(account: account), "pw")
+        XCTAssertEqual(kc.items[account], "pw")
+        XCTAssertNil(file.items[account])
+    }
+
+    func testSyncSettingDefaultsOnAndPersists() {
+        let key = Shared.syncCredentialsKey
+        let before = Shared.defaults.object(forKey: key)
+        defer { Shared.defaults.set(before, forKey: key) }
+
+        Shared.defaults.removeObject(forKey: key)
+        XCTAssertTrue(Shared.syncCredentialsViaICloud, "on by default")
+        Shared.syncCredentialsViaICloud = false
+        XCTAssertFalse(Shared.syncCredentialsViaICloud)
+    }
 }
+

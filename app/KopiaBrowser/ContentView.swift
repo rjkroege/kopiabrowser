@@ -6,6 +6,7 @@ struct ContentView: View {
 
     @State private var showConnectSheet = false
     @State private var showPutBackSheet = false
+    @State private var confirmStopSync = false
 
     // connect-token form (any backend; token carries storage + password)
     @State private var tokenText = ""
@@ -40,12 +41,31 @@ struct ContentView: View {
         .navigationTitle("KopiaBrowser")
         .toolbar {
             ToolbarItem {
+                Menu {
+                    Toggle("Sync password via iCloud Keychain", isOn: Binding(
+                        get: { model.syncCredentialsViaICloud },
+                        set: { on in
+                            if on { model.setCredentialSync(true) } else { confirmStopSync = true }
+                        }))
+                    Text("The repository password syncs to your other Macs through iCloud Keychain, if it is enabled.")
+                } label: {
+                    Label("Password", systemImage: "key")
+                }
+            }
+            ToolbarItem {
                 Button {
                     showConnectSheet = true
                 } label: {
                     Label("Connect…", systemImage: "externaldrive.badge.icloud")
                 }
             }
+        }
+        .alert("Stop syncing the repository password?",
+               isPresented: $confirmStopSync) {
+            Button("Stop Syncing", role: .destructive) { model.setCredentialSync(false) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The synced copy is removed from iCloud Keychain, so your other Macs lose it too. This Mac keeps a local copy. Other Macs will need the connection token again.")
         }
         .sheet(isPresented: $showConnectSheet) { connectSheet }
         .sheet(isPresented: $showPutBackSheet) { PutBackView(model: model) }

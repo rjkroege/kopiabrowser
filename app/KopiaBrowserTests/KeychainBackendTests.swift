@@ -6,6 +6,7 @@
 
 import XCTest
 @testable import KopiaExtension
+@testable import KopiaBrowser
 
 final class KeychainBackendTests: XCTestCase {
     private var backend: KeychainBackend!
@@ -71,5 +72,29 @@ final class KeychainBackendTests: XCTestCase {
         XCTAssertEqual(storage.password(account: account), "from-file")
         XCTAssertNil(legacy.pw, "plaintext legacy copy deleted after verified migration")
         XCTAssertEqual(backend.read(account: account), .found("from-file"))
+    }
+
+    func testRewriteOnTheRealKeychain() {
+        let storage = CredentialStorage(primary: backend, legacy: nil)
+        XCTAssertEqual(storage.rewrite(account: account), .nothingToRewrite)
+        XCTAssertEqual(backend.write("keep-me", account: account), .stored)
+        XCTAssertEqual(storage.rewrite(account: account), .rewritten)
+        XCTAssertEqual(backend.read(account: account), .found("keep-me"))
+    }
+
+    @MainActor
+    func testModelRecordsTheSyncPreference() {
+        let key = Shared.syncCredentialsKey
+        let before = Shared.defaults.object(forKey: key)
+        defer { Shared.defaults.set(before, forKey: key) }
+
+        let model = DomainModel()
+        Shared.syncCredentialsViaICloud = true
+        model.syncCredentialsViaICloud = true
+        model.setCredentialSync(false)
+        XCTAssertFalse(model.syncCredentialsViaICloud)
+        XCTAssertFalse(Shared.syncCredentialsViaICloud)
+        model.setCredentialSync(true)
+        XCTAssertTrue(Shared.syncCredentialsViaICloud)
     }
 }

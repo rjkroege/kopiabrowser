@@ -47,6 +47,16 @@ public enum Shared {
 
     static let domainsKey = "domains"
 
+    static let syncCredentialsKey = "syncCredentialsViaICloud"
+
+    /// Whether the repository password is stored as an iCloud-Keychain
+    /// synchronizable item (prompts/013). On by default. Only the app writes
+    /// it; a change takes effect when the item is next rewritten.
+    public static var syncCredentialsViaICloud: Bool {
+        get { defaults.object(forKey: syncCredentialsKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: syncCredentialsKey) }
+    }
+
     /// Root of per-domain state inside the group container:
     /// <container>/domains/<domain-id>/{store/,stats/}.
     public static func stateDir(for domainID: String) -> URL? {

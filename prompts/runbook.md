@@ -1257,6 +1257,15 @@ your iCloud account, not by this app's sandbox. Only the *password* syncs: the
 kopia *config* (backend parameters) does not, so a second Mac still needs the
 import flow in §8. Without iCloud Keychain the item simply stays on this Mac.
 
+**Turning sync off.** The toolbar's key ("Password") menu has a *Sync password
+via iCloud Keychain* toggle (setting `syncCredentialsViaICloud` in the App
+Group defaults, on by default). Toggling re-stores the existing item, because a
+synchronizable attribute cannot be changed in place. Turning it **off asks for
+confirmation**: deleting a synchronizable item deletes it from your other Macs
+too, so they need the connection token again; this Mac keeps a device-only copy.
+If the re-store fails, the password is parked in the legacy `credentials/` file
+(never lost) and the next read migrates it back to the Keychain.
+
 **Migration is one-way.** The first Keychain-enabled launch that finds a legacy
 `credentials/<b64-account>` file copies it into the Keychain, reads it back to
 verify, then **deletes the file** so no plaintext copy remains. Consequently a
