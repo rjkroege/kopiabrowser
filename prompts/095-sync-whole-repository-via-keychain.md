@@ -1,13 +1,56 @@
 ---
 id: 095
 title: "Sync the whole repository (storage config + password) through iCloud Keychain, not just the password"
-status: proposal
+status: done
 priority: medium
 type: feature
 created: 2026-09-20
 updated: 2026-09-20
 tags: [credentialstore, keychain, icloud, security, release]
 ---
+
+## Status update, 2026-09-20 (added by Claude — the text below is the original proposal with the user's annotations, kept as the record)
+
+**Implemented and verified.** The repository connection (kopia `storage` section including
+the cloud credentials, plus the kopia password) is one JSON Keychain record, synced through
+iCloud Keychain by default. There is no kopia config file and no credentials file on disk:
+the app and the extension read the record and hand the Go side an in-memory `config`, and
+the vendored kopia opens the repository from it ([[096-kopia-open-repository-from-memory]]).
+A notarized Developer-ID `.dmg` on the macOS VM (26.6.2, iCloud signed in) picked the
+repository up from iCloud Keychain with no token pasted and no file copied (user-reported).
+
+Commits: `32e468db` (RepositoryStore + provider policy), `aebe29c3` (the cutover),
+`1d0bb6b9` (docs: runbook §8.1, design §8), `c617294b` (old CredentialStore removed),
+`ba3468c9` (dead `KEYCHAIN=0` variant removed); kopia side in 096 (`1933c1c8` re-vendor).
+
+How the decisions above landed:
+
+- **Q1, Q3 (whole repository, no plaintext file):** done as decided.
+- **Q1's device-only `AfterFirstUnlockThisDeviceOnly` item for OAuth-style tokens:** *not
+  built.* Reading kopia showed it never writes refreshed credentials back to a config (they
+  are minted and refreshed in memory), and the production `cdnread` config sets only
+  static keys. The first version supports only `cdnread` and plain S3 with static keys
+  (`RepositoryPolicy`); a role, session-token, web-identity or path-valued config is
+  refused with a message that names the field, never a value. The device-only item is
+  future work, if a provider ever needs it (096 records the classification findings).
+- **Q2:** JSON `{version, storage, password}`. **Q4:** one toggle (toolbar key menu).
+- **Q5:** on a new Mac the app reads the Keychain at launch and announces once that it
+  found and re-established the repository; the connect dialog also has a "Reconnect from
+  iCloud Keychain" button beside "enter token". It attaches the repository **only** — mounts
+  stay manual, so the cost of a new device is predictable.
+- **Q7:** moot — with no config file there is nothing to disagree with the item.
+- **Q8:** the Keychain account is the constant `repository` (service
+  `org.liqui.kopiabrowser.repository`); it no longer encodes a path or a user name.
+- **Q9:** done before the VM step. **Q10:** one repository, permanently.
+- **Migration:** none. The token was wiped (`--reset-repository`) and re-pasted.
+- **hostname / username:** not in the record; they default per device (revisit when needed).
+
+Not done / still open: the scripted `tools/vm/` tooling is optional (013); the screen-lock
+test (`tools/lock-credential-test.sh`) was not re-run against the new item (same
+`AfterFirstUnlock` class); whether a free Personal-Team profile can carry
+`keychain-access-groups` is unverified, and the app now has no fallback without it; the
+kopia change (branch `in-memory-config` in `~/tools/_builds/kopia`) is left uncommitted for
+the user's review.
 
 ## Status of this document
 
