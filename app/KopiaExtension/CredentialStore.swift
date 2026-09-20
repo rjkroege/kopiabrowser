@@ -117,6 +117,8 @@ struct KeychainBackend: CredentialBackend {
     /// ($(AppIdentifierPrefix)org.liqui.kopiabrowser) in both entitlements files.
     static let accessGroup = "L3UL39T9CD.org.liqui.kopiabrowser"
     static let productionService = "org.liqui.kopiabrowser.repository-password"
+    /// Used by CredentialStore whenever tests are running; never synchronizable.
+    static let testService = "org.liqui.kopiabrowser.test"
 
     let service: String
     /// Sync the item through iCloud Keychain. Default on (013 decision).
@@ -292,6 +294,23 @@ public enum CredentialStore {
     static let log = Logger(subsystem: "org.liqui.kopiabrowser", category: "credentials")
 
     static let storage: CredentialStorage = {
+        // Tests must never touch the production keychain service (whose items
+        // sync through iCloud Keychain by default) or the App Group container
+        // (an unhosted xctest is denied it by macOS). Hosted tests get a real
+        // but isolated, non-synchronizable keychain service; unhosted ones see
+        // -34018 and fall back to a temporary directory.
+        if Shared.isRunningTests {
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("kopiabrowser-test-credentials", isDirectory: true)
+            #if KEYCHAIN_SHARING
+            return CredentialStorage(
+                primary: KeychainBackend(service: KeychainBackend.testService, synchronizable: false),
+                legacy: FileBackend(directory: tmp))
+            #else
+            return CredentialStorage(primary: FileBackend(directory: tmp), legacy: nil)
+            #endif
+        }
+
         #if KEYCHAIN_SHARING
         return CredentialStorage(primary: KeychainBackend(), legacy: FileBackend())
         #else
