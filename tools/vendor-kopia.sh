@@ -46,8 +46,13 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/vendor-kopia.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT INT TERM
 git -C "$SRC" archive --format=tar "$COMMIT" | tar -x -C "$TMP"
 
-rsync -rlc --delete --itemize-changes "$TMP/" "$DEST/" | tee "$TMP/.changes" | tail -n 40
-N=$(grep -c . "$TMP/.changes" || true)
+# -c: compare by checksum, no -t: an unchanged file is left alone (mtime included).
+# itemize lines that differ only by the time flag are noise, not changes.
+CHANGES=$(mktemp "${TMPDIR:-/tmp}/vendor-kopia-changes.XXXXXX")
+trap 'rm -rf "$TMP" "$CHANGES"' EXIT INT TERM
+rsync -rlc --delete --itemize-changes "$TMP/" "$DEST/" | grep -v '^\.[fdL]\.\.[tT]\.\.\.\. ' >"$CHANGES" || true
+tail -n 40 "$CHANGES"
+N=$(grep -c . "$CHANGES" || true)
 
 SHORT=$(git -C "$SRC" rev-parse --short=8 "$COMMIT")
 SUBJ=$(git -C "$SRC" log -1 --format=%s "$COMMIT")

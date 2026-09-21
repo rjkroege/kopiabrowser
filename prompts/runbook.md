@@ -1132,6 +1132,31 @@ make clean
   cycle — see [[065-fetchcontents-feature-not-supported-cluster]] for the
   full incident.
 
+### 7.1 Updating the vendored kopia (`kopia/`)
+
+`kopia/` is a plain tracked copy of the fork (branch `localisms`, clone at
+`~/tools/_builds/kopia`); `gokopiafp/go.mod` points at it with
+`replace github.com/kopia/kopia => ../kopia`. The fork clone is the source of
+truth: **never patch `kopia/` in place**, and `git subtree pull` is unusable (057).
+
+```sh
+make vendor-kopia KOPIA_SRC=~/tools/_builds/kopia KOPIA_REF=localisms
+# or directly: tools/vendor-kopia.sh <clone> [ref]      (ref defaults to HEAD)
+```
+
+- Uses only the *committed* content of the ref (`git archive`), so untracked or
+  uncommitted files in the clone never leak in. Faults if the clone, the ref, or
+  a kopia `go.mod` is missing, and refuses if `kopia/` has uncommitted changes here.
+- Replaces the tree with a checksum-based `rsync --delete`: unchanged files keep
+  their mtime, so an identical re-vendor reports `0 path(s) changed` and rebuilds nothing.
+- Does not commit. It prints the message to use: name the branch and commit
+  (`kopia: re-vendor from localisms (b19700a1: <subject>)`).
+- `build/libkopiafp.a` depends on every non-test, non-doc file under `gokopiafp/`
+  and `kopia/` (Makefile `GO_SRCS`), so `make libkopiafp` / `make app` rebuild it
+  after a re-vendor. Then run `cd gokopiafp && go test ./...`. Rebuilding the app
+  under a live Provider is still governed by `quit-app` (see the
+  kopiabrowser-deployment skill).
+
 ## 8. Pointing the tool at your own repository (any backend, incl. Storj)
 
 The extension is sandboxed and can only read the App Group container, so the
