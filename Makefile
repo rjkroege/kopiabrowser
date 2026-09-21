@@ -41,7 +41,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+.PHONY: vendor-kopia libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Build the macOS app (and its appex + framework). The archive must exist
 # first; Xcode links it out of build/.
@@ -51,7 +51,22 @@ app: $(BUILD)/libkopiafp.a
 
 libkopiafp: $(BUILD)/libkopiafp.a
 
-$(BUILD)/libkopiafp.a: $(wildcard gokopiafp/*.go gokopiafp/*/*.go gokopiafp/go.mod)
+# The archive is built from gokopiafp AND the vendored kopia/ (replace directive in
+# gokopiafp/go.mod), so a change to either must rebuild it. Depend on every non-test
+# file of both trees, not just *.go: go.mod/go.sum, //go:embed assets (html, txt) and
+# cgo/asm sources all change the archive. Over-approximating (docs, scripts) only
+# costs a spurious rebuild. vendor-kopia.sh replaces kopia/ with checksum-based rsync,
+# so an unchanged file keeps its mtime and causes no rebuild.
+GO_SRCS := $(shell find gokopiafp kopia -type f -not -name '*_test.go' -not -name '*.md' \
+	-not -path '*/testdata/*' -not -path 'kopia/site/*' -not -path 'kopia/.git*')
+
+# Re-vendor kopia/ from a committed ref of an external kopia clone (runbook §7.1):
+#   make vendor-kopia KOPIA_SRC=~/tools/_builds/kopia KOPIA_REF=localisms
+vendor-kopia:
+	@test -n "$(KOPIA_SRC)" || { echo "usage: make vendor-kopia KOPIA_SRC=<clone> [KOPIA_REF=<ref>]"; exit 2; }
+	./tools/vendor-kopia.sh "$(KOPIA_SRC)" $(KOPIA_REF)
+
+$(BUILD)/libkopiafp.a: $(GO_SRCS)
 	mkdir -p $(BUILD)
 	cd gokopiafp && $(GOFLAGS) go build -buildmode=c-archive $(TAGFLAG) $(GOEXTRA) \
 		-o ../$(BUILD)/libkopiafp.a ./ffi
