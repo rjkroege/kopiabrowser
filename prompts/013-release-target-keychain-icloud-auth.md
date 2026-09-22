@@ -23,8 +23,11 @@ flow (§0). Cross-Mac behaviour was verified 2026-09-20 with the notarized dmg o
 
 **Remaining:**
 
-1. **Fresh release dmg from a clean commit** — built 2026-09-21 (see "Release build,
-   2026-09-21" at the end of this section).
+1. ~~Fresh release dmg from a clean commit~~ — DONE 2026-09-21: `make release`
+   (SIGN=devid, NOTARIZE=1) from clean commit `8e11f889` built
+   `releases/KopiaBrowser-8e11f8899acc.dmg`; notarization Accepted (submission
+   `ed6d44ca-5835-4e0c-ba8f-ad4fb2789091`), app and dmg stapled, both `spctl` checks
+   `accepted, source=Notarized Developer ID`. Not yet copied to another Mac (VM deferred).
 2. **Manual two-Mac iCloud sync check** — partly covered by the 2026-09-20 VM run; the
    formal QA checklist (default-on decision + sync across two Macs) is not closed.
 3. **OPTIONAL, deferred — VM scripting** (`tools/vm/`, `make vm-test`, former items 2 and 4).
