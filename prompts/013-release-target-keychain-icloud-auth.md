@@ -5,9 +5,41 @@ status: in-progress
 priority: high
 type: feature
 created: 2026-08-07
-updated: 2026-09-19
+updated: 2026-09-21
 tags: [credentialstore, keychain, security, release]
 ---
+
+## Status, 2026-09-21 (supersedes the checklist below where they differ)
+
+**What shipped.** A/A.0 (file-protection fix), the Keychain backend, the release build
+(`make release`, Developer ID + notarized dmg) and the docs are done. The Keychain design
+moved on: item 3's password-only `CredentialStore` was superseded by
+[[095-sync-whole-repository-via-keychain]] (whole repository in iCloud Keychain, no config
+file; kopia support in [[096-kopia-open-repository-from-memory]]). `CredentialStore` and the
+`KEYCHAIN=0` source-builder variant no longer exist (`c617294b`, `ba3468c9`); the README
+"Building without a paid Apple Developer account" section is what remains for
+source builders. The runbook has the -34018 troubleshooting entry (§8.1) and the release
+flow (§0). Cross-Mac behaviour was verified 2026-09-20 with the notarized dmg on the VM.
+
+**Remaining:**
+
+1. **Fresh release dmg from a clean commit** — built 2026-09-21 (see "Release build,
+   2026-09-21" at the end of this section).
+2. **Manual two-Mac iCloud sync check** — partly covered by the 2026-09-20 VM run; the
+   formal QA checklist (default-on decision + sync across two Macs) is not closed.
+3. **OPTIONAL, deferred — VM scripting** (`tools/vm/`, `make vm-test`, former items 2 and 4).
+   The VM is currently broken and being worked on in another session; not on the critical
+   path.
+
+**Also 2026-09-21:** `make test-swift-app` now passes `ENABLE_DEBUG_DYLIB=NO` (Xcode 27's
+debug-dylib app left the hosted test bundle unable to load `@rpath/KopiaBrowser.debug.dylib`;
+`3313df8e`). Results: `make test` green; `make test-swift` 140 pass, 1 known failure
+([[094-enumeratorTests-working-set-batch-size-test-fails]]); `make test-swift-app` 61 pass.
+`kopia/` was checked against the fork with the new `tools/vendor-kopia.sh` (runbook §7.1):
+identical to `localisms` `b19700a1`.
+
+The "Progress and ordered checklist" below is kept as history; where it names
+`CredentialStore`, `KEYCHAIN=0`, or lists item 2/4 as remaining, this section wins.
 
 ## Progress and ordered checklist, 2026-09-19 (work through in order — read this first)
 
@@ -698,12 +730,18 @@ implementation starts.
 
 ## Acceptance criteria
 
-- A: repo password readable/writable from both app and extension via a
-  shared Keychain item under the release build only; Debug still uses the
-  file store; migration from file → Keychain verified on first Release
-  launch.
-- B: user has made the default-on-vs-opt-in decision; sync verified across
-  two Macs on the same iCloud account per the manual QA checklist.
+Original criteria (A, B) plus how they landed:
+
+- A: repository connection readable/writable from both app and extension via a shared
+  Keychain item, under the release build — **met** (now the whole repository, 095/096;
+  live-verified 2026-09-20). The Debug file-store fallback and the file → Keychain
+  migration were removed with `CredentialStore`.
+- B: sync verified across two Macs on the same iCloud account — **met once, informally**
+  (notarized dmg on the VM picked the repository up from iCloud Keychain, 2026-09-20);
+  the formal manual QA checklist is still open. The default-on-vs-opt-in decision was
+  superseded by 095 (one repository, permanently, synced).
+- Release: `make release` produces a Developer ID signed, notarized, stapled dmg that
+  passes Gatekeeper — **met** 2026-09-20; rebuilt from a clean commit 2026-09-21.
 
 ## Notes
 
