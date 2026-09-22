@@ -212,10 +212,12 @@ test-swift-html: test-swift-cover
 # App-target unit tests (DomainModel: token decode, import gating, the
 # switch-confirmation state machine — prompts/026-swift-test-coverage-70-percent.md §5). Hosted
 # in KopiaBrowser.app (TEST_HOST/BUNDLE_LOADER), so this briefly launches it.
+# ENABLE_DEBUG_DYLIB=NO: with Xcode 27's debug-dylib app, the test bundle links
+# @rpath/KopiaBrowser.debug.dylib, which is in Contents/MacOS and not on its rpath.
 test-swift-app: check-entitlements quit-app $(BUILD)/libkopiafp.a
 	cd app && xcodebuild test -project KopiaBrowser.xcodeproj \
 		-scheme KopiaBrowserTests -configuration Debug $(XCSYMROOT) \
-		-destination 'platform=macOS,arch=arm64'
+		-destination 'platform=macOS,arch=arm64' ENABLE_DEBUG_DYLIB=NO
 
 clean:
 	rm -rf $(BUILD)
