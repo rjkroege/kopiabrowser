@@ -1,16 +1,27 @@
-# Tools
-
-Edit X:gokopiafp/\+Errors: 1,$d
-X:gokopiafp/.*\.go: w
-make test
-
-{go test -covermode=count -coverprofile=count.out ./...}
-go tool cover -html=count.out
-
-
 # Overview
+This is a browser for a [Kopia](https://github.com/kopia/kopia) repository using
+Apple FileProvider framework. It permits mounting sub-trees of a repository in
+both r/o and r/w modes. The r/w mode will push new snapshots to the
+backing repository reflecting local edits.
 
-See prompts/design.md
+See [prompts/design.md](prompts/design.md) for all gory details
+
+# Contributing
+Patches are welcome with some caveats:
+
+- Please don't send me AI-written patches. This is very vibey so no need to add more.
+- Human rewrites of obvious slop is welcome but I'd encourage you to not waste
+your time and make me do that.
+
+Instead:
+
+- Write issues like the ones in `prompts` and submit as PRs and I'll make the AI do them
+- Or write issues.
+
+# Installation and Use
+Easiest way to get up and running
+
+<write me>
 
 # Building without a paid Apple Developer account
 
