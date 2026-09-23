@@ -1,38 +1,70 @@
 ---
 id: 013
 title: "Release target: Keychain-shared auth + iCloud Keychain sync"
-status: in-progress
+status: done
 priority: high
 type: feature
 created: 2026-08-07
-updated: 2026-09-21
+updated: 2026-09-23
 tags: [credentialstore, keychain, security, release]
 ---
 
-## Status, 2026-09-21 (supersedes the checklist below where they differ)
+## Status, 2026-09-23 (supersedes the checklist below where they differ)
 
-**What shipped.** A/A.0 (file-protection fix), the Keychain backend, the release build
-(`make release`, Developer ID + notarized dmg) and the docs are done. The Keychain design
-moved on: item 3's password-only `CredentialStore` was superseded by
+**013 is done.** A/A.0 (file-protection fix), the Keychain backend, the release build
+(`make release`, Developer ID + notarized dmg), the two-Mac iCloud sync check and the
+docs are all done — see the closed-out items below. The Keychain design moved on: item
+3's password-only `CredentialStore` was superseded by
 [[095-sync-whole-repository-via-keychain]] (whole repository in iCloud Keychain, no config
 file; kopia support in [[096-kopia-open-repository-from-memory]]). `CredentialStore` and the
 `KEYCHAIN=0` source-builder variant no longer exist (`c617294b`, `ba3468c9`); the README
 "Building without a paid Apple Developer account" section is what remains for
 source builders. The runbook has the -34018 troubleshooting entry (§8.1) and the release
-flow (§0). Cross-Mac behaviour was verified 2026-09-20 with the notarized dmg on the VM.
+flow (§0).
 
-**Remaining:**
+**Closed out:**
 
 1. ~~Fresh release dmg from a clean commit~~ — DONE 2026-09-21: `make release`
    (SIGN=devid, NOTARIZE=1) from clean commit `8e11f889` built
    `releases/KopiaBrowser-8e11f8899acc.dmg`; notarization Accepted (submission
    `ed6d44ca-5835-4e0c-ba8f-ad4fb2789091`), app and dmg stapled, both `spctl` checks
-   `accepted, source=Notarized Developer ID`. Not yet copied to another Mac (VM deferred).
-2. **Manual two-Mac iCloud sync check** — partly covered by the 2026-09-20 VM run; the
-   formal QA checklist (default-on decision + sync across two Macs) is not closed.
+   `accepted, source=Notarized Developer ID`. Copied to the VM 2026-09-22 (see item 2).
+2. ~~Manual two-Mac iCloud sync check~~ — DONE 2026-09-22/23, including an unplanned
+   deletion/repropagation test:
+   - `8e11f8899acc.dmg` installed and launched on the VM (macOS 26.6.2): mounted a
+     domain (`moviez`) using the repository connection already present from the
+     2026-09-20 run, cross-process (app→Keychain→extension), no token pasted.
+     Extension log: `extension init for domain ... rev 8e11f8899acc` →
+     `opened domain moviez` → `session opened`.
+   - Attempted to test **deletion** in isolation: turned off "Passwords and Keychain"
+     sync on the VM, deleted the local Keychain item, turned sync back on, rebooted.
+     The item did not come back. A full iCloud sign-out/sign-in on the VM was tried
+     next — still absent locally on the VM.
+   - **Finding: this Mac's own copy then disappeared too** (confirmed by relaunching
+     KopiaBrowser here and seeing the "Pick Backing Repository" sheet, which only
+     shows when `hasRepository` is false — it had *not* shown a few minutes earlier).
+     **Conclusion: a synchronizable Keychain item's deletion propagates to every
+     synced Mac once that device is back in the sync circle — there is no supported
+     way to remove only one device's local copy while leaving the item intact
+     elsewhere.** Disabling the OS sync toggle before deleting did not prevent this
+     (either the toggle never fully disconnected the device, or the delete simply
+     queued and went out once sync resumed).
+   - **No data was actually at risk**: the production repository itself is
+     independent of this app-managed Keychain record — this Mac's separate,
+     already-existing `kopia` CLI config (`~/Library/Application Support/kopia/repository.config`)
+     stayed connected throughout (confirmed with a plain, non-secret-printing
+     `kopia repository status`) and was the recovery path.
+   - **Recovery, and the actual sync-propagation proof**: a fresh token
+     (`kopia repository status -st` on this Mac) was pasted into KopiaBrowser here,
+     re-establishing the Keychain record — and it **propagated to the VM
+     automatically** (user-confirmed). This *is* the formal two-Mac sync check: a
+     repository connection written on one Mac reached the other via iCloud Keychain
+     with no manual copy step. **Verified.**
+   - Caveat for later: if a "forget this device" / revoke feature is ever wanted, it
+     cannot be built as "delete the local Keychain copy" — that deletes it
+     everywhere. It would need a different mechanism entirely.
 3. **OPTIONAL, deferred — VM scripting** (`tools/vm/`, `make vm-test`, former items 2 and 4).
-   The VM is currently broken and being worked on in another session; not on the critical
-   path.
+   Not on the critical path.
 
 **Also 2026-09-21:** `make test-swift-app` now passes `ENABLE_DEBUG_DYLIB=NO` (Xcode 27's
 debug-dylib app left the hosted test bundle unable to load `@rpath/KopiaBrowser.debug.dylib`;
@@ -739,10 +771,14 @@ Original criteria (A, B) plus how they landed:
   Keychain item, under the release build — **met** (now the whole repository, 095/096;
   live-verified 2026-09-20). The Debug file-store fallback and the file → Keychain
   migration were removed with `CredentialStore`.
-- B: sync verified across two Macs on the same iCloud account — **met once, informally**
-  (notarized dmg on the VM picked the repository up from iCloud Keychain, 2026-09-20);
-  the formal manual QA checklist is still open. The default-on-vs-opt-in decision was
-  superseded by 095 (one repository, permanently, synced).
+- B: sync verified across two Macs on the same iCloud account — **met**. First shown
+  2026-09-20 (VM picked up the repository from iCloud Keychain on install, no token
+  pasted). Formally closed 2026-09-22/23: a fresh token pasted on this Mac propagated
+  to the VM automatically, confirming the sync path in the direction that matters
+  (a write here reaches another Mac) — see the "Status" section above for the full
+  incident, including the discovery that a *deletion* propagates the same way (to
+  every synced Mac, not just one). The default-on-vs-opt-in decision was superseded
+  by 095 (one repository, permanently, synced).
 - Release: `make release` produces a Developer ID signed, notarized, stapled dmg that
   passes Gatekeeper — **met** 2026-09-20; rebuilt from a clean commit 2026-09-21.
 
