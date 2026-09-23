@@ -6,6 +6,11 @@ backing repository reflecting local edits.
 
 See [prompts/design.md](prompts/design.md) for all gory details
 
+The consequence: you get a deduplicated encrypted cloud storage scheme where
+you can pick the backend provider from any backend that Kopia provides. This
+is not yet a stand-alone project from Kopia: you'll still need to configure a repo
+and snapshot something with the `kopia` command.
+
 # Contributing
 Patches are welcome with some caveats:
 
@@ -16,10 +21,16 @@ your time and make me do that.
 Instead:
 
 - Write issues like the ones in `prompts` and submit as PRs and I'll make the AI do them
-- Or write issues.
+if they seem sensible.
+- Or file bugs in the Tangled webapp.
 
 # Installation and Use
-Easiest way to get up and running
+Easiest way to get up and running:
+
+- download a release build
+- run it
+- get a Kopia repository token from somewhere else
+- 
 
 <write me>
 
