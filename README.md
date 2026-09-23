@@ -27,12 +27,19 @@ if they seem sensible.
 # Installation and Use
 Easiest way to get up and running:
 
-- download a release build
-- run it
-- get a Kopia repository token from somewhere else
-- 
+- download latest [release](https://drive.google.com/file/d/1Nz1fRmyL8zmiDqfuat9AfyUXQS_gm1vI/view?usp=sharing)
+- copy it to Applications. Should be signed etc.
+- get a Kopia repository token from somewhere else.
+- launch the KopiaBrowser
+- get a token (i.e. `kopia repo status -st`) and put it in the UI (little icon in the top right of the window)
+- mount a subtree
 
-<write me>
+## Issues
+To the best of my knowledge (and testing) (see the issues around *reconciliation*), FileProvider
+has an *O(n)* runtime cost over the  *n* files in the (sub)tree. A mounted tree of 10k files
+works great. A mounted tree of 6m was unusable. So mount disjoint subtrees of large
+repositories. All changes to subtrees are (at least suppose to) end up in the same backing
+domain.
 
 # Building without a paid Apple Developer account
 
