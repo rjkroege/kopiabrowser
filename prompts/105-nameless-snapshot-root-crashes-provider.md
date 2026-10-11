@@ -1,7 +1,7 @@
 ---
 id: 105
 title: "A snapshot whose root entry has no name crash-loops the Provider"
-status: backlog
+status: in-progress
 priority: high
 type: bug
 created: 2026-10-12
@@ -96,3 +96,25 @@ fetches all succeed before the crash.
   is untested. Better still, have declutter write a sane time.
 - Kopia's `snapshot.DirEntry` does not require `name` on a root entry, so
   this is a valid manifest that we mishandle. It is not a malformed one.
+
+## Deploy log (2026-10-12)
+
+- Crash loop stopped 04:47 JST by removing the `all-pdfs` domain
+  (`--remove-domain-id 776F5185-…`).
+- Go fix (Task 1 + 3) in `d030ce04`; `go test ./...` green. Swift fallback
+  (Task 2) not done yet.
+- With every domain unmounted, `make release` built, notarized and stapled
+  `dist/export/KopiaBrowser.app` at `d030ce04d961` (build 3331); `spctl`
+  says `accepted, source=Notarized Developer ID`. The make run then failed
+  signing the `.dmg`: the login keychain holds two identical
+  "Developer ID Application: Robert Kroeger (L3UL39T9CD)" identities
+  (`B1BA7955…`, `630B034C…`), so codesign calls the name ambiguous.
+  The app is fine; the dmg is unsigned.
+- The archive step registered its intermediate copy
+  (`DerivedData/…/ArchiveIntermediates/…/KopiaBrowser.app`) and pluginkit
+  picked *that* as the Provider. Unregistered it and re-registered
+  `dist/export` with `lsregister -f -R -trusted`. Also unregistered 74 stale
+  LaunchServices records for app bundles inside the long-gone
+  `CloudStorage/KopiaBrowser-lifestages` mount.
+- Still to verify: re-add the all-pdfs snapshot and confirm it browses with
+  no new `Provider-*.ips` and no `missing filename` fault.
