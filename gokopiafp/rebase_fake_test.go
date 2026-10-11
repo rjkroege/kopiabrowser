@@ -96,7 +96,7 @@ func newFakeStore(t *testing.T, rootObjID string) *store.Store {
 
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(entryJSON("", snapshot.EntryTypeDirectory, rootObjID), "manifest-1", time.Now()); err != nil {
+	if err := st.Hydrate(entryJSON("", snapshot.EntryTypeDirectory, rootObjID), "", "manifest-1", time.Now()); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 

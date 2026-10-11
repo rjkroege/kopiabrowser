@@ -906,7 +906,14 @@ func (s *Store) nextIDLocked() string {
 // force to "d" unconditionally). An empty/unrecognized Type in the JSON
 // (shouldn't happen for a real manifest) falls back to directory, matching
 // the old unconditional behavior.
-func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string, manifestTime time.Time) error {
+//
+// fallbackName names the root when the DirEntry has no name (prompts/105).
+// The kopia uploader always names a manifest's root after the source path's
+// basename, but the field is optional and other tools (declutter) omit it.
+// An empty root name makes FileProvider abort the extension
+// (__FILEPROVIDER_BAD_ITEM_MISSING_FILENAME__), so the root never gets one:
+// fallbackName, or RootID if that is empty too.
+func (s *Store) Hydrate(rootDirEntryJSON []byte, fallbackName, manifestID string, manifestTime time.Time) error {
 	var de struct {
 		Name string             `json:"name"`
 		Type snapshot.EntryType `json:"type"`
@@ -919,6 +926,14 @@ func (s *Store) Hydrate(rootDirEntryJSON []byte, manifestID string, manifestTime
 	rootType := de.Type
 	if rootType == "" {
 		rootType = snapshot.EntryTypeDirectory
+	}
+
+	if de.Name == "" {
+		de.Name = fallbackName
+	}
+
+	if de.Name == "" {
+		de.Name = RootID
 	}
 
 	s.mu.Lock()

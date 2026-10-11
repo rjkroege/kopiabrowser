@@ -529,7 +529,7 @@ func openOnFake(t *testing.T, m *Manager, fake *fakeRepo, source string) uint64 
 	if err != nil {
 		t.Fatalf("no snapshot to hydrate from: %v", err)
 	}
-	if err := st.Hydrate(latest.RootEntry, latest.ID, latest.StartTime); err != nil {
+	if err := st.Hydrate(latest.RootEntry, "", latest.ID, latest.StartTime); err != nil {
 		t.Fatal(err)
 	}
 

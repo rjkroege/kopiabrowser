@@ -831,7 +831,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 			rootEntry = descended
 		}
 
-		if herr := st.Hydrate(rootEntry, info.ID, info.StartTime); herr != nil {
+		if herr := st.Hydrate(rootEntry, rootFallbackName(a.Source, a.Subpath), info.ID, info.StartTime); herr != nil {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
 		}
@@ -864,6 +864,30 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		"baseManifest": st.GetMeta("baseManifest"),
 		"readOnly":     a.ReadOnly,
 	})
+}
+
+// rootFallbackName is the name to give the store root when its manifest's
+// root DirEntry has none (prompts/105): the basename of subpath for a
+// subpath domain, else of source's path, which is what the kopia uploader
+// itself writes as a root's name. Empty when neither yields a usable name;
+// Store.Hydrate then falls back further.
+func rootFallbackName(source, subpath string) string {
+	p := subpath
+	if p == "" && source != "" { // ParseSourceInfo("") resolves the cwd
+		si, err := snapshot.ParseSourceInfo(source, "", "")
+		if err != nil {
+			return ""
+		}
+
+		p = si.Path
+	}
+
+	switch b := filepath.Base(filepath.ToSlash(p)); b {
+	case ".", "/", "":
+		return ""
+	default:
+		return b
+	}
 }
 
 // openErrorCode classifies a repo-open failure so the extension can present

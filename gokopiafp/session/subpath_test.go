@@ -68,7 +68,7 @@ func newSubpathFixture(t *testing.T) *subpathFixture {
 
 	t.Cleanup(func() { seed.Close() }) //nolint:errcheck
 
-	if err := seed.Hydrate(fixture.RootEntry, fixture.ID, fixture.StartTime); err != nil {
+	if err := seed.Hydrate(fixture.RootEntry, "", fixture.ID, fixture.StartTime); err != nil {
 		t.Fatal(err)
 	}
 
@@ -367,7 +367,7 @@ func TestSubpathRebaseSurfacesExternalChangeInsideSlice(t *testing.T) {
 
 	t.Cleanup(func() { ext.Close() }) //nolint:errcheck
 
-	if err := ext.Hydrate(f.seeded.RootEntry, f.seeded.ID, f.seeded.StartTime); err != nil {
+	if err := ext.Hydrate(f.seeded.RootEntry, "", f.seeded.ID, f.seeded.StartTime); err != nil {
 		t.Fatal(err)
 	}
 
@@ -450,7 +450,7 @@ func TestSubpathCommitRefusesNestedRoot(t *testing.T) {
 
 	// Simulate the historical bug: the slice's root becomes the full source
 	// (keeping the slice's own root name, as rebase did in production).
-	if err := s.st.Hydrate(f.namedRoot(t, "media"), f.seeded.ID, f.seeded.StartTime); err != nil {
+	if err := s.st.Hydrate(f.namedRoot(t, "media"), "", f.seeded.ID, f.seeded.StartTime); err != nil {
 		t.Fatal(err)
 	}
 
@@ -478,7 +478,7 @@ func (f *subpathFixture) corruptWithNestedCopy(t *testing.T, subpath string) {
 
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(f.namedRoot(t, subpath), f.seeded.ID, f.seeded.StartTime); err != nil {
+	if err := st.Hydrate(f.namedRoot(t, subpath), "", f.seeded.ID, f.seeded.StartTime); err != nil {
 		t.Fatal(err)
 	}
 

@@ -28,7 +28,7 @@ func hydrated(t *testing.T, dir string) *Store {
 
 	s := openStore(t, dir)
 
-	if err := s.Hydrate([]byte(rootJSON), "manifest-1", time.Now()); err != nil {
+	if err := s.Hydrate([]byte(rootJSON), "", "manifest-1", time.Now()); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 
@@ -1156,5 +1156,46 @@ func TestGraftDeleteBeforeSnapshotDoesNotLeakTombstone(t *testing.T) {
 
 	if ts := s.TombstonesUnder(RootID); ts["grafted.txt"] {
 		t.Error("a tombstone for grafted.txt exists under root; nothing there needs masking")
+	}
+}
+
+// A manifest root DirEntry may omit its name (prompts/105: declutter writes
+// one); FileProvider aborts the extension on a nameless root item, so
+// Hydrate must always leave the root named.
+func TestHydrateNamelessRoot(t *testing.T) {
+	const nameless = `{"type":"d","mode":"0755","obj":"kdeadbeef"}`
+
+	for _, tc := range []struct{ fallback, want string }{
+		{"all-pdfs", "all-pdfs"},
+		{"", RootID},
+	} {
+		s := openStore(t, t.TempDir())
+
+		if err := s.Hydrate([]byte(nameless), tc.fallback, "manifest-1", time.Now()); err != nil {
+			t.Fatalf("Hydrate: %v", err)
+		}
+
+		root, ok := s.Get(RootID)
+		if !ok {
+			t.Fatal("no root record after Hydrate")
+		}
+
+		if root.Name != tc.want {
+			t.Errorf("fallback %q: root name = %q, want %q", tc.fallback, root.Name, tc.want)
+		}
+	}
+}
+
+// A named root DirEntry keeps its own name; the fallback is only for the
+// nameless case.
+func TestHydrateNamedRootIgnoresFallback(t *testing.T) {
+	s := openStore(t, t.TempDir())
+
+	if err := s.Hydrate([]byte(rootJSON), "other", "manifest-1", time.Now()); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+
+	if root, _ := s.Get(RootID); root.Name != "source" {
+		t.Errorf("root name = %q, want %q", root.Name, "source")
 	}
 }

@@ -40,7 +40,7 @@ func newHydratedStore(t *testing.T, latest ManifestInfo) *store.Store {
 
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(latest.RootEntry, latest.ID, latest.StartTime); err != nil {
+	if err := st.Hydrate(latest.RootEntry, "", latest.ID, latest.StartTime); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 

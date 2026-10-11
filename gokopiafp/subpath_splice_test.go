@@ -40,7 +40,7 @@ func hydrateSubpath(t *testing.T, ctx context.Context, r *Repo, source, subpath 
 
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(descended, latest.ID, latest.StartTime); err != nil {
+	if err := st.Hydrate(descended, "", latest.ID, latest.StartTime); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 

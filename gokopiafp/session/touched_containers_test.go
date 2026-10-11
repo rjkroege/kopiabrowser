@@ -128,7 +128,7 @@ func TestSnapshotsChangesCarriesTouchedContainersEndToEnd(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() }) //nolint:errcheck
 
-	if err := st.Hydrate(older.RootEntry, older.ID, older.StartTime); err != nil {
+	if err := st.Hydrate(older.RootEntry, "", older.ID, older.StartTime); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
 

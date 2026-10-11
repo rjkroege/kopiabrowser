@@ -350,7 +350,7 @@ func TestPutBackResolveRootAllowedForFileRootedSource(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	if err := st.Hydrate(deJSON, "fake-file-rooted-manifest", time.Now()); err != nil {
+	if err := st.Hydrate(deJSON, "", "fake-file-rooted-manifest", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
