@@ -1,7 +1,7 @@
 ---
 id: 105
 title: "A snapshot whose root entry has no name crash-loops the Provider"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-10-12
@@ -116,5 +116,9 @@ fetches all succeed before the crash.
   `dist/export` with `lsregister -f -R -trusted`. Also unregistered 74 stale
   LaunchServices records for app bundles inside the long-gone
   `CloudStorage/KopiaBrowser-lifestages` mount.
-- Still to verify: re-add the all-pdfs snapshot and confirm it browses with
-  no new `Provider-*.ips` and no `missing filename` fault.
+- **Verified 2026-10-12:** the all-pdfs snapshot was re-added and browses in
+  Finder (confirmed by the user); no `Provider-*.ips` after 04:47 and no
+  `missing filename` fault in the log. Closed.
+- Not done, by decision: Task 2 (Swift fallback for an empty root filename)
+  is left out, since the Go fallback guarantees a name for every new store.
+  Task 4 belongs to the declutter repo.
