@@ -1,13 +1,91 @@
 ---
 id: 074
 title: "item.create for old-style .nib bundle members permanently EISDIRs and retries forever, starving fileproviderd machine-wide"
-status: fixed
+status: in-progress
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-09-08
-tags: [fileprovider, storm, item-create, eisdir, wharf, reconciliation]
+updated: 2026-10-14
+tags: [fileprovider, storm, item-create, eisdir, wharf, reconciliation, package]
 ---
+
+## Status update, 2026-10-14 — NOT fixed for real bundles; package support added
+
+**What the live re-test showed.** The user `git clone`d a fresh
+supragenius-hybrid into the `making` domain
+(`_drafts/supragenius-hybrid-74`). No EISDIR. But fileproviderd handed each
+`.nib` to `createItem` as a **package**: in its log, `pkg` with a `docID`,
+`child:3`, and a contents URL that is the whole bundle directory. The
+2026-09 `isDirectory` fix created an **empty** directory (the Go "d" branch
+ignored `contentPath`) and returned contentType `.folder`. fileproviderd
+rejected that with `libfssync.FileTreeError 12 "itemKindMismatch"`. The
+directory was already in the store, so every retry got `already-exists`
+(FP -1001), with backoff growing (~15s, 20s, 40s…). At 05:24:01 fileproviderd
+pulled our empty folders down under the original names and *bounced* the
+real bundles to `BlotDocument 2.nib` etc. (local only). Those creates also
+failed with already-exists. Net effect: the clone's `.nib` files were never
+stored, and the visible `.nib` folders were empty — almost certainly how
+the old `supragenius-hybrid` bundles became empty on 2026-09-03.
+
+**Why 2026-10-13's test passed.** It copied bundles that were already empty
+plain folders out of the mount, so fileproviderd saw `dir`, not `pkg`.
+
+**Which directories are packages is fileproviderd's call.** In the same clone
+`Blot.xcodeproj` arrived as a plain `dir` (created fine, children
+individually), even though `UTType(filenameExtension: "xcodeproj",
+conformingTo: .directory)` is a package type, the same as `.nib`. (Note that
+plain `UTType(filenameExtension:)` defaults to conforming to `.data`, so it
+reports neither as a package.) So the extension must not guess from the
+name. It takes the signal from the request: a directory `createItem` that
+comes *with* a contents URL is a package (Apple: "items that describe
+folders or symlinks will not have contents").
+
+**Fix (branch `074-package-create-stores-contents`).** A package is one
+document-like item to fileproviderd, stored as an ordinary directory tree
+in the store, so snapshots stay browsable kopia directories:
+- `store.Record.PackageType` (UTType identifier) on the package root;
+  `Store.MarkPackage` sets it and bumps the generation, which is the
+  package's content version (`pkg:<gen>`).
+- `item.create` type "d" + `contentPath` → `session.createPackage`: create
+  the directory, import the bundle recursively (files, dirs, symlinks), and
+  mark it. **All or nothing**: a failed import deletes the new directory, so
+  a retry never collides with a half-imported leftover — that leftover is
+  what turned one itemKindMismatch into an endless already-exists loop.
+- `item.modify` with a directory `contentPath` on a directory →
+  `replacePackageContents` (clear, re-import, bump the version).
+- `item.delete` of a package is always recursive (fileproviderd deletes it
+  as one item).
+- New op `package.materialize` writes the tree to a directory —
+  `fetchContents` for a package returns that directory.
+- Working-set change feed: a change inside a package is reported as the
+  package root. Descendants and touched package containers are never sent
+  to fileproviderd.
+- Swift: `FFIItem.packageType`; `Item.contentType` is the package's UTType
+  (fallback `.package`), with file-like capabilities (no content
+  enumerating). `createItem` / `modifyItem` pass the template's
+  contentType identifier.
+- Not done: making a create succeed by reusing an existing item with the
+  same name. It is unsafe. On 2026-10-14 the retry for the bounced
+  `MainMenu 2.nib` reached the extension named `MainMenu.nib`, so reusing
+  the existing item would have tied two local items to one identifier.
+  Rollback removes the leftover that caused the loop instead.
+- Records faulted in from a snapshot stay plain directories. That matches
+  what fileproviderd sees for a directory it materialized from us (the
+  2026-10-14 bounce downloaded our `.nib` folders as `dir`).
+
+Tests: `gokopiafp/session/package_test.go` (create stores the bundle and
+reports the package type; a snapshot round trip and the change feed
+hiding descendants — that test was mutation-checked by disabling the
+filter; modify replaces and bumps the version; rollback on a failed import;
+delete is recursive). `KopiaExtensionTests/ItemMappingTests` covers the
+package contentType and capabilities.
+
+**Live re-verification still needed** after deploy: clone again into
+`making`, and confirm `create-item` ✅ for each `.nib` (no itemKindMismatch,
+no `* 2.nib` bounce). Confirm the `.nib` folders are non-empty in the mount
+and in `kopia snapshot` (`kopia ls`). Then evict and re-open one to exercise
+`package.materialize`. Cleanup: the old empty `supragenius-hybrid` and the
+broken `supragenius-hybrid-74` in `_drafts`.
 
 ## Status update, 2026-09-08
 

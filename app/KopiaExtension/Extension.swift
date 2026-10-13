@@ -231,7 +231,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let url: URL
                 let bytesReported: Int64
 
-                if ffi.size == 0 {
+                if ffi.type == "d" && ffi.packageType != nil {
+                    // A package is fetched whole, as a directory (prompts/074).
+                    url = try session.materializePackage(itemID: storeID, domain: self.domain)
+                    bytesReported = 0
+                } else if ffi.size == 0 {
                     // An empty file has nothing to materialize — content.ensure
                     // would reject [0,1) against a 0-byte file (there's no such
                     // range to cover), so skip it entirely rather than padding
@@ -425,6 +429,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             let symlinkTargetPath: String? = itemTemplate.symlinkTargetPath ?? nil
             let isSymlink = !isDir && Self.isSymlink(contentType: itemTemplate.contentType, symlinkTargetPath: symlinkTargetPath)
             let type = isDir ? "d" : (isSymlink ? "s" : "f")
+            // Folders never come with contents; a directory that does is a
+            // package handed over whole (prompts/074).
+            let packageType = isDir && url != nil ? (itemTemplate.contentType?.identifier ?? UTType.package.identifier) : nil
             extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil) queue_wait_ms=\(queueWaitMs)")
 
             do {
@@ -436,7 +443,8 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     type: type,
                     contentPath: url?.path,
                     modTime: itemTemplate.contentModificationDate ?? nil,
-                    symlinkTarget: isSymlink ? symlinkTargetPath : nil))
+                    symlinkTarget: isSymlink ? symlinkTargetPath : nil,
+                    packageType: packageType))
 
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
@@ -488,6 +496,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 if changedFields.contains(.contents), let path = newContents?.path {
                     args.contentPath = path
                     args.modTime = item.contentModificationDate ?? nil
+                    args.packageType = item.contentType?.identifier
                 }
 
                 let ffi = try session.modifyItem(args)

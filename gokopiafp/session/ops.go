@@ -54,6 +54,10 @@ type Item struct {
 	// NSFeatureUnsupportedError, never even calling into the extension).
 	// Empty for every other type.
 	SymlinkTarget string `json:"symlinkTarget,omitempty"`
+	// PackageType is the UTType identifier of a Type=="d" item that
+	// fileproviderd knows as a package (store.Record.PackageType). Item.swift
+	// reports it as the contentType, with file-like capabilities.
+	PackageType string `json:"packageType,omitempty"`
 }
 
 func itemFromRecord(rec store.Record) Item {
@@ -74,6 +78,14 @@ func itemFromRecord(rec store.Record) Item {
 			it.ModTime = de.ModTime.ToTime()
 			it.Version = de.ObjectID.String()
 		}
+	}
+
+	if rec.PackageType != "" {
+		// A package's own directory ObjectID only moves when the package
+		// itself is re-committed, not when a change inside it is, so the
+		// generation MarkPackage bumps is the content version instead.
+		it.PackageType = rec.PackageType
+		it.Version = fmt.Sprintf("pkg:%d", rec.Generation)
 	}
 
 	return it
@@ -845,6 +857,9 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		Mode          uint32    `json:"mode,omitempty"`
 		ModTime       time.Time `json:"modTime,omitempty"`
 		SymlinkTarget string    `json:"symlinkTarget,omitempty"`
+		// PackageType, with a directory ContentPath, creates a package
+		// (session/package.go).
+		PackageType string `json:"packageType,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
@@ -877,6 +892,13 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		mode := os.FileMode(a.Mode)
 		if mode == 0 {
 			mode = 0o755
+		}
+
+		if a.ContentPath != "" {
+			// A directory with contents is a package: fileproviderd hands
+			// over a whole bundle at once (prompts/074, 2026-10-14).
+			id, err = s.createPackage(a.ParentID, a.Name, a.PackageType, a.ContentPath, mode, a.ModTime)
+			break
 		}
 
 		id, err = s.st.CreateDir(a.ParentID, a.Name, mode, a.ModTime)
@@ -967,6 +989,7 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		NewName     string    `json:"newName,omitempty"`
 		NewParentID string    `json:"newParentID,omitempty"`
 		ModTime     time.Time `json:"modTime,omitempty"`
+		PackageType string    `json:"packageType,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -1036,7 +1059,19 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 			tag, a.ItemID, newParent, newName, tombstoned)
 	}
 
-	if a.ContentPath != "" {
+	if a.ContentPath != "" && rec.Type == string(snapshot.EntryTypeDirectory) && isDirPath(a.ContentPath) {
+		// New contents for a package (session/package.go).
+		if a.ModTime.IsZero() {
+			a.ModTime = time.Now()
+		}
+
+		if err := s.replacePackageContents(ctx, a.ItemID, a.PackageType, a.ContentPath, a.ModTime); err != nil {
+			log.Printf("[%s] item.modify package failed: id=%q path=%q: %v", tag, a.ItemID, a.ContentPath, err)
+			return errResponse(CodeOpFailed, "replacing package contents: %v", err)
+		}
+
+		log.Printf("[%s] item.modify package ok: id=%q", tag, a.ItemID)
+	} else if a.ContentPath != "" {
 		if a.ModTime.IsZero() {
 			a.ModTime = time.Now()
 		}
@@ -1106,6 +1141,12 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		// opItemModify's identical sentinel case.
 		outcome = "duplicate"
 		return okResponse(map[string]any{})
+	}
+
+	// fileproviderd deletes a package as a single item, without asking for
+	// a recursive delete of children it never knew about.
+	if rec, ok := s.st.Get(a.ItemID); ok && rec.PackageType != "" {
+		a.Recursive = true
 	}
 
 	if err := s.st.Delete(a.ItemID, a.Recursive); err != nil {

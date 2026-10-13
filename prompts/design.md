@@ -144,6 +144,7 @@ each maps 1:1 to a caller):
 | `item.modify` (itemID, changedFields, contentPath?) | `modifyItem` |
 | `item.delete` (itemID) | `deleteItem` |
 | `snapshot.create` | manual "Snapshot now" + shutdown flush (debounce timer itself lives in Go) |
+| `package.materialize` (itemID, destPath) | `fetchContents` for a package — writes its whole tree as a directory (prompts/074) |
 | `request.cancel` (requestID) | `Progress` cancellation of long `fetchContents`/enumerations |
 | `stats.get` | app UI statistics summary (§9.1) |
 
@@ -329,6 +330,21 @@ Transitions:
   `orphan` for manual recovery; content whose record is already clean at that
   generation (a completed snapshot whose delta unlink was interrupted) is dropped
   (`cleanup`).
+
+**Packages (prompts/074).** fileproviderd may treat a bundle directory (seen
+live: an old-style `.nib` written by `git clone`) as one document-like item:
+`createItem`/`modifyItem` arrive once, with a contents URL that is the whole
+bundle, and the bundle's children are never created, enumerated or fetched
+individually. Which directories are packages is fileproviderd's call (a
+`.xcodeproj` in the same clone came through as a plain folder), so the signal
+is the request itself: a directory create *with* contents is a package. The
+store keeps it as an ordinary directory tree (snapshots stay browsable),
+with `Record.PackageType` (a UTType identifier) on the root. The item reports
+that type as its contentType with file-like capabilities; answering with
+`.folder` is an `itemKindMismatch`. The content version is `pkg:<generation>`.
+Descendants never reach the working-set change feed; a change inside is
+reported as the package. Records faulted in from a snapshot stay plain
+directories.
 
 **Editing a file while its snapshot is uploading.** An upload can run for minutes
 while the FileProvider path keeps mutating the same file. `BuildOverlay` freezes

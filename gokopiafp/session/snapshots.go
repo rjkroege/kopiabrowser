@@ -369,7 +369,21 @@ func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, err
 
 	out := WorkingSetChanges{}
 
+	// A package's descendants are invisible to fileproviderd
+	// (session/package.go): a change inside one is reported as the package.
+	reported := map[string]bool{}
+
 	for _, id := range s.drainItemUpdates() {
+		if root, ok := s.packageRootOf(id); ok {
+			id = root
+		}
+
+		if reported[id] {
+			continue
+		}
+
+		reported[id] = true
+
 		rec, ok := s.st.Get(id)
 		if !ok || rec.Tombstone {
 			continue
@@ -379,7 +393,18 @@ func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, err
 	}
 
 	out.Removed = s.drainItemRemovals()
-	out.TouchedContainers = s.drainContainersTouched()
+
+	for _, id := range s.drainContainersTouched() {
+		if rec, ok := s.st.Get(id); ok && rec.PackageType != "" {
+			continue
+		}
+
+		if _, ok := s.packageRootOf(id); ok {
+			continue
+		}
+
+		out.TouchedContainers = append(out.TouchedContainers, id)
+	}
 
 	if len(out.Added) > 0 || len(out.Removed) > 0 || len(out.TouchedContainers) > 0 {
 		out.Anchor = s.bumpChangeAnchor()

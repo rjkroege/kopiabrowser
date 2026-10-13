@@ -549,6 +549,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opHierarchyEvictable(req.Args) })
 	case "prefetch.evict":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPrefetchEvict(req.Args) })
+	case "package.materialize":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPackageMaterialize(ctx, req.Args) })
 	case "item.create":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemCreate(ctx, req.Args) })
 	case "item.modify":

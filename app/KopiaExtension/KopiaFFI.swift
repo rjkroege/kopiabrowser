@@ -155,6 +155,9 @@ public struct FFIItem: Codable {
     /// fetch-content is bounced by fileproviderd with
     /// NSFeatureUnsupportedError before the extension is ever called.
     public let symlinkTarget: String?
+    /// UTType identifier for a type == "d" item that fileproviderd knows as
+    /// a package (prompts/074): reported as the contentType, file-like.
+    public let packageType: String?
 }
 
 /// A JSON value that can be nested inside an Encodable FFI argument — used to hand

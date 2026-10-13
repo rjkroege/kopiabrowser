@@ -14,10 +14,29 @@ final class ItemMappingTests: XCTestCase {
                      type: String = "f", size: Int64 = 10,
                      modTime: Date = Date(timeIntervalSince1970: 1_000_000),
                      dirty: Bool? = nil, uploading: Bool? = nil, version: String = "v1",
-                     underGit: Bool? = nil, symlinkTarget: String? = nil) -> FFIItem {
+                     underGit: Bool? = nil, symlinkTarget: String? = nil,
+                     packageType: String? = nil) -> FFIItem {
         FFIItem(id: id, parent: parent, name: name, type: type, size: size, modTime: modTime,
                 dirty: dirty, uploading: uploading, version: version, underGit: underGit,
-                symlinkTarget: symlinkTarget)
+                symlinkTarget: symlinkTarget, packageType: packageType)
+    }
+
+    // MARK: packages (prompts/074)
+
+    func testPackageReportsItsOwnTypeNotFolder() {
+        let item = Item(ffi(name: "MainMenu.nib", type: "d", packageType: "com.apple.interfacebuilder.document"))
+        XCTAssertTrue(item.contentType.conforms(to: .package),
+                      "a package answered as .folder is an itemKindMismatch in fileproviderd")
+        XCTAssertFalse(item.contentType.conforms(to: .folder))
+        // Container capabilities alias file ones bit for bit
+        // (.allowsContentEnumerating == .allowsReading, .allowsAddingSubItems
+        // == .allowsWriting), so compare the whole set with a file's.
+        XCTAssertEqual(item.capabilities, Item(ffi(type: "f")).capabilities,
+                       "a package is one document to fileproviderd, with file capabilities")
+    }
+
+    func testPlainDirectoryStaysFolder() {
+        XCTAssertEqual(Item(ffi(name: "Blot.xcodeproj", type: "d")).contentType, .folder)
     }
 
     // MARK: contentType

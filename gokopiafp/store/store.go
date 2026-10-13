@@ -108,6 +108,17 @@ type Record struct {
 	// kopia is content-addressed, so an unchanged ObjectID guarantees an
 	// unchanged child list.
 	EnumeratedObjectID string `json:"enumeratedAt,omitempty"`
+
+	// PackageType is the UTType identifier of a directory that fileproviderd
+	// handed us as a package (a bundle such as an old-style `.nib`): one
+	// document-like item whose children it never sees individually. Empty for
+	// ordinary directories. Set only by a local create/modify — a record
+	// faulted in from a snapshot is an ordinary directory, which is what
+	// fileproviderd sees for any directory it materialized from us. Echoed
+	// back as the item's contentType so the kind stays consistent: answering
+	// a package create with `.folder` is an itemKindMismatch
+	// (prompts/074, 2026-10-14).
+	PackageType string `json:"packageType,omitempty"`
 }
 
 // baseName extracts the name recorded inside the base DirEntry.
@@ -1209,6 +1220,31 @@ func (s *Store) CreateDir(parentID, name string, mode os.FileMode, modTime time.
 	s.setChildLocked(parentID, name, rec.ID)
 
 	return rec.ID, nil
+}
+
+// MarkPackage flags directory itemID as a package of the given UTType and
+// bumps its generation, which is the package's content version: its children
+// are invisible to fileproviderd, so a change inside the package is only
+// visible as a new version of the package item itself.
+func (s *Store) MarkPackage(itemID, contentType string, modTime time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+
+	switch {
+	case !ok || rec.Tombstone:
+		return errors.Errorf("unknown item %q", itemID)
+	case rec.Type != string(snapshot.EntryTypeDirectory):
+		return errors.Errorf("item %q is not a directory", itemID)
+	}
+
+	rec.PackageType = contentType
+	rec.Generation++
+	rec.ModTime = modTime.UTC()
+	s.putRecordLocked(&rec)
+
+	return nil
 }
 
 func (s *Store) writeContent(itemID string, gen uint64, content io.Reader) (string, int64, error) {

@@ -184,6 +184,7 @@ final class DomainSession {
         var contentPath: String?
         var modTime: Date?
         var symlinkTarget: String?
+        var packageType: String?
     }
 
     struct ModifyArgs: Encodable {
@@ -192,6 +193,7 @@ final class DomainSession {
         var newName: String?
         var newParentID: String?
         var modTime: Date?
+        var packageType: String?
     }
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {
@@ -366,6 +368,18 @@ final class DomainSession {
 
     /// A scratch file suitable for handing to FileProvider completion
     /// handlers (same volume as the user-visible tree).
+    /// Writes a package's whole tree into a fresh scratch directory for a
+    /// fetchContents completion handler (prompts/074).
+    func materializePackage(itemID: String, domain: NSFileProviderDomain) throws -> URL {
+        struct Args: Encodable { let itemID: String; let destPath: String }
+
+        let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
+        let _: ItemResult = try KopiaFFI.call(op: "package.materialize", handle: handle,
+                                              args: Args(itemID: itemID, destPath: url.path))
+
+        return url
+    }
+
     func makeScratchFile(domain: NSFileProviderDomain) throws -> URL {
         let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         FileManager.default.createFile(atPath: url.path, contents: nil)

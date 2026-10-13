@@ -15,7 +15,7 @@ final class EvictionSafetyTests: XCTestCase {
     private func ffi(id: String = "i1", type: String = "f", dirty: Bool, uploading: Bool = false) -> FFIItem {
         FFIItem(id: id, parent: "root", name: "file.txt", type: type, size: 10,
                 modTime: Date(timeIntervalSince1970: 1_000_000), dirty: dirty,
-                uploading: uploading, version: "v1", underGit: false, symlinkTarget: nil)
+                uploading: uploading, version: "v1", underGit: false, symlinkTarget: nil, packageType: nil)
     }
 
     // The core safety property: a dirty (un-snapshotted) file is not uploaded,
