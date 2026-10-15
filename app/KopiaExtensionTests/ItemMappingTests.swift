@@ -35,6 +35,13 @@ final class ItemMappingTests: XCTestCase {
                        "a package is one document to fileproviderd, with file capabilities")
     }
 
+    func testPackageIsEvictableLikeAFile() {
+        // .inherited makes an item non-evictable (-2008): Remove Download on a
+        // .nib was marked but never removed it, live 2026-10-15.
+        let item = Item(ffi(name: "MainMenu.nib", type: "d", packageType: "com.apple.interfacebuilder.document"))
+        XCTAssertEqual(item.contentPolicy, .downloadLazily)
+    }
+
     func testPlainDirectoryStaysFolder() {
         XCTAssertEqual(Item(ffi(name: "Blot.xcodeproj", type: "d")).contentType, .folder)
     }

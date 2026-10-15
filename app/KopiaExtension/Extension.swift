@@ -231,6 +231,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let url: URL
                 let bytesReported: Int64
 
+                // ffi.type is "f", "d" or "s". fileproviderd never fetches a
+                // plain folder (it enumerates it) nor a symlink (its target
+                // rides on the item, prompts/065), so only packages and files
+                // get here; a stray plain "d" would fail in content.ensure.
                 if ffi.type == "d" && ffi.packageType != nil {
                     // A package is fetched whole, as a directory (prompts/074).
                     url = try session.materializePackage(itemID: storeID, domain: self.domain)

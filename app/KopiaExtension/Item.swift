@@ -93,9 +93,11 @@ final class Item: NSObject, NSFileProviderItemProtocol {
     /// purged — this is what makes Finder's built-in "Remove Download" (and OS
     /// eviction) work at all: the default `.inherited` leaves items
     /// non-evictable, so eviction fails with NSFileProviderErrorNonEvictable
-    /// (-2008). Directories have no content to evict, so they keep the default.
+    /// (-2008). Directories have no content to evict, so they keep the default;
+    /// a package is one document to fileproviderd, so it is evictable like a
+    /// file and comes back through package.materialize (prompts/074).
     var contentPolicy: NSFileProviderContentPolicy {
-        ffi.type == "f" ? .downloadLazily : .inherited
+        ffi.type == "f" || isPackage ? .downloadLazily : .inherited
     }
 
     var capabilities: NSFileProviderItemCapabilities {
