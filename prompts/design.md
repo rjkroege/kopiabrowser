@@ -12,8 +12,12 @@ Q11's "macOS 25" is recorded as **macOS 26 "Tahoe"** (Apple skipped 16–25).
 - Files are materialized ("reified") on demand from the Kopia repository.
 - Local edits are captured and turned into new Kopia snapshots, cheaply, by
   reusing Kopia's shallow-restore machinery so unchanged files are never re-hashed.
-- Must support Storj-backed repositories (hence the `better-storj` kopia subtree,
-  already present at `kopia/`).
+- Must support Storj-backed repositories. Storj, `cdnread`, the in-memory
+  config and extended metadata come from the kopia fork
+  `github.com/rjkroege/kopia` (`main`), used as a Go module (prompts/112).
+- Items keep their metadata through the mount: POSIX mode, extended
+  attributes (Finder tags included), BSD file flags and birth time are stored
+  in kopia and come back when an item is downloaded again (prompts/112).
 
 ## 2. Findings from code survey (grounding facts)
 
@@ -68,7 +72,7 @@ These are verified against the code in this repo and shape the design:
 │  - Item: DirEntry → NSFileProviderItem mapping         │
 │        │  C FFI (cgo c-archive, JSON messages)         │
 │  ┌─────▼──────────────────────────────────────┐        │
-│  │ libkopiafp.a (Go, new code + kopia subtree)│        │
+│  │ libkopiafp.a (Go, new code + kopia fork)   │        │
 │  │  - repo open/close, snapshot listing       │        │
 │  │  - lazy tree walk → DirEntry JSON           │        │
 │  │  - content reads (reify, ranged)            │        │
@@ -81,13 +85,16 @@ These are verified against the code in this repo and shape the design:
 ```
 
 - New code lives in:
-  - `gokopiafp/` — Go library (module) importing `github.com/kopia/kopia` from
-    the subtree via a `replace` directive (`replace github.com/kopia/kopia => ../kopia`).
+  - `gokopiafp/` — Go library (module) importing `github.com/kopia/kopia`,
+    replaced by the fork: `replace github.com/kopia/kopia =>
+    github.com/rjkroege/kopia <pseudo-version of main>`. There is no vendored
+    copy in this repo (prompts/112).
   - `app/` — Xcode project: app target, `Provider` appex stub, `KopiaExtension`
     framework. Modeled on fruitbasket structure but written fresh and minimal;
     `fruitbasket-example/` is never modified.
-- Kopia subtree modifications (if needed) stay in `kopia/` and are **always
-  committed separately** from main-tree commits.
+- Kopia changes land in the fork repository (`~/tools/_builds/kopia`), never
+  here; this repo only moves the pin. **Every kopia change is discussed with
+  the user before it is made** (Q12).
 
 ### ❓ Q1 — Go↔Swift linkage mechanism
 
@@ -244,10 +251,31 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
     placeholders.
   - Reification = `fetchContents` streams object bytes from the repo (same
     object-read path `restore` uses) into the URL FileProvider hands us.
-- **Q5 *(resolved)*: no xattr mirroring.** Reading/writing xattrs from Go is
-  painful, and it would double the sources of truth. The metadata store is the
-  sole source of truth; on-disk inspection needs are served by runbook tooling
-  (`runbook.md`) instead.
+- **Q5 *(revised 2026-10-29, prompts/112)*: item metadata round-trips
+  through kopia.** The original answer ("no xattrs: painful from Go, a second
+  source of truth") is replaced. The fork stores extended metadata in
+  `snapshot.DirEntry.Attributes` (`fs.ExtendedAttributes`: xattrs, BSD
+  flags, birth time, ACL) and does the reading and writing itself, so:
+  - The store stays the sole source of truth. A clean record's metadata is
+    `Base.Attributes` and `Base.Mode`; a locally edited record holds its own
+    until the next snapshot folds it into `Base`. Nothing is mirrored into
+    on-disk placeholders.
+  - fileproviderd sees the metadata through the item: `extendedAttributes`
+    (Finder tags arrive this way, plus `tagData` if fileproviderd sends it)
+    and `fileSystemFlags` (from the mode). Both ways: what fileproviderd sends
+    on `createItem`/`modifyItem` is stored, and `item(for:)` echoes it back.
+  - The overlay nodes report metadata to the uploader the same way kopia's
+    own placeholder entries do: `ExtendedAttributes` returns the stored
+    attributes, filtered by the policy (see prompts/112 for why returning
+    `nil` would erase them).
+  - A package's mark (`Record.PackageType`) is stored in the snapshot as a
+    private xattr on the package directory, so it survives a rebuilt store
+    (remount, another Mac).
+  - **Limits:** each xattr value is capped at 8 KiB by the fork (larger ones,
+    e.g. big resource forks, are dropped); fileproviderd passes only the
+    xattrs it syncs; FileProvider can express only the user's
+    read/write/execute bits, so group/other bits are kept in kopia but not
+    shown in the mount. prompts/112 records what was measured.
 
 ### 5.1 Metadata store: bbolt + asynchronous write queue
 
@@ -460,15 +488,12 @@ domain's store, but is not on any request path.
     it into the live domain by reference (no re-upload).
   - Finder decorations deferred; custom actions limited to the one "Fetch now"
     action required by Q4.
-  - **tagData / favoriteRank (follow-on work):** Finder tags and sidebar
-    favorite ordering arrive as metadata fields on `modifyItem`
-    (`NSFileProviderItemFields.tagData` / `.favoriteRank`) and must be echoed
-    back by `item(for:)` or Finder forgets them. v1 declines these fields
-    (capabilities/`itemVersion` metadata unchanged), which Finder tolerates.
-    Follow-on: persist them in the bbolt store next to the DirEntry (they are
-    extension-local, not part of snapshot content); optionally roam them
-    between machines later by attaching them to snapshot manifests as user
-    metadata — needs a schema decision, so explicitly out of v1.
+  - **Finder tags (prompts/112):** tags are part of the item's metadata (Q5)
+    and are stored in the snapshot, so they roam with it. They arrive as the
+    `com.apple.metadata:_kMDItemUserTags` xattr and/or
+    `NSFileProviderItemFields.tagData`, and must be echoed back by
+    `item(for:)` or Finder forgets them. **favoriteRank** stays declined
+    (Finder tolerates that).
   - **Thumbnails (follow-on work):** without `fetchThumbnails`, Finder derives
     thumbnails by materializing content — acceptable in v1 because partial
     fetch (Q6) keeps that cheap for media formats whose preview data sits near
@@ -510,7 +535,7 @@ domain's store, but is not on any request path.
     default (class `AfterFirstUnlock`, so the background extension can read it while
     the screen is locked). **There is no config file and no credentials file on
     disk:** the Swift side passes the Go side an in-memory `config` (storage + a
-    device-local caching section) and the vendored kopia opens the repository from it
+    device-local caching section) and the kopia fork opens the repository from it
     (`repo.OpenWithLocalConfig`). On macOS an App Group is *not* usable as a keychain
     access group without the entitlement (SecItem\* returns `errSecMissingEntitlement`
     -34018, verified in P5), so a build without it cannot hold a repository.
@@ -519,7 +544,7 @@ domain's store, but is not on any request path.
     (`RepositoryPolicy`). `hostname`/`username` and mounts are per device and do not
     sync; a new Mac attaches the repository and the user mounts what they want, so
     the cost of a new device is predictable. Operational detail: runbook §8.1.
-- Storj: supported via the subtree's `better-storj` branch storage backend;
+- Storj: supported via the fork's Storj storage backend;
   connection params entered in the app UI, stored in kopia config as usual.
 - Concurrency: **two** `repo.Repository` handles per domain inside the extension
   process — one for reads (reification, enumeration, history, polling) and one
@@ -589,14 +614,14 @@ domain's store, but is not on any request path.
 | Q2 | FFI granularity | **Resolved** (§3-Q2): 4 C symbols, ~15 JSON ops over `kfp_call` |
 | Q3 | Snapshot exposure | **Resolved**: mutable top = latest + local mods; `.snapshots/<ts>/` r/o history required; thinning ⇒ subtree deletions |
 | Q4 | External-change polling | **Resolved**: 15-min timer + "Fetch now" Finder custom action |
-| Q5 | Mirror DirEntry into xattrs? | **Resolved**: no — Go xattr handling is painful; store is sole source of truth |
+| Q5 | Item metadata (xattrs, tags, mode) | **Revised** (prompts/112): round-trips through kopia via the fork's `DirEntry.Attributes`; store stays the sole source of truth; limits in §5 |
 | Q6 | Partial/ranged fetch | **Resolved**: required in v1 (media-archive use case) |
 | Q7 | Snapshot debounce policy | **Resolved**: 30 s quiet / 5 min cap; statistics logging required (§9.1) |
 | Q8 | Conflict handling | **Resolved**: LWW + UI conflict notices + per-domain read-only mode + async-mutation test framework |
-| Q9 | Feature cut | **Resolved**: no trash (recover via "Restore from…" a pinned-manifest domain, [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] — superseded the original `.snapshots/` recovery story); tagData & thumbnails are documented follow-on work |
+| Q9 | Feature cut | **Resolved**: no trash (recover via "Restore from…" a pinned-manifest domain, [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] — superseded the original `.snapshots/` recovery story); Finder tags round-trip as item metadata (Q5, prompts/112); thumbnails are documented follow-on work |
 | Q10 | Appex network/proxy | **Resolved**: standard Go networking suffices |
 | Q11 | Deployment target and arch | **Resolved**: **arm64 only**; deployment target **macOS 26 "Tahoe" and later** (stated as "macOS 25+" — Apple's numbering jumped 15→26 for the 2025 release; flag if macOS 15 Sequoia was meant). Comfortably above the 12.3 partial-fetch floor |
-| Q12 | Kopia-subtree changes | **Resolved**: **attempt to require none** — `HasDirEntryOrNil`, `virtualfs`, `restore`, `snapshotfs` appear sufficient; prompts must prefer solving in `gokopiafp` and report gaps rather than patching. If a change proves unavoidable, it lands as a **separate CL against the kopia tree** (own commit touching only `kopia/`), never mixed with main-tree work |
+| Q12 | Kopia changes | **Revised** (prompts/112): kopia is the fork `github.com/rjkroege/kopia` used as a module, so kopia changes are possible — they land in the fork repo and this repo moves the pin. Still prefer solving in `gokopiafp`; **a kopia change is proposed and discussed with the user before it is made**, never done unilaterally |
 
 ## 11. Implementation plan — sub-agent prompts
 
@@ -605,9 +630,9 @@ Common preamble to prepend to every prompt:
 
 > Repo: `/Users/rjkroege/tools/kopiabrowser`. Use `ugrep` for code search. For
 > all Go commands set `GOMODCACHE=/Users/rjkroege/.go-mod`. The kopia library
-> lives in the `kopia/` git subtree (branch lineage `better-storj`); never
-> modify `fruitbasket-example/`; any change under `kopia/` must be its own
-> commit, separate from commits touching the rest of the tree. Read `design.md`
+> is the fork `github.com/rjkroege/kopia` (a Go module, see §3); never
+> modify `fruitbasket-example/`; do not change kopia without discussing it
+> with the user first (Q12). Read `design.md`
 > first. If your change adds or moves a log, store, stat, or debugging tool,
 > update `runbook.md` (and any script it references) in the same change.
 
@@ -790,4 +815,4 @@ Common preamble to prepend to every prompt:
 - `runbook.md` — operational/debugging runbook, kept current by every
   implementation prompt.
 - After sign-off: execute P0→P8, each as a sub-agent run with the preamble
-  from §11; kopia-subtree changes (if ever needed) land as separate commits.
+  from §11; kopia changes (if ever needed) are discussed first and land in the fork (Q12).

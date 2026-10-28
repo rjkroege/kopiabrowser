@@ -1,12 +1,12 @@
 ---
 id: 112
-title: "Use the rjkroege/kopia fork as a module, drop the vendored kopia/, and round-trip extended metadata (xattrs, flags) through the mount"
+title: "Use the rjkroege/kopia fork as a module, drop the vendored kopia/, and round-trip item metadata (xattrs, Finder tags, package marks, permissions) through the mount"
 status: backlog
 priority: high
 type: feature
 created: 2026-10-28
-updated: 2026-10-28
-tags: [kopia, fork, xattr, finder-tags, package, eviction, fidelity, build]
+updated: 2026-10-29
+tags: [kopia, fork, xattr, finder-tags, package, permissions, eviction, fidelity, build]
 ---
 
 ## Goal
@@ -14,11 +14,11 @@ tags: [kopia, fork, xattr, finder-tags, package, eviction, fidelity, build]
 1. Build against the single combined kopia fork as an ordinary Go module:
    `go mod edit -replace=github.com/kopia/kopia=github.com/rjkroege/kopia@main`.
    Remove the vendored copy in `kopia/` and the tooling that maintains it.
-2. Use the fork's new extended-metadata support so that xattrs, BSD file
-   flags and birth time written into a mount are stored in kopia and come
-   back when an item is downloaded again. This is what a `.nib` (or any
-   bundle) needs to round-trip through kopia, and what Finder tags need to
-   stick.
+2. **Fix prompts/110 and prompts/111.** An item in a mount keeps its
+   metadata through kopia: extended attributes (Finder tags included), BSD
+   file flags, birth time, POSIX permissions, and the package mark. This is
+   what a `.nib` (or any bundle) needs to round-trip, and what Finder tags
+   need to stick. 110 and 111 are folded into this issue and closed by it.
 
 ## Context
 
@@ -47,41 +47,69 @@ b19700a1), plus:
   `policy.TreeForSource`, so unless the repository's policy overrides it,
   snapshots from the extension capture everything.
 
-**A trap in the uploader.** After it uploads an entry, *including* one that
-short-circuits through `snapshot.HasDirEntryOrNil`, the fork calls
-`addExtendedAttributes` (`snapshot/upload/upload.go`, around lines 875–985),
-which **replaces** `de.Attributes` with whatever `entry.ExtendedAttributes`
-returns. If the overlay nodes (`gokopiafp/overlay.go`: `cleanFile`,
-`cleanDir`, `cleanSymlink`, `dirtyFile`, `dirtySymlink`, `overlayDir`,
-`splicedDir`) just return `nil`, every snapshot the extension makes **erases
-the attributes of every entry**, clean ones included. A clean node has to
-return `Base.Attributes`.
+**How the uploader gets an entry's attributes, and what gokopiafp must
+do.** The uploader treats the `fs.Entry` as the authority for metadata. For
+every entry it uploads, after the content step, it calls
+`addExtendedAttributes` (`snapshot/upload/upload.go`, around lines
+875–985). That asks the entry (`entry.ExtendedAttributes(ctx, opts)`, with
+`opts` from the policy) and stores the answer in the new `DirEntry`. It does
+this even when the content step was skipped because the entry implements
+`snapshot.HasDirEntryOrNil` and handed back its stored `DirEntry`, so any
+`Attributes` in that stored `DirEntry` are overwritten by what the entry
+reports.
 
-**What the mount does today.** Nothing with xattrs: the Swift side never
-reads or reports `extendedAttributes`, and design.md §7 Q9 declines
-`tagData`. Every xattr written in the mount is gone after the next snapshot
-(prompts/110, "Extended attributes are lost too").
+This is **correct, consistent behaviour in kopia, not a bug**, and **no
+kopia change is needed**:
+- The policy has to be applied every time (a source can turn capture off,
+  or exclude names), so the uploader cannot simply copy whatever the stored
+  `DirEntry` carried.
+- For a real file, the xattrs can change without the content changing, so
+  asking the entry is the only way to see that change.
+- kopia's own placeholder entries follow the same contract: the shallow
+  restore placeholders (`fs/localfs/shallow_fs.go`) and the repository
+  entries (`snapshot/snapshotfs/repofs.go`) implement `ExtendedAttributes`
+  as `storedDirEntry.Attributes.Filtered(opts)`.
+
+The consequence for us: our overlay nodes (`gokopiafp/overlay.go`:
+`cleanFile`, `cleanDir`, `cleanSymlink`, `dirtyFile`, `dirtySymlink`,
+`overlayDir`, `splicedDir`) are placeholders too, and must follow the same
+contract. If they return `nil` (the easy way to make the code compile),
+every snapshot the extension makes **erases the attributes of every
+entry**, unchanged ones included. A clean node returns
+`Base.Attributes.Filtered(opts)`, exactly as kopia's placeholders do.
+
+**What the mount does today.**
+- *Xattrs:* nothing. The Swift side never reads or reports
+  `extendedAttributes`, and Finder tags were declined (design.md §7 Q9 before
+  this issue). Every xattr written in the mount is gone after the next
+  snapshot (prompts/110).
+- *Package marks:* `Record.PackageType` lives only in the local store, so
+  an unmount and remount serves `.nib`s as plain folders again
+  (prompts/110, seen live 2026-10-15).
+- *Permissions:* everything in the mount shows `0600`/`0700` although kopia
+  has `0644`/`0755` (prompts/111, seen live 2026-10-15). kopia and the store
+  are right; the mode never reaches fileproviderd (`FFIItem` has no mode,
+  `Item` has no `fileSystemFlags`), and `createItem` sends no mode, so Go
+  stores `0644`/`0755` defaults whatever the local file had.
 
 Cross-references:
-- design.md §2 and §3 (the kopia subtree and the `replace => ../kopia`
-  directive), §5 Q5 (**the decision not to handle xattrs, which this
-  reverses**), §5.2 "Packages", §7 Q9 (tagData declined), §10 Q12 (kopia
-  changes land as separate CLs against the subtree), §11 preamble.
+- design.md (revised by this issue on 2026-10-29): §1, §3 (the fork as a
+  module), §5 Q5 (item metadata round-trips through kopia; was "no
+  xattrs"), §7 Q9 (Finder tags), §10 Q5/Q12 (kopia changes are possible in
+  the fork but are discussed with the user first), §11 preamble.
 - runbook.md §3 (`tools/mkrepo.sh` builds the CLI from `kopia/`), §7.1
   (re-vendoring, which goes away).
 - prompts/074: package support, `package.materialize`, live findings.
-- prompts/110: package marks and xattrs lost. This issue should close its
-  xattr half and give its package-mark half a mechanism (Task 6).
-- prompts/111: POSIX permissions lost in the mount. Not fixed by the fork:
-  kopia already had the modes; the loss is on the FileProvider side. Only
-  in scope where it touches the same code (Task 5).
+- prompts/110 (package marks and xattrs lost) and prompts/111 (permissions
+  lost): **folded into this issue**; their live findings and resume notes
+  still apply.
 - Fork repo: `prompts/011-bundles-and-xattrs.md`.
 
 **Depends on 074.** The package code (`gokopiafp/session/package.go`,
 `Record.PackageType`, `package.materialize`) is only on branch
 `074-package-create-stores-contents`, not on `main`. This branch starts from
-`main` for the module switch (Tasks 1–3). Tasks 6 onward need 074 merged
-first, then this branch rebased onto it.
+`main` for the module switch (Tasks 1–3). Task 7 needs 074 merged first,
+then this branch rebased onto it.
 
 ## Task
 
@@ -89,9 +117,9 @@ first, then this branch rebased onto it.
    `go mod edit -replace=github.com/kopia/kopia=github.com/rjkroege/kopia@main`,
    then `go mod tidy`. Go resolves `@main` to a pseudo-version; write the
    fork commit it picked in Notes. (GOMODCACHE is already set in the
-   environment; do not prepend it.) Check whether the fork's `go` directive
-   or the dependency bumps (storj uplink, klauspost) raise anything in
-   `gokopiafp/go.mod`.
+   environment; do not prepend it.) The fork's dependency bumps (storj
+   uplink, klauspost, the common-golang group) are mostly security fixes:
+   take them as they come, and only check that the build and tests pass.
 2. **Remove the vendored copy and its tooling** (its own commit):
    - `git rm -r kopia/`.
    - `tools/vendor-kopia.sh`; the `vendor-kopia` target and the `kopia`
@@ -103,30 +131,32 @@ first, then this branch rebased onto it.
      from inside `gokopiafp`, so the replace applies).
    - Release build: confirm `make release` still works with a module from
      the cache (`-trimpath`, `KFPTAGS=release` backends).
-   - Docs: runbook §3 and §7.1 (replace re-vendoring with "move the pin:
-     `go get github.com/kopia/kopia@main` under the replace, or re-run the
-     `go mod edit`"), design.md §2/§3/§11 preamble/Q12 (kopia changes now land
-     in the fork repo, not as subtree CLs).
+   - runbook §3 and §7.1: replace re-vendoring with "move the pin" (re-run
+     the `go mod edit`, or `go get github.com/kopia/kopia@main` under the
+     replace, then `go mod tidy`). design.md is already updated.
+   - **Kopia changes.** The fork makes kopia changes possible, but **each
+     one is proposed to the user and discussed before it is made** (design.md
+     Q12). Nothing in this issue requires one; Task 7 has the one candidate.
 3. **Make it compile, without losing attributes.** Implement
    `ExtendedAttributes` on every `fs.Entry` in `gokopiafp` (overlay.go and
-   anything else `go build` reports):
-   - clean nodes return `Base.Attributes` (the trap above);
+   anything else `go build` reports), following kopia's placeholder
+   contract (Context):
+   - clean nodes return `Base.Attributes.Filtered(opts)`;
    - dirty nodes return the attributes the store holds for the item
-     (Task 4);
-   - honour `opts` with `(*fs.ExtendedAttributes).Filtered(opts)`, so a
-     policy that turns capture off still works.
+     (Task 4), also filtered.
    - Test: snapshot a tree whose base entries carry attributes, with one
      dirty sibling, and check that the clean entries keep their attributes
      in the new manifest. Run it once with the clean nodes returning `nil`
      to see the test fail.
-4. **Store attributes for local edits.** `store.Record` gets the item's
-   current extended attributes when they differ from `Base.Attributes`.
-   Setting them makes the record Modified (an attribute-only change is a
-   metadata change; the content is unchanged, so no new delta file is
-   needed). `CommitSnapshot` folds them into the new `Base`. `item.create`
-   and `item.modify` take an `xattrs` argument; `session.Item` returns the
-   effective attributes. Decide the encoding on the FFI (base64 values in
-   JSON, the same as kopia's).
+4. **Store metadata for local edits.** `store.Record` gets the item's
+   current extended attributes and mode when they differ from `Base`.
+   Changing either makes the record Modified (a metadata change; the
+   content is unchanged, so no new delta file is needed). `CommitSnapshot`
+   folds them into the new `Base`. `item.create` and `item.modify` take
+   `xattrs` and `mode` arguments; `session.Item` returns the effective
+   ones. Decide the encoding on the FFI (base64 values in JSON, the same as
+   kopia's). The overlay's `Mode()` for a dirty node returns the stored
+   mode instead of today's default.
 5. **Swift: carry xattrs both ways.**
    - `FFIItem` gets the xattrs; `Item.extendedAttributes` returns them, and
      the metadata version (`itemVersion`) includes a hash of them, so a
@@ -136,37 +166,56 @@ first, then this branch rebased onto it.
    - Check live which xattrs fileproviderd actually syncs. It is selective
      (see the `xattr_flags` "syncable" notion), and Finder tags may arrive
      as the `com.apple.metadata:_kMDItemUserTags` xattr, as `tagData`, or
-     both. Whatever arrives must be echoed back by `item(for:)`, or Finder
-     drops it.
-   - Same file: if this adds a `mode` to `FFIItem`, decide whether to also
-     do prompts/111's `fileSystemFlags` here or leave it to 111.
-6. **Packages (after 074 is merged).**
+     both. Whatever arrives must be stored and echoed back by `item(for:)`,
+     or Finder drops it.
+6. **Permissions (prompts/111).** Start from 111's "Resume notes" and
+   "What the code shows".
+   - Download side: `FFIItem` gets `mode`; `Item.fileSystemFlags` sets
+     `.userReadable`/`.userWritable`/`.userExecutable` from the user bits
+     (and `.hidden` if wanted). Include the mode in the metadata version.
+   - Upload side: `createItem` sends the template's `fileSystemFlags`
+     mapped to a mode (keep the stored group/other bits when the user bits
+     are all FileProvider tells us); `modifyItem` with `.fileSystemFlags`
+     in the changed fields updates the mode (check what arrives for a
+     `chmod`).
+   - `package.materialize` already writes stored modes; check that
+     fileproviderd keeps them.
+   - Record what fidelity is reachable: FileProvider can express only the
+     user's bits, so group/other bits are kept in kopia but not shown in the
+     mount (design.md Q5 "Limits"; update it with what was measured).
+7. **Packages (after 074 is merged).**
    - `importTree` (`session/package.go`) reads each entry's attributes from
      the bundle with `localfs` (`ExtendedAttributes`) and stores them, the
      package root included (its `com.apple.FinderInfo` carries the
      kHasBundle bit).
    - `package.materialize` writes them back onto the tree it builds:
      xattrs, flags, birth time, then mtime last (the order the fork's
-     restore uses). Either export the fork's apply helpers (a fork CL) or
-     use `restore.FilesystemOutput` to write the package. Prefer the fork
-     CL if it stays small.
+     restore uses). Two ways: write them in `gokopiafp` with
+     `golang.org/x/sys/unix`, or make the fork's apply helpers public (a
+     kopia change). **Propose the choice to the user before making any fork
+     change.** `restore.FilesystemOutput` is a third option that needs no
+     kopia change, if it can write into the destination fileproviderd gives
+     us.
    - **Persist the package mark** (prompts/110, criterion 1): store
      `Record.PackageType` in the snapshot as a private xattr on the package
      directory (e.g. `org.liqui.kopiabrowser.packageType`). When a record is
      faulted in from a snapshot and has that xattr, set `PackageType`. Filter
      the xattr out of what is reported to fileproviderd and out of what
      `package.materialize` writes.
-7. **Tests.** `go test ./...` (kopia's own tests now live in the fork and
+8. **Tests.** `go test ./...` (kopia's own tests now live in the fork and
    are not run here). Swift `make test-swift`. Note the test trap: after the
    Swift tests, run `tools/rmrepo.sh && tools/mkrepo.sh` before the Go
    tests. The fixture from `mkrepo.sh` should include a file with an xattr,
-   a file with a Finder tag, and an old-style `.nib`.
-8. **Deploy and verify live** (kopiabrowser-deployment skill; never a
+   a file with a Finder tag, an executable script (`0755`), and an
+   old-style `.nib`.
+9. **Deploy and verify live** (kopiabrowser-deployment skill; never a
    build while a Provider is running). actionaudit cannot audit a release
    build (prompts/109): verify the round trip with read-only
    `/usr/local/bin/kopia ls -l -j -@` against the snapshot (the fork's
-   `ls` shows extended metadata), plus `xattr -l` and `mdls -name
+   `ls` shows extended metadata), plus `ls -l`, `xattr -l` and `mdls -name
    kMDItemUserTags` on the mount.
+10. **Close 110 and 111**: record the results in this file, set both to
+    `done` with a pointer here.
 
 ## Acceptance criteria
 
@@ -190,10 +239,15 @@ first, then this branch rebased onto it.
    opens it.
 6. **The package mark survives a remount** (prompts/110 criterion 1): after
    unmount and remount, the `.nib` is served as a package again (`pkg` in
-   the fileproviderd log, not `dir`).
-7. Limits are written down in design.md (replacing Q5): the 8 KiB value
-   cap, which xattrs fileproviderd does not pass to the extension, and that
-   group/other mode bits are prompts/111's problem.
+   the fileproviderd log, not `dir`), and editing it succeeds without
+   `itemKindMismatch` (110 criterion 2).
+7. **Permissions** (prompts/111): a file whose snapshot mode is `0755` is
+   executable in the mount; `chmod +x` on a file in the mount reaches the
+   next snapshot; a file created in the mount with `0755` is stored as
+   `0755`.
+8. design.md Q5 "Limits" states what was measured: the 8 KiB value cap,
+   which xattrs fileproviderd does not pass to the extension, and which
+   mode bits the mount can show.
 
 ## Notes
 
@@ -204,11 +258,13 @@ first, then this branch rebased onto it.
 - **Compatibility.** Snapshots with `attrs` remain readable by upstream
   kopia (unknown JSON fields are ignored), but an upstream client that
   re-snapshots the same source drops them. Repository format unchanged.
-- **design.md Q5 is reversed.** Its reason was "reading/writing xattrs from
-  Go is painful". The fork now does that work, and the store stays the
-  source of truth for local edits; this is not mirroring into the
-  placeholders on disk.
+- **design.md updated 2026-10-29** (on this branch): Q5 reversed (item
+  metadata round-trips; the store stays the source of truth, nothing is
+  mirrored into placeholders on disk), Q9 Finder tags, Q12 kopia changes
+  (possible in the fork, discussed first), §1/§3/§8/§11 no longer describe a
+  vendored subtree. P0–P8 are left as historical records.
 - **Order of commits.** (1) go.mod switch + removal of `kopia/` (no code
   change except what compiling needs). (2) overlay `ExtendedAttributes` +
-  regression test. (3) store/FFI/Swift xattrs. (4) packages, after 074.
+  regression test. (3) store/FFI/Swift xattrs and modes. (4) packages,
+  after 074.
 - Fork commit picked by `@main`: _to fill in at Task 1_.
