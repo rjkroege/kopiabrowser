@@ -270,7 +270,7 @@ func TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit(t 
 	updates := map[string]json.RawMessage{
 		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
 	}
-	if err := st.CommitSnapshot(updates, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+	if err := st.CommitSnapshot(updates, map[string]uint64{}, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -330,7 +330,7 @@ func TestRebaseAllowsLegitimateRecreationProvenByLineage(t *testing.T) {
 	updates := map[string]json.RawMessage{
 		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
 	}
-	if err := st.CommitSnapshot(updates, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+	if err := st.CommitSnapshot(updates, map[string]uint64{}, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 

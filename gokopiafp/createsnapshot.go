@@ -187,7 +187,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		}
 	}
 
-	skipped, err := r.commitSnapshotToStore(ctx, st, man, storeRootJSON, ov.Captured)
+	skipped, err := r.commitSnapshotToStore(ctx, st, man, storeRootJSON, ov.Captured, ov.CapturedMeta)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -288,7 +288,7 @@ func logCommitSkip(st *store.Store, rec store.Record, reason string, siblings ma
 // or (prompts/091) that manifest's subpath subtree for a subpath-scoped one;
 // callers resolve this distinction (CreateSnapshot, above) since it depends
 // on st's "subpath" meta, which this function has no other reason to know.
-func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, rootJSON []byte, captured map[string]uint64) (int, error) {
+func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, rootJSON []byte, captured, capturedMeta map[string]uint64) (int, error) {
 	modified := st.ModifiedRecords() // O(delta); parent chains resolve via point lookups
 
 	dirCache := map[string]map[string]json.RawMessage{} // itemID -> child name -> DirEntry JSON
@@ -441,7 +441,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		updates[id] = j
 	}
 
-	if err := st.CommitSnapshot(updates, captured, string(man.ID), man.StartTime.ToTime()); err != nil {
+	if err := st.CommitSnapshot(updates, captured, capturedMeta, string(man.ID), man.StartTime.ToTime()); err != nil {
 		return 0, err
 	}
 

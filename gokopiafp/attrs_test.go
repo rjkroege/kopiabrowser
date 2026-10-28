@@ -170,3 +170,100 @@ func TestSnapshotKeepsAttributesOfUntouchedEntries(t *testing.T) {
 		t.Error("the edited file's content did not change; the test did not exercise a dirty sibling")
 	}
 }
+
+// TestSnapshotCarriesLocalMetadata: a chmod and an xattr change on untouched
+// files (metadata only, no new content), xattrs on a directory, and a created
+// executable with an xattr all reach the next snapshot, and the store folds
+// them into the new Bases (prompts/112 Task 4, prompts/111).
+func TestSnapshotCarriesLocalMetadata(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "work", "script.sh"), "#!/bin/sh\n")
+	writeFile(t, filepath.Join(dir, "work", "notes.txt"), "notes\n")
+	setXattr(t, filepath.Join(dir, "work", "notes.txt"), "org.liqui.test.old", "old")
+
+	src := uniqueSource(t)
+	base := snapshotLocalTree(t, ctx, r, dir, src)
+	notesBefore := entryAt(t, ctx, r, base.RootEntry, "work/notes.txt")
+	scriptBefore := entryAt(t, ctx, r, base.RootEntry, "work/script.sh")
+
+	st := newHydratedStore(t, base)
+
+	scriptID := registerPath(t, ctx, r, st, base.RootEntry, "work/script.sh")
+	notesID := registerPath(t, ctx, r, st, base.RootEntry, "work/notes.txt")
+	workID := registerPath(t, ctx, r, st, base.RootEntry, "work")
+
+	const tagName = "com.apple.metadata:_kMDItemUserTags"
+
+	mustSet := func(id string, x map[string][]byte, setX bool, mode uint32) {
+		t.Helper()
+
+		if changed, err := st.SetMetadata(id, x, setX, mode); err != nil || !changed {
+			t.Fatalf("SetMetadata(%s): changed=%v err=%v", id, changed, err)
+		}
+	}
+
+	mustSet(scriptID, nil, false, 0o755)                                               // chmod +x
+	mustSet(notesID, map[string][]byte{tagName: []byte("red")}, true, 0)               // tag replaces the old xattr
+	mustSet(workID, map[string][]byte{"org.liqui.test.dir": []byte("d")}, true, 0o750) // directory metadata
+
+	newID, err := st.CreateFile(workID, "new.sh", strings.NewReader("#!/bin/sh\necho new\n"), 0o755, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustSet(newID, map[string][]byte{"org.liqui.test.new": []byte("n")}, true, 0)
+
+	res, err := r.CreateSnapshot(ctx, st, src, "local-metadata", nil)
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+
+	if res.Counters.CleanFileOpens != 0 {
+		t.Errorf("CleanFileOpens = %d; a metadata-only change must not re-read content", res.Counters.CleanFileOpens)
+	}
+
+	script := entryAt(t, ctx, r, res.Manifest.RootEntry, "work/script.sh")
+	if script.Permissions != 0o755 || script.ObjectID != scriptBefore.ObjectID {
+		t.Errorf("script.sh: mode %#o obj %v; want 0755 and the unchanged object %v", script.Permissions, script.ObjectID, scriptBefore.ObjectID)
+	}
+
+	notes := entryAt(t, ctx, r, res.Manifest.RootEntry, "work/notes.txt")
+	if x := notes.Attributes.Xattrs; len(x) != 1 || string(x[tagName]) != "red" {
+		t.Errorf("notes.txt xattrs = %v; want only the tag", notes.Attributes.XattrNames())
+	}
+
+	if notes.Attributes.BirthTime != notesBefore.Attributes.BirthTime || notes.Attributes.BirthTime == 0 {
+		t.Errorf("notes.txt birth time %v; want the base's %v", notes.Attributes.BirthTime, notesBefore.Attributes.BirthTime)
+	}
+
+	if notes.Permissions != notesBefore.Permissions {
+		t.Errorf("notes.txt mode %#o; want the base's %#o", notes.Permissions, notesBefore.Permissions)
+	}
+
+	work := entryAt(t, ctx, r, res.Manifest.RootEntry, "work")
+	if work.Permissions != 0o750 || string(work.Attributes.Xattrs["org.liqui.test.dir"]) != "d" {
+		t.Errorf("work/: mode %#o attrs %+v", work.Permissions, work.Attributes)
+	}
+
+	created := entryAt(t, ctx, r, res.Manifest.RootEntry, "work/new.sh")
+	if created.Permissions != 0o755 || string(created.Attributes.Xattrs["org.liqui.test.new"]) != "n" {
+		t.Errorf("new.sh: mode %#o attrs %+v", created.Permissions, created.Attributes)
+	}
+
+	if n := st.DirtyCount(); n != 0 {
+		t.Errorf("DirtyCount = %d after the snapshot; want 0", n)
+	}
+
+	for id, want := range map[string]uint32{scriptID: 0o755, notesID: uint32(notesBefore.Permissions), workID: 0o750, newID: 0o755} {
+		rec, _ := st.Get(id)
+		if rec.MetaModified || rec.EffectiveMode() != want {
+			t.Errorf("%s (%s) after commit: metaModified=%v mode=%#o; want clean at %#o", id, rec.Name, rec.MetaModified, rec.EffectiveMode(), want)
+		}
+	}
+
+	if rec, _ := st.Get(notesID); string(EffectiveAttributes(rec).Xattrs[tagName]) != "red" {
+		t.Errorf("notes.txt effective attrs after commit = %+v; want the tag from the new base", EffectiveAttributes(rec))
+	}
+}

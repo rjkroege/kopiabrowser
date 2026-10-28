@@ -58,6 +58,22 @@ type Item struct {
 	// fileproviderd knows as a package (store.Record.PackageType). Item.swift
 	// reports it as the contentType, with file-like capabilities.
 	PackageType string `json:"packageType,omitempty"`
+	// Mode is the item's permission bits and Xattrs its extended attributes
+	// (prompts/112), as kopia stores them: what the snapshot recorded, or the
+	// local change not yet snapshotted. Xattr values are base64 in JSON, the
+	// same encoding as kopia's DirEntry attrs. Swift maps them to
+	// fileSystemFlags and extendedAttributes. Mode 0 means unknown.
+	Mode   uint32            `json:"mode,omitempty"`
+	Xattrs map[string][]byte `json:"xattrs,omitempty"`
+}
+
+// metadataFromDirEntry fills it's Mode and Xattrs from a snapshot entry.
+func (it *Item) metadataFromDirEntry(de *snapshot.DirEntry) {
+	it.Mode = uint32(de.Permissions) //nolint:gosec
+
+	if de.Attributes != nil {
+		it.Xattrs = de.Attributes.Xattrs
+	}
 }
 
 func itemFromRecord(rec store.Record) Item {
@@ -70,6 +86,8 @@ func itemFromRecord(rec store.Record) Item {
 		ModTime: rec.ModTime,
 		Dirty:   rec.Dirty,
 		Version: fmt.Sprintf("local:%d", rec.Generation),
+		Mode:    rec.EffectiveMode(),
+		Xattrs:  rec.EffectiveXattrs(),
 	}
 
 	if !rec.Dirty && rec.Base != nil {
@@ -165,6 +183,8 @@ func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de 
 		ModTime: de.ModTime.ToTime(),
 		Version: de.ObjectID.String(),
 	}
+
+	it.metadataFromDirEntry(de)
 
 	if de.Type == snapshot.EntryTypeSymlink {
 		target, err := s.repo.ReadSymlink(ctx, dirEntryJSON)
@@ -892,6 +912,8 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		// PackageType, with a directory ContentPath, creates a package
 		// (session/package.go).
 		PackageType string `json:"packageType,omitempty"`
+		// Xattrs are the new item's extended attributes (prompts/112).
+		Xattrs map[string][]byte `json:"xattrs,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
@@ -975,7 +997,15 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		return errResponse(CodeOpFailed, "creating item: %v", err)
 	}
 
-	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q", tag, id, a.ParentID, a.Name, a.Type)
+	if len(a.Xattrs) > 0 {
+		if _, merr := s.st.SetMetadata(id, a.Xattrs, true, 0); merr != nil {
+			// The item exists; only its xattrs are missing, and fileproviderd
+			// resends them with the next modify. Don't fail the create.
+			log.Printf("[%s] item.create xattrs failed: id=%q: %v", tag, id, merr)
+		}
+	}
+
+	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q xattrs=%d", tag, id, a.ParentID, a.Name, a.Type, len(a.Xattrs))
 
 	outcome = "new"
 
@@ -1031,6 +1061,11 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		NewParentID string    `json:"newParentID,omitempty"`
 		ModTime     time.Time `json:"modTime,omitempty"`
 		PackageType string    `json:"packageType,omitempty"`
+		// Xattrs, when present (even empty), replaces the item's whole set of
+		// extended attributes; Mode, when non-zero, its permission bits
+		// (prompts/112). Absent means unchanged.
+		Xattrs *map[string][]byte `json:"xattrs,omitempty"`
+		Mode   uint32             `json:"mode,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -1144,6 +1179,25 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
 
+	if a.Xattrs != nil || a.Mode != 0 {
+		var xattrs map[string][]byte
+		if a.Xattrs != nil {
+			xattrs = *a.Xattrs
+		}
+
+		changed, merr := s.st.SetMetadata(a.ItemID, xattrs, a.Xattrs != nil, a.Mode)
+		if merr != nil {
+			log.Printf("[%s] item.modify metadata failed: id=%q: %v", tag, a.ItemID, merr)
+
+			outcome = writeOutcome(merr)
+
+			return errResponse(CodeOpFailed, "updating metadata: %v", merr)
+		}
+
+		log.Printf("[%s] item.modify metadata ok: id=%q xattrs=%v mode=%#o changed=%v",
+			tag, a.ItemID, xattrNames(xattrs), a.Mode, changed)
+	}
+
 	outcome = "new"
 
 	s.deb.schedule()
@@ -1151,6 +1205,19 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 	rec, _ = s.st.Get(a.ItemID)
 
 	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+}
+
+// xattrNames lists the names in x, sorted, for logging (values may be large
+// or binary).
+func xattrNames(x map[string][]byte) []string {
+	names := make([]string, 0, len(x))
+	for k := range x {
+		names = append(names, k)
+	}
+
+	sort.Strings(names)
+
+	return names
 }
 
 func (s *Session) opItemDelete(args json.RawMessage) []byte {

@@ -209,7 +209,7 @@ func TestRenameTombstoneStopsCountingAsModifiedOnceCommitted(t *testing.T) {
 	// fresh base (mirrors what commitSnapshotToStore actually does — a
 	// tombstone is never added to updates).
 	base := json.RawMessage(`{"name":"b.txt","type":"f","obj":"kaaaa"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{}, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -229,7 +229,7 @@ func TestRenameTombstoneStopsCountingAsModifiedOnceCommitted(t *testing.T) {
 	}
 
 	// A second, unrelated commit must not re-log this tombstone as modified.
-	if err := s.CommitSnapshot(map[string]json.RawMessage{}, map[string]uint64{}, "manifest-3", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{}, map[string]uint64{}, nil, "manifest-3", time.Now()); err != nil {
 		t.Fatalf("second CommitSnapshot: %v", err)
 	}
 
@@ -345,7 +345,7 @@ func TestCommitSnapshotReleasesDeltaOutsideLock(t *testing.T) {
 	// Simulate a completed snapshot: the item goes clean against a fresh base.
 	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kbbbb"}`)
 	captured := map[string]uint64{id: rec.Generation}
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, captured, "manifest-2", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, captured, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -408,7 +408,7 @@ func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
 
 	// Commit the snapshot that captured only the older generation.
 	base := json.RawMessage(`{"name":"a.txt","type":"f","size":7,"obj":"kgenone"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{id: capturedGen}, "manifest-2", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{id: capturedGen}, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -428,7 +428,7 @@ func TestCommitSnapshotKeepsItemEditedDuringUpload(t *testing.T) {
 
 	// The next snapshot captures the newer generation and cleans it.
 	base2 := json.RawMessage(`{"name":"a.txt","type":"f","size":14,"obj":"kgentwo"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base2}, map[string]uint64{id: rec.Generation}, "manifest-3", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base2}, map[string]uint64{id: rec.Generation}, nil, "manifest-3", time.Now()); err != nil {
 		t.Fatalf("second CommitSnapshot: %v", err)
 	}
 
@@ -536,7 +536,7 @@ func TestMarkCommitSkippedAndDirtyCountExcludingStuck(t *testing.T) {
 	// FirstCommitSkipAt, letting it re-arm the circuit breaker fresh if it
 	// ever gets stuck again later.
 	base := json.RawMessage(`{"name":"stuck.txt","type":"f","size":18,"obj":"kstuckcommitted"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{stuckID: base}, map[string]uint64{stuckID: 999}, "manifest-2", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{stuckID: base}, map[string]uint64{stuckID: 999}, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
@@ -1065,7 +1065,7 @@ func TestGraftClearsModifiedAfterCommit(t *testing.T) {
 	}
 
 	base := json.RawMessage(`{"name":"grafted.txt","type":"f","obj":"kgrafted"}`)
-	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{}, "manifest-2", time.Now()); err != nil {
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: base}, map[string]uint64{}, nil, "manifest-2", time.Now()); err != nil {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 

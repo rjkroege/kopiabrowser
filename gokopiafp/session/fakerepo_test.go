@@ -373,7 +373,7 @@ func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, tr
 	}
 	f.snaps = append(f.snaps, info)
 
-	if err := st.CommitSnapshot(updates, captured, info.ID, info.StartTime); err != nil {
+	if err := st.CommitSnapshot(updates, captured, nil, info.ID, info.StartTime); err != nil {
 		return gokopiafp.SnapshotResult{}, err
 	}
 

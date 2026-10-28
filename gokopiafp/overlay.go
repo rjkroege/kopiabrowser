@@ -61,6 +61,10 @@ type overlay struct {
 	frozen   map[string]frozenContent
 	captured map[string]uint64
 	stageDir string
+
+	// capturedMeta pins each modified record's MetaGeneration (prompts/112),
+	// for CommitSnapshot to spot a metadata change made mid-upload.
+	capturedMeta map[string]uint64
 }
 
 // OverlayResult carries the live upload counters plus the frozen-content
@@ -68,9 +72,10 @@ type overlay struct {
 // item (so CommitSnapshot can tell an item edited mid-upload from a clean one)
 // and the staging dir to remove.
 type OverlayResult struct {
-	Counters *OverlayCounters
-	Captured map[string]uint64
-	StageDir string
+	Counters     *OverlayCounters
+	Captured     map[string]uint64
+	CapturedMeta map[string]uint64
+	StageDir     string
 }
 
 // stagingRoot is where BuildOverlay hard-links frozen dirty content for the
@@ -95,7 +100,13 @@ func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayR
 	stageBase := filepath.Join(stagingRoot(st), fmt.Sprintf("%d", time.Now().UnixNano()))
 
 	err := ov.markModified(func(rec store.Record) error {
-		return ov.freezeContent(stageBase, rec)
+		ov.capturedMeta[rec.ID] = rec.MetaGeneration
+
+		if rec.Type == string(snapshot.EntryTypeFile) && rec.Dirty && rec.ContentFile != "" {
+			return ov.freezeContent(stageBase, rec)
+		}
+
+		return nil
 	})
 	if err != nil {
 		return nil, nil, err
@@ -112,7 +123,7 @@ func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayR
 	}
 
 	return &overlayDir{ov: ov, rec: root, baseDE: rootDE},
-		&OverlayResult{Counters: ov.counters, Captured: ov.captured, StageDir: ov.stageDir}, nil
+		&OverlayResult{Counters: ov.counters, Captured: ov.captured, CapturedMeta: ov.capturedMeta, StageDir: ov.stageDir}, nil
 }
 
 // OverlayEntry returns item id's subtree as the overlay presents it: the
@@ -142,13 +153,15 @@ func newOverlay(rep repo.Repository, st *store.Store) *overlay {
 		dirtyDirs: map[string]bool{},
 		frozen:    map[string]frozenContent{},
 		captured:  map[string]uint64{},
+
+		capturedMeta: map[string]uint64{},
 	}
 }
 
 // markModified marks every directory with a modification beneath it dirty.
 // O(delta): it walks upward from each modification with point lookups —
-// never a full store scan. freeze, if set, is called for each dirty file.
-func (ov *overlay) markModified(freeze func(rec store.Record) error) error {
+// never a full store scan. visit, if set, is called for each modified record.
+func (ov *overlay) markModified(visit func(rec store.Record) error) error {
 	for _, rec := range ov.st.ModifiedRecords() {
 		for pid := rec.ParentID; ; {
 			if ov.dirtyDirs[pid] {
@@ -169,8 +182,8 @@ func (ov *overlay) markModified(freeze func(rec store.Record) error) error {
 			ov.dirtyDirs[rec.ID] = true
 		}
 
-		if freeze != nil && rec.Type == string(snapshot.EntryTypeFile) && rec.Dirty && rec.ContentFile != "" {
-			if err := freeze(rec); err != nil {
+		if visit != nil {
+			if err := visit(rec); err != nil {
 				return err
 			}
 		}
@@ -248,19 +261,62 @@ func (e deBacked) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions
 	return e.de.Attributes.Filtered(opts), nil
 }
 
-// recordAttributes is the metadata of a node built from a store record: what
-// its base snapshot recorded, or nothing for a locally created item.
+// EffectiveAttributes returns a record's extended metadata: what its base
+// snapshot recorded, with its xattrs replaced by the local ones for a created
+// or metadata-modified record (prompts/112). BSD flags, birth time and ACL
+// always come from the base: nothing changes them locally. nil means none.
+func EffectiveAttributes(rec store.Record) *fs.ExtendedAttributes {
+	var a *fs.ExtendedAttributes
+
+	if rec.Base != nil {
+		if de, err := DecodeDirEntry(rec.Base); err == nil {
+			a = de.Attributes
+		}
+	}
+
+	if !rec.LocalMetadata() {
+		return a
+	}
+
+	if a == nil {
+		a = &fs.ExtendedAttributes{}
+	} else {
+		a = a.Clone()
+	}
+
+	a.Xattrs = nil
+	if x := rec.EffectiveXattrs(); len(x) > 0 {
+		a.Xattrs = x
+	}
+
+	if a.IsEmpty() {
+		return nil
+	}
+
+	return a
+}
+
+// recordAttributes is the metadata of a node built from a store record.
 func recordAttributes(rec store.Record, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
-	if rec.Base == nil {
-		return nil, nil
+	return EffectiveAttributes(rec).Filtered(opts), nil
+}
+
+// withLocalMetadata returns de, the record's decoded Base, carrying the
+// record's effective mode and attributes, so a clean node built from it
+// reports a local chmod or xattr change. de's ObjectID is untouched: the
+// content is unchanged, so the uploader still short-circuits it.
+func withLocalMetadata(rec store.Record, de *snapshot.DirEntry) *snapshot.DirEntry {
+	if !rec.MetaModified {
+		return de
 	}
 
-	de, err := DecodeDirEntry(rec.Base)
-	if err != nil {
-		return nil, err
+	if m := rec.EffectiveMode(); m != 0 {
+		de.Permissions = snapshot.Permissions(m)
 	}
 
-	return de.Attributes.Filtered(opts), nil
+	de.Attributes = EffectiveAttributes(rec)
+
+	return de
 }
 
 // cleanFile is an unmodified file: the uploader takes its DirEntry and never
@@ -365,8 +421,8 @@ func (f *dirtyFile) ModTime() time.Time { return f.rec.ModTime }
 func (f *dirtyFile) IsDir() bool        { return false }
 func (f *dirtyFile) Sys() any           { return nil }
 func (f *dirtyFile) Mode() os.FileMode {
-	if f.rec.Mode != 0 {
-		return os.FileMode(f.rec.Mode)
+	if m := f.rec.EffectiveMode(); m != 0 {
+		return os.FileMode(m)
 	}
 
 	return 0o644
@@ -461,12 +517,8 @@ func (d *overlayDir) IsDir() bool  { return true }
 func (d *overlayDir) Sys() any     { return nil }
 
 func (d *overlayDir) Mode() os.FileMode {
-	if d.baseDE != nil {
-		return os.FileMode(d.baseDE.Permissions) | os.ModeDir //nolint:gosec
-	}
-
-	if d.rec.Mode != 0 {
-		return os.FileMode(d.rec.Mode) | os.ModeDir
+	if m := d.rec.EffectiveMode(); m != 0 {
+		return os.FileMode(m) | os.ModeDir
 	}
 
 	return 0o755 | os.ModeDir
@@ -589,6 +641,7 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 			}
 
 			de.Name = rec.Name // renames adjust the presented name
+			de = withLocalMetadata(rec, de)
 
 			if !ov.dirtyDirs[rec.ID] {
 				return &cleanDir{deBacked{de}, ov}, nil
@@ -615,7 +668,7 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 
 		de.Name = rec.Name
 
-		return &cleanSymlink{deBacked{de}, ov}, nil
+		return &cleanSymlink{deBacked{withLocalMetadata(rec, de)}, ov}, nil
 	}
 
 	if rec.Dirty {
@@ -647,7 +700,7 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 
 	de.Name = rec.Name
 
-	return &cleanFile{deBacked{de}, ov}, nil
+	return &cleanFile{deBacked{withLocalMetadata(rec, de)}, ov}, nil
 }
 
 var (

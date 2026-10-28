@@ -100,6 +100,19 @@ type Record struct {
 	// from the kopia DirEntry instead (see session.itemFromRecordLive).
 	SymlinkTarget string `json:"symlinkTarget,omitempty"`
 
+	// Xattrs is the item's extended attributes, and Mode (above) its
+	// permission bits, as changed locally (prompts/112). For a record without
+	// a Base they are simply its metadata. For a base-backed record they
+	// override the Base's only while MetaModified is set: a metadata change
+	// makes the record Modified without touching its content, and the next
+	// CommitSnapshot folds it into the new Base. Use EffectiveMode and
+	// EffectiveXattrs rather than reading the fields directly.
+	// MetaGeneration counts metadata changes, so CommitSnapshot can tell one
+	// made while the snapshot was uploading (like Generation for content).
+	Xattrs         map[string][]byte `json:"xattrs,omitempty"`
+	MetaModified   bool              `json:"metaModified,omitempty"`
+	MetaGeneration uint64            `json:"metaGen,omitempty"`
+
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
 	// children bucket). Empty means never fully listed. Meaningless for files.
@@ -156,11 +169,84 @@ func (rec *Record) Modified() bool {
 		return rec.TombstoneManifest == ""
 	}
 
-	if rec.Dirty || rec.Base == nil {
+	if rec.Dirty || rec.Base == nil || rec.MetaModified {
 		return true
 	}
 
 	return rec.ParentID != rec.BaseParentID || rec.Name != rec.baseName()
+}
+
+// baseMetadata is the part of the Base DirEntry the store reads itself: the
+// mode (kopia writes an octal string) and the xattrs (base64 values). Decoded
+// here with plain types; the store does not use kopia's (invariant_test.go).
+type baseMetadata struct {
+	Mode  string `json:"mode"`
+	Attrs *struct {
+		X map[string][]byte `json:"x"`
+	} `json:"attrs"`
+}
+
+// decodeBaseMetadata decodes Base's metadata. ok is false for a record without
+// a Base, or with an undecodable one, which callers treat as absent.
+func (rec *Record) decodeBaseMetadata() (mode uint32, xattrs map[string][]byte, ok bool) {
+	if rec.Base == nil {
+		return 0, nil, false
+	}
+
+	var m baseMetadata
+	if err := json.Unmarshal(rec.Base, &m); err != nil {
+		return 0, nil, false
+	}
+
+	if m.Mode != "" {
+		v, err := strconv.ParseUint(m.Mode, 0, 32)
+		if err != nil {
+			return 0, nil, false
+		}
+
+		mode = uint32(v)
+	}
+
+	if m.Attrs != nil {
+		xattrs = m.Attrs.X
+	}
+
+	return mode, xattrs, true
+}
+
+// LocalMetadata reports whether Mode and Xattrs, rather than Base, hold the
+// item's metadata: a locally created or metadata-modified record.
+func (rec *Record) LocalMetadata() bool {
+	return rec.Base == nil || rec.MetaModified
+}
+
+// EffectiveMode returns the item's permission bits: the local ones for a
+// created or metadata-modified record, otherwise the Base's (a content edit
+// alone keeps the base mode). 0 means unknown; callers pick a default.
+func (rec *Record) EffectiveMode() uint32 {
+	if rec.LocalMetadata() && rec.Mode != 0 {
+		return rec.Mode
+	}
+
+	if mode, _, ok := rec.decodeBaseMetadata(); ok {
+		return mode
+	}
+
+	return rec.Mode
+}
+
+// EffectiveXattrs returns the item's extended attributes: the local ones for a
+// created or metadata-modified record, otherwise the Base's. The result must
+// not be modified. gokopiafp.EffectiveAttributes adds the rest of the Base's
+// extended metadata (flags, birth time, ACL), which nothing changes locally.
+func (rec *Record) EffectiveXattrs() map[string][]byte {
+	if rec.LocalMetadata() {
+		return rec.Xattrs
+	}
+
+	_, xattrs, _ := rec.decodeBaseMetadata()
+
+	return xattrs
 }
 
 type pendingRecord struct {
@@ -1324,6 +1410,87 @@ func (s *Store) UpdateContent(itemID string, content io.Reader, modTime time.Tim
 	return nil
 }
 
+// SetMetadata records a local change to the item's extended attributes
+// (xattrs, replacing the whole set, when setXattrs) and/or permission bits
+// (mode, when non-zero). Content is untouched, so no delta file is written. A
+// base-backed record starts from its Base's metadata, so the part not being
+// set keeps the Base's value; when the result equals the Base again the
+// record stops being metadata-modified. Reports whether anything changed.
+func (s *Store) SetMetadata(itemID string, xattrs map[string][]byte, setXattrs bool, mode uint32) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok || rec.Tombstone {
+		return false, errors.Errorf("unknown item %q", itemID)
+	}
+
+	curMode, curXattrs := rec.EffectiveMode(), rec.EffectiveXattrs()
+
+	newMode, newXattrs := curMode, curXattrs
+
+	if mode != 0 {
+		newMode = mode & uint32(os.ModePerm|os.ModeSetuid|os.ModeSetgid|os.ModeSticky)
+	}
+
+	if setXattrs {
+		newXattrs = cloneXattrs(xattrs)
+	}
+
+	if newMode == curMode && xattrsEqual(newXattrs, curXattrs) {
+		return false, nil
+	}
+
+	rec.Mode = newMode
+	rec.Xattrs = newXattrs
+	rec.MetaGeneration++
+
+	if rec.Base != nil {
+		baseMode, baseXattrs, ok := rec.decodeBaseMetadata()
+
+		rec.MetaModified = !ok || newMode != baseMode || !xattrsEqual(newXattrs, baseXattrs)
+		if !rec.MetaModified {
+			rec.Xattrs = nil
+
+			if !rec.Dirty {
+				rec.Mode = 0
+			}
+		}
+	}
+
+	s.putRecordLocked(&rec)
+
+	return true, nil
+}
+
+func cloneXattrs(x map[string][]byte) map[string][]byte {
+	if len(x) == 0 {
+		return nil
+	}
+
+	c := make(map[string][]byte, len(x))
+	for k, v := range x {
+		c[k] = bytes.Clone(v)
+	}
+
+	return c
+}
+
+func xattrsEqual(a, b map[string][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for k, v := range a {
+		w, ok := b[k]
+		if !ok || !bytes.Equal(v, w) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // Rename moves an item to (newParentID, newName). For base-backed items the
 // old location is masked with a tombstone.
 func (s *Store) Rename(itemID, newParentID, newName string) error {
@@ -1750,10 +1917,11 @@ func (s *Store) Forget(itemID string) error {
 // actually uploaded (from the frozen overlay); an item whose current generation
 // is newer was edited locally while the upload was in flight, so it is left
 // dirty for the next snapshot rather than being marked clean — its newer content
-// must not be discarded (design §5.2, perf-improvement #3). manifestTime is
+// must not be discarded (design §5.2, perf-improvement #3). capturedMeta does
+// the same for local metadata (Record.MetaGeneration, prompts/112). manifestTime is
 // manifestID's own StartTime, persisted alongside it — see
 // metaBaseManifestTime.
-func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[string]uint64, manifestID string, manifestTime time.Time) error {
+func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured, capturedMeta map[string]uint64, manifestID string, manifestTime time.Time) error {
 	s.mu.Lock()
 
 	var released []string // delta basenames to unlink after the lock is dropped
@@ -1765,6 +1933,8 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[
 			return errors.Errorf("CommitSnapshot: unknown item %q", id)
 		}
 
+		hadLocalMetadata := rec.LocalMetadata()
+
 		rec.Base = append(json.RawMessage(nil), baseJSON...)
 		rec.BaseParentID = rec.ParentID
 
@@ -1773,6 +1943,17 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[
 		// regardless of whether it's kept dirty below for a legitimate newer
 		// edit; the specific "not found among siblings" problem is resolved.
 		rec.FirstCommitSkipAt = time.Time{}
+
+		// Local metadata (prompts/112) folds into the new Base the same way
+		// content does: the uploaded entry carries it, so the override is no
+		// longer needed — unless it changed again while the upload ran
+		// (capturedMeta holds the MetaGeneration the overlay saw), in which
+		// case it stays as an override of the new Base for the next snapshot.
+		rec.MetaModified = hadLocalMetadata && rec.MetaGeneration > capturedMeta[id]
+
+		if !rec.MetaModified {
+			rec.Xattrs = nil
+		}
 
 		if rec.Dirty && rec.Generation > captured[id] {
 			// Edited locally while this snapshot was uploading: the newer
@@ -1787,6 +1968,10 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured map[
 		}
 
 		rec.Dirty = false
+
+		if !rec.MetaModified {
+			rec.Mode = 0 // the new Base holds it (see EffectiveMode)
+		}
 
 		if rec.ContentFile != "" {
 			released = append(released, rec.ContentFile)
