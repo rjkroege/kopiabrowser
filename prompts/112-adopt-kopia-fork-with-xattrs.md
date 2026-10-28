@@ -270,3 +270,94 @@ then this branch rebased onto it.
 - Fork commit picked by `@main` (2026-10-29): **`41c60ef2a82e`** ("Merge pull
   request #526 from rjkroege/addprompts"), pseudo-version
   `v0.7.4-0.20261028072736-41c60ef2a82e`.
+
+## Progress 2026-10-29
+
+Commits on this branch (main..HEAD): 5eb6fe66 (module switch, `kopia/` and
+`vendor-kopia` removed, overlay `ExtendedAttributes`), 3d1e0712 (Task 3
+regression test), 50651404 (store/session metadata), a1e7d403 (Swift),
+4a8955a3 (fixture). `go test -count=1 ./...` is green against the rebuilt
+fixture.
+
+**Done**
+- Tasks 1–2. `mkrepo.sh` builds the CLI inside the pinned module's cache
+  directory (`go list -m -f '{{.Dir}}' github.com/kopia/kopia`), with the
+  fork's own go.mod: building `github.com/kopia/kopia` from inside gokopiafp
+  fails, because gokopiafp's go.sum covers only the library's imports, not the
+  CLI's (kingpin, …). The release-flavoured archive (`-tags release -trimpath
+  -ldflags "-s -w"`) and the dev archive both build from the module cache
+  (built to the scratchpad, not `build/`). `make app` / `make release` /
+  `make libkopiafp` were **not run**: Providers are live (see below).
+- Task 3. `TestSnapshotKeepsAttributesOfUntouchedEntries`. With the clean
+  nodes returning `nil` it fails on `work/tagged.txt` (cleanFile) and on
+  `quiet/` (a cleanDir's own attrs). The children of a short-circuited
+  cleanDir keep their attrs either way, because the whole directory object is
+  reused.
+- Task 4. `Record` gets `Xattrs`, `MetaModified`, `MetaGeneration`;
+  `Store.SetMetadata`; `EffectiveMode`/`EffectiveXattrs`;
+  `gokopiafp.EffectiveAttributes` (keeps the Base's flags, birth time and ACL;
+  nothing changes them locally). `CommitSnapshot` takes `capturedMeta`, so a
+  metadata change made mid-upload stays modified. The store still imports only
+  `snapshot` from kopia (`invariant_test.go`): it decodes `mode` and `attrs.x`
+  with plain types. FFI: `item.create`/`item.modify` take `xattrs` (base64
+  values, like kopia) and `mode`/`userMode`; `Item` returns `mode` and
+  `xattrs`. Side fix: a content edit of a base file used to upload `0644`
+  (dirtyFile fell back when `rec.Mode` was 0); it now keeps the base mode.
+- Tasks 5–6 (code; typechecked with `swiftc -typecheck`, **not built or run**
+  in Xcode). Measured or read while doing it:
+  - NSFileProviderItem.h: `extendedAttributes` lists only *syncable* xattrs
+    (`xattr_name_with_flags(XATTR_FLAG_SYNCABLE)` plus an Apple whitelist,
+    extensible with `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`
+    in the appex Info.plist, about 32 KiB total per item). Tags travel as
+    `tagData`, never as the xattr; the header says the
+    `_kMDItemUserTags` value is a valid `tagData` input. `com.apple.FinderInfo`
+    is never listed (its bits become `typeAndCreator`/flags). The resource fork
+    is content.
+  - `xattr_preserve_for_intent(…, SYNC)` on this Mac: syncable:
+    `_kMDItemUserTags`, `FinderInfo`, `ResourceFork`, `quarantine`,
+    `kMDItemWhereFroms`, `lastuseddate#PS`, `TextEncoding`, any `#S` name. Not
+    syncable: `com.apple.provenance`, `org.liqui.test`, `user.foo`,
+    `org.liqui.kopiabrowser.packageType`.
+  - So `Item.extendedAttributes` reports only syncable names minus FinderInfo,
+    tags, lastuseddate and the resource fork; `Item.tagData` is the tag xattr.
+    On modify, Swift reads the stored set and replaces only the names
+    fileproviderd can list (`Item.mergedXattrs`); every other xattr kopia holds
+    is kept. Replacing the whole set would have wiped FinderInfo and every
+    non-syncable xattr from kopia on the first tag change.
+  - Consequence for criterion 4: `xattr -w user.foo …` in the mount never
+    reaches the extension (not syncable), so it is not stored in kopia. The
+    header says fileproviderd keeps such xattrs locally across eviction. Only
+    syncable names (`#S`, the whitelist) round-trip through kopia. To check
+    live.
+  - Permissions: `fileSystemFlags` from the owner bits; files are always
+    readable; directories are always rwx (a `0555` directory, such as a Go
+    module cache, must not block fileproviderd from managing its children:
+    a precaution, not measured). `userMode` carries the owner bits to Go,
+    which keeps group/other on a modify (`u+x` on `0644` → `0744`) and derives
+    them from a 022 umask on a create (rwx → `0755`).
+  - `createItem`/`modifyItem` log `item metadata fields=… received=…
+    tagData=… tagPrefix=… stored=…`: the live check reads which xattrs
+    arrive, and whether `tagData` is a `bplist` (the `_kMDItemUserTags`
+    format) or something else.
+- Task 8 (Go). Fixture `meta/`: `xattr.txt`, `tagged.txt` (tag "Red"),
+  `run.sh` (`0755`), `English.lproj/MainMenu.nib` with FinderInfo kHasBundle.
+  `kopia ls -l -@` on the test repo shows all of it.
+  `TestFixtureMetadataSurvivesSnapshot` covers it end to end.
+- Rebase: a metadata-only edit is kept across an upstream content change
+  (local metadata wins, LWW); a metadata-only edit on a file deleted upstream
+  goes with the file.
+
+**Not done / needs the user**
+- **Task 7 needs 074 merged** into main, then this branch rebased onto it.
+- **Swift tests, `make app`/`make release`, and the deploy (Tasks 8–9)** need
+  the live Providers stopped (four `dist/export` Provider processes were up,
+  started Tue 5PM). New Swift test file: `ItemMetadataTests.swift` (added to
+  the project).
+- **Production policy check.** `/usr/local/bin/kopia` is built from b19700a1
+  (the old vendored fork, no extended metadata), so `policy show --global`
+  cannot show `ExtendedMetadataPolicy`, and Task 9's `kopia ls -l -j -@` needs
+  a CLI built from the fork. Installing one in `/usr/local/bin` is the user's
+  call; the test repo's `/tmp/kopiabrowser-testrepo/bin/kopia` is that build,
+  but it has not been pointed at the production repository.
+- design.md Q5 "Limits" is not updated yet: what is above comes from the SDK
+  header and a local probe, not from a live mount. Update it after Task 9.
