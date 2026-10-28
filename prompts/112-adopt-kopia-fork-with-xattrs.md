@@ -1,7 +1,7 @@
 ---
 id: 112
 title: "Use the rjkroege/kopia fork as a module, drop the vendored kopia/, and round-trip item metadata (xattrs, Finder tags, package marks, permissions) through the mount"
-status: backlog
+status: in-progress
 priority: high
 type: feature
 created: 2026-10-28
@@ -267,4 +267,6 @@ then this branch rebased onto it.
   change except what compiling needs). (2) overlay `ExtendedAttributes` +
   regression test. (3) store/FFI/Swift xattrs and modes. (4) packages,
   after 074.
-- Fork commit picked by `@main`: _to fill in at Task 1_.
+- Fork commit picked by `@main` (2026-10-29): **`41c60ef2a82e`** ("Merge pull
+  request #526 from rjkroege/addprompts"), pseudo-version
+  `v0.7.4-0.20261028072736-41c60ef2a82e`.

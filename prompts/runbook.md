@@ -726,10 +726,10 @@ Created by `tools/mkrepo.sh`; removed by `tools/rmrepo.sh`. Fixture contents,
 snapshot history, and how tests consume it: `tools/README.md`.
 
 ```sh
-tools/mkrepo.sh          # idempotent; builds kopia from the subtree
+tools/mkrepo.sh          # idempotent; builds kopia from the fork pinned in gokopiafp/go.mod
 tools/rmrepo.sh          # full wipe (repo, config, cache, binary)
 
-# everything lives under $TESTREPO; the subtree-built CLI is included
+# everything lives under $TESTREPO; the CLI built from the pinned fork is included
 export KOPIA_PASSWORD=test-password
 K="$TESTREPO/bin/kopia --config-file=$TESTREPO/config"
 
@@ -1180,30 +1180,34 @@ make clean
   cycle — see [[065-fetchcontents-feature-not-supported-cluster]] for the
   full incident.
 
-### 7.1 Updating the vendored kopia (`kopia/`)
+### 7.1 Moving the kopia fork pin
 
-`kopia/` is a plain tracked copy of the fork (branch `localisms`, clone at
-`~/tools/_builds/kopia`); `gokopiafp/go.mod` points at it with
-`replace github.com/kopia/kopia => ../kopia`. The fork clone is the source of
-truth: **never patch `kopia/` in place**, and `git subtree pull` is unusable (057).
+kopia is the fork `github.com/rjkroege/kopia` (branch `main`, clone at
+`~/tools/_builds/kopia`), used as an ordinary Go module: `gokopiafp/go.mod`
+has `replace github.com/kopia/kopia => github.com/rjkroege/kopia <pseudo-version>`
+(prompts/112). There is no vendored copy in this repo. Kopia changes land in
+the fork, after discussing them with the user (design.md Q12); this repo only
+moves the pin, once the change is pushed to the fork's `main`.
 
 ```sh
-make vendor-kopia KOPIA_SRC=~/tools/_builds/kopia KOPIA_REF=localisms
-# or directly: tools/vendor-kopia.sh <clone> [ref]      (ref defaults to HEAD)
+cd gokopiafp
+go mod edit -replace=github.com/kopia/kopia=github.com/rjkroege/kopia@main
+go mod tidy          # resolves @main to a pseudo-version naming the fork commit
+go build ./... && go test ./...
 ```
 
-- Uses only the *committed* content of the ref (`git archive`), so untracked or
-  uncommitted files in the clone never leak in. Faults if the clone, the ref, or
-  a kopia `go.mod` is missing, and refuses if `kopia/` has uncommitted changes here.
-- Replaces the tree with a checksum-based `rsync --delete`: unchanged files keep
-  their mtime, so an identical re-vendor reports `0 path(s) changed` and rebuilds nothing.
-- Does not commit. It prints the message to use: name the branch and commit
-  (`kopia: re-vendor from localisms (b19700a1: <subject>)`).
-- `build/libkopiafp.a` depends on every non-test, non-doc file under `gokopiafp/`
-  and `kopia/` (Makefile `GO_SRCS`), so `make libkopiafp` / `make app` rebuild it
-  after a re-vendor. Then run `cd gokopiafp && go test ./...`. Rebuilding the app
-  under a live Provider is still governed by `quit-app` (see the
-  kopiabrowser-deployment skill).
+- To pin a specific fork commit instead of `main`, use `@<commit>` in the
+  `go mod edit`. Put the picked commit (the pseudo-version's last 12 hex
+  digits) in the commit message.
+- Every type in `gokopiafp` that implements `fs.Entry` must follow kopia's
+  interface; when the fork adds a method, `go build` names each type.
+- `build/libkopiafp.a` depends on every non-test, non-doc file under
+  `gokopiafp/` (Makefile `GO_SRCS`), go.mod/go.sum included, so a moved pin
+  rebuilds it. Rebuilding the app under a live Provider is still governed by
+  `quit-app` (see the kopiabrowser-deployment skill).
+- `tools/mkrepo.sh` builds the test CLI from the same pinned module (inside its
+  module-cache directory), so after moving the pin run
+  `tools/rmrepo.sh && tools/mkrepo.sh` to rebuild the test repo with it.
 
 ## 8. Pointing the tool at your own repository (any backend, incl. Storj)
 
@@ -1288,7 +1292,7 @@ Constraints:
 There is **no kopia config file and no credentials file on disk** (prompts/095,
 096): the app and the extension read the record and hand the Go side an
 in-memory `config` (storage + a device-local caching section), which kopia opens
-through `repo.OpenWithLocalConfig` (the vendored fork, prompts/096). Only kopia's
+through `repo.OpenWithLocalConfig` (the kopia fork, prompts/096). Only kopia's
 cache directory (`kopia/cache/`) remains; it holds cached blobs, not credentials.
 The record carries no `hostname`/`username` (they default per device, so two Macs
 never write snapshots under one identity) and no mounts.

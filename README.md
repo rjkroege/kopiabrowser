@@ -69,7 +69,7 @@ on their own Mac, with these differences:
 
 # License
 
-GPLv3 (see `LICENSE`), except `kopia/` — a vendored copy of the
-[kopia](https://github.com/kopia/kopia) fork this project builds against
-(`prompts/runbook.md` §7.1) — which keeps its own Apache License 2.0
-(`kopia/LICENSE`).
+GPLv3 (see `LICENSE`). The project builds against the
+[kopia](https://github.com/kopia/kopia) fork `github.com/rjkroege/kopia`, used
+as a Go module (`prompts/runbook.md` §7.1); kopia keeps its own Apache License
+2.0.

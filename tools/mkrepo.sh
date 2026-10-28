@@ -12,7 +12,7 @@
 #   cache/          kopia cache directory
 #   logs/           kopia CLI logs
 #   source/         the snapshotted fixture tree (see tools/README.md)
-#   bin/kopia       kopia CLI built from the kopia/ subtree
+#   bin/kopia       kopia CLI built from the kopia fork module pinned in gokopiafp/go.mod
 #   snapshots.json  `kopia snapshot list --json` output (manifest IDs for tests)
 #   .complete       marker: repo fully built
 
@@ -40,8 +40,14 @@ rm -rf "$TESTREPO"
 mkdir -p "$TESTREPO/bin" "$TESTREPO/logs" "$TESTREPO/cache"
 
 # ---------------------------------------------------------------- kopia CLI
-echo "mkrepo: building kopia from subtree..."
-(cd "$REPOROOT/kopia" && go build -o "$KOPIA" .)
+# The CLI is the exact kopia the extension links against: the rjkroege/kopia
+# fork version that gokopiafp/go.mod's replace pins (prompts/112). It is built
+# inside that module's cache directory, with the fork's own go.mod, because
+# gokopiafp's go.sum only covers the packages the library imports, not the CLI's.
+KOPIA_MOD=$(cd "$REPOROOT/gokopiafp" && go mod download github.com/kopia/kopia &&
+    go list -m -f '{{.Dir}}' github.com/kopia/kopia)
+echo "mkrepo: building kopia from $KOPIA_MOD..."
+(cd "$KOPIA_MOD" && go build -o "$KOPIA" .)
 
 kopia() { "$KOPIA" --config-file="$CONFIG" "$@"; }
 

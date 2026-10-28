@@ -41,7 +41,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vendor-kopia release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+.PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
 # targets AND schemes. Without SYMROOT, `xcodebuild -scheme ... test` uses
@@ -108,20 +108,14 @@ app: quit-app $(BUILD)/libkopiafp.a
 
 libkopiafp: $(BUILD)/libkopiafp.a
 
-# The archive is built from gokopiafp AND the vendored kopia/ (replace directive in
-# gokopiafp/go.mod), so a change to either must rebuild it. Depend on every non-test
-# file of both trees, not just *.go: go.mod/go.sum, //go:embed assets (html, txt) and
-# cgo/asm sources all change the archive. Over-approximating (docs, scripts) only
-# costs a spurious rebuild. vendor-kopia.sh replaces kopia/ with checksum-based rsync,
-# so an unchanged file keeps its mtime and causes no rebuild.
-GO_SRCS := $(shell find gokopiafp kopia -type f -not -name '*_test.go' -not -name '*.md' \
-	-not -path '*/testdata/*' -not -path 'kopia/site/*' -not -path 'kopia/.git*')
-
-# Re-vendor kopia/ from a committed ref of an external kopia clone (runbook §7.1):
-#   make vendor-kopia KOPIA_SRC=~/tools/_builds/kopia KOPIA_REF=localisms
-vendor-kopia:
-	@test -n "$(KOPIA_SRC)" || { echo "usage: make vendor-kopia KOPIA_SRC=<clone> [KOPIA_REF=<ref>]"; exit 2; }
-	./tools/vendor-kopia.sh "$(KOPIA_SRC)" $(KOPIA_REF)
+# The archive is built from gokopiafp plus the kopia fork module pinned in
+# gokopiafp/go.mod (prompts/112), so a change to either must rebuild it. Depend on
+# every non-test file of gokopiafp, not just *.go: go.mod/go.sum (which move the
+# fork pin), //go:embed assets (html, txt) and cgo/asm sources all change the
+# archive. Over-approximating (docs, scripts) only costs a spurious rebuild. The
+# module cache is immutable per version, so go.mod/go.sum cover the fork itself.
+GO_SRCS := $(shell find gokopiafp -type f -not -name '*_test.go' -not -name '*.md' \
+	-not -path '*/testdata/*')
 
 $(BUILD)/libkopiafp.a: $(GO_SRCS)
 	mkdir -p $(BUILD)

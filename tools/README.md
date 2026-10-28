@@ -17,7 +17,7 @@
   cache/           kopia cache
   logs/            kopia CLI logs
   source/          fixture tree (current state = as of snapshot 3)
-  bin/kopia        kopia CLI built from the subtree
+  bin/kopia        kopia CLI built from the kopia fork module that `gokopiafp/go.mod` pins
   snapshots.json   `kopia snapshot list --json` output — manifest IDs for tests
   .complete        marker written last; presence ⇒ repo is fully built
 ```

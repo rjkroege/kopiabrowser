@@ -230,14 +230,38 @@ func (e deBacked) Mode() os.FileMode {
 
 	return m
 }
-func (e deBacked) IsDir() bool        { return e.de.Type == snapshot.EntryTypeDirectory }
-func (e deBacked) Sys() any           { return nil }
+func (e deBacked) IsDir() bool { return e.de.Type == snapshot.EntryTypeDirectory }
+func (e deBacked) Sys() any    { return nil }
 func (e deBacked) Owner() fs.OwnerInfo {
 	return fs.OwnerInfo{UserID: e.de.UserID, GroupID: e.de.GroupID}
 }
-func (e deBacked) Device() fs.DeviceInfo    { return fs.DeviceInfo{} }
+func (e deBacked) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
 func (e deBacked) LocalFilesystemPath() string { return "" }
-func (e deBacked) Close()                   {}
+func (e deBacked) Close()                      {}
+
+// ExtendedAttributes reports the metadata the snapshot recorded. The uploader
+// stores whatever an entry reports here, even for an entry it short-circuited
+// through HasDirEntryOrNil, so returning nil would erase the attributes of
+// every untouched entry. kopia's own placeholders (fs/localfs/shallow_fs.go,
+// snapshotfs/repofs.go) answer the same way (prompts/112).
+func (e deBacked) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
+	return e.de.Attributes.Filtered(opts), nil
+}
+
+// recordAttributes is the metadata of a node built from a store record: what
+// its base snapshot recorded, or nothing for a locally created item.
+func recordAttributes(rec store.Record, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
+	if rec.Base == nil {
+		return nil, nil
+	}
+
+	de, err := DecodeDirEntry(rec.Base)
+	if err != nil {
+		return nil, err
+	}
+
+	return de.Attributes.Filtered(opts), nil
+}
 
 // cleanFile is an unmodified file: the uploader takes its DirEntry and never
 // opens it. Open falls back to the repository (correctness safety net) but
@@ -357,6 +381,9 @@ func (f *dirtyFile) Owner() fs.OwnerInfo {
 
 	return fs.OwnerInfo{}
 }
+func (f *dirtyFile) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
+	return recordAttributes(f.rec, opts)
+}
 func (f *dirtyFile) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
 func (f *dirtyFile) LocalFilesystemPath() string { return f.path }
 func (f *dirtyFile) Close()                      {}
@@ -402,7 +429,10 @@ func (l *dirtySymlink) Mode() os.FileMode {
 
 	return m | os.ModeSymlink
 }
-func (l *dirtySymlink) Owner() fs.OwnerInfo         { return fs.OwnerInfo{} }
+func (l *dirtySymlink) Owner() fs.OwnerInfo { return fs.OwnerInfo{} }
+func (l *dirtySymlink) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
+	return recordAttributes(l.rec, opts)
+}
 func (l *dirtySymlink) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
 func (l *dirtySymlink) LocalFilesystemPath() string { return "" }
 func (l *dirtySymlink) Close()                      {}
@@ -456,6 +486,10 @@ func (d *overlayDir) Owner() fs.OwnerInfo {
 	}
 
 	return fs.OwnerInfo{}
+}
+
+func (d *overlayDir) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
+	return recordAttributes(d.rec, opts)
 }
 
 func (d *overlayDir) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
@@ -652,6 +686,10 @@ func (d *splicedDir) Mode() os.FileMode {
 
 func (d *splicedDir) Owner() fs.OwnerInfo {
 	return fs.OwnerInfo{UserID: d.base.UserID, GroupID: d.base.GroupID}
+}
+
+func (d *splicedDir) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions) (*fs.ExtendedAttributes, error) {
+	return d.base.Attributes.Filtered(opts), nil
 }
 
 func (d *splicedDir) Device() fs.DeviceInfo       { return fs.DeviceInfo{} }
