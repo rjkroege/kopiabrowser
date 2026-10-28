@@ -52,10 +52,17 @@ source/
   code/
     src/file01.go .. file10.go   small text files
     build/artifact.bin           5 MiB
+  meta/                          item metadata (prompts/112)
+    xattr.txt                    xattr org.liqui.kopiabrowser.test
+    tagged.txt                   Finder tag "Red" (com.apple.metadata:_kMDItemUserTags)
+    run.sh                       mode 0755
+    English.lproj/MainMenu.nib/  old-style nib bundle: classes/info/keyedobjects.nib,
+                                 FinderInfo with kHasBundle on the .nib directory
 ```
 
-57 files (58 after snapshot 3's additions), 3+ directory levels,
-sizes 0 B – 64 MiB.
+63 files (64 after snapshot 3's additions), 3+ directory levels,
+sizes 0 B – 64 MiB. The fork's default policy captures the xattrs, BSD flags
+and birth time; `kopia ls -l -@` shows them.
 
 ## Snapshot history
 

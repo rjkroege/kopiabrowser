@@ -92,6 +92,26 @@ for i in $(seq -w 1 10); do
     printf 'package src\n\n// file %s\nfunc F%s() int { return %s }\n' "$i" "$i" "$i" >"$SRC/code/src/file$i.go"
 done
 
+# item metadata (prompts/112): an xattr, a Finder tag, an executable, and an
+# old-style .nib bundle (a directory whose FinderInfo has kHasBundle). The
+# fork's default policy captures xattrs, flags and birth time.
+mkdir -p "$SRC/meta/English.lproj/MainMenu.nib"
+printf 'has an xattr\n' >"$SRC/meta/xattr.txt"
+xattr -w org.liqui.kopiabrowser.test "fixture value" "$SRC/meta/xattr.txt"
+printf 'tagged red\n' >"$SRC/meta/tagged.txt"
+# the binary plist Finder writes for the single tag "Red" (colour 6)
+tags=$(printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array><string>Red\n6</string></array></plist>' |
+    plutil -convert binary1 -o - - | xxd -p | tr -d '\n')
+xattr -wx com.apple.metadata:_kMDItemUserTags "$tags" "$SRC/meta/tagged.txt"
+printf '#!/bin/sh\necho fixture\n' >"$SRC/meta/run.sh"
+chmod 0755 "$SRC/meta/run.sh"
+for f in classes info keyedobjects; do
+    printf '%s.nib of the fixture bundle\n' "$f" >"$SRC/meta/English.lproj/MainMenu.nib/$f.nib"
+done
+# FinderInfo: 32 bytes, kHasBundle (0x2000) in the Finder flags at offset 8
+xattr -wx com.apple.FinderInfo 0000000000000000200000000000000000000000000000000000000000000000 \
+    "$SRC/meta/English.lproj/MainMenu.nib"
+
 nfiles=$(find "$SRC" -type f | wc -l | tr -d ' ')
 if [ "$nfiles" -lt 50 ]; then
     echo "mkrepo: FIXTURE BUG: only $nfiles files (need >=50)" >&2
