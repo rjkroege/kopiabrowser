@@ -5,9 +5,88 @@ status: in-progress
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-10-14
+updated: 2026-10-28
 tags: [fileprovider, storm, item-create, eisdir, wharf, reconciliation, package]
 ---
+
+## Resume here (2026-10-28)
+
+**Where 074 stands.**
+- Deployed and live-tested 2026-10-15, release `b4dc84d2` from
+  `dist/export`. This branch holds 03cd53a8 (packages stored whole),
+  64e62ff5 (packages evictable through `.downloadLazily`) and b4dc84d2
+  (issue 109). A clone into `_drafts/supragenius-hybrid-74b` had 84
+  creates ✅. The 3 `.nib`s were stored whole (packageType set, 9 files at
+  the right sizes, in a snapshot), with no itemKindMismatch and no
+  `* 2.nib` bounce.
+- Acceptance criteria 1–2 (the retry storm stops, reconciliation drains)
+  are met: 2026-09-08, then the creates succeeded 2026-10-15. Criterion 4
+  is answered: the cause was Swift misclassifying the item (`isDirectory`
+  vs package), not a mistyped stored record. Package tests are in
+  `gokopiafp/session/package_test.go`.
+- **Still open:**
+  1. `package.materialize` has never run live. The first eviction was a
+     no-op (packages were `.inherited`, fixed in 64e62ff5). Then an unmount
+     and remount made a new domain whose store had no package marks
+     (prompts/110), so the `.nib`s came back as plain directories.
+  2. Criterion 3: nobody has timed a fresh domain registration as a
+     machine-wide fileproviderd health check.
+  3. Cleanup in `_drafts` on `making`: the old empty `supragenius-hybrid`,
+     the broken `supragenius-hybrid-74`, `English-074test.lproj`. **Keep**
+     any `* 2.nib` copies until checked: they may hold the only real nib
+     data from 2026-10-14.
+  4. This branch is not merged. `swift-format-all` must be rebased after
+     it merges.
+
+**New capability: prompts/112 (branch `112-adopt-kopia-fork-with-xattrs`).**
+The kopia fork `github.com/rjkroege/kopia@main` now stores extended
+metadata (xattrs, BSD flags, birth time) in `DirEntry.Attributes` and
+restores it. 112 switches to the fork as a module and wires the metadata
+through the store, the FFI and the Swift item. For 074 this means:
+- A package is no longer "just a directory tree" in kopia: its
+  `com.apple.FinderInfo` (kHasBundle bit) and the xattrs of its files are
+  captured by `importTree` and written back by `package.materialize`.
+  Without 112, a re-materialized `.nib` has the right files but loses
+  their xattrs.
+- The package mark can be stored in the snapshot as a private xattr
+  (112 Task 6), so it survives a remount. That unblocks open item 1:
+  `package.materialize` becomes testable after a remount, not only in the
+  first domain that created the package.
+- **Order:** merge 074 first (112's package tasks need `session/package.go`,
+  which is only on this branch), then rebase 112 onto main and do its
+  Task 6.
+
+**Restart instructions.**
+1. Read `prompts/always.md`, `prompts/design.md`, `prompts/runbook.md`, then
+   this file and prompts/112 (and 110 / 111 if the work touches them).
+2. Check what is live before anything else: `ps aux | grep -i kopiabrowser`.
+   Do no build while a Provider runs; redeploy only with the
+   kopiabrowser-deployment skill (quit gracefully, `--reload-domains`, then
+   `fileproviderctl dump` must show `stream reset: no`). Check the
+   registered app is `dist/export/KopiaBrowser.app` (`lsregister -dump |
+   grep -A2 "path:.*KopiaBrowser.app"`); `make release` can leave the
+   ArchiveIntermediates copy registered.
+3. Tools: `/usr/bin/log`, never bare `log`. Never `find` on the mount. Read a
+   live `store.bbolt` only from a `cp` copy (`go run ./cmd/kvdump -store
+   <copy> ...`). Use `/usr/local/bin/kopia` read-only for the production
+   repo (`kopia ls -l`, and with the fork's CLI `kopia ls -j -@` shows
+   `attrs`). Release builds log nothing from Go (prompts/109), so watch
+   fileproviderd instead: `/usr/bin/log stream --predicate 'process ==
+   "fileproviderd"' | grep -E 'create-item|update-item|pkg|itemKindMismatch'`.
+4. If 074 is not merged yet: get the user's review of this branch and merge
+   it. Then work on prompts/112.
+5. Once 112 is deployed, finish 074's live checks in `making`:
+   - Clone a repo with old-style `.nib`s into a scratch folder in
+     `_drafts`; every `.nib` create ✅ as `pkg`.
+   - Wait for the snapshot; check the `.nib`s are whole and carry `attrs`
+     (`kopia ls -j -@`).
+   - Remove Download on one `.nib`, open it again: this runs
+     `package.materialize`. Compare files and `xattr -l` against the clone.
+   - Unmount and remount `making`; the `.nib` must come back as `pkg`, not
+     `dir`, and evict/re-open must still work.
+   - Time a fresh domain registration (criterion 3).
+6. Then propose `status: done` here, do the cleanup in item 3 with the user,
+   and record the results.
 
 ## Status update, 2026-10-14 — NOT fixed for real bundles; package support added
 
