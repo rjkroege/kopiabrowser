@@ -185,6 +185,11 @@ final class DomainSession {
         var modTime: Date?
         var symlinkTarget: String?
         var packageType: String?
+        /// Extended attributes from the template (prompts/112).
+        var xattrs: [String: Data]?
+        /// The owner's rwx bits from the template's fileSystemFlags; Go
+        /// derives the group/other bits (prompts/111).
+        var userMode: UInt32?
     }
 
     struct ModifyArgs: Encodable {
@@ -194,6 +199,10 @@ final class DomainSession {
         var newParentID: String?
         var modTime: Date?
         var packageType: String?
+        /// Replaces the whole set when present (an empty dictionary clears it).
+        var xattrs: [String: Data]?
+        /// Replaces only the owner's rwx bits; Go keeps group/other.
+        var userMode: UInt32?
     }
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {

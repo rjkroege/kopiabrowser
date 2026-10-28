@@ -86,3 +86,44 @@ func TestItemOpsCarryXattrsAndMode(t *testing.T) {
 		t.Errorf("created item: mode=%#o xattrs=%v", got.Mode, got.Xattrs)
 	}
 }
+
+// FileProvider's fileSystemFlags carry only the owner's bits (prompts/111):
+// a modify keeps the stored group/other bits, a create derives them.
+func TestItemOpsUserMode(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	root := enumerate(t, m, handle, "root")
+
+	// chmod u+x on a 0644 file: group/other keep r--.
+	got := itemFrom(t, call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": root["README.txt"].ID, "userMode": 0o700},
+	}))
+
+	if got.Mode != 0o744 {
+		t.Errorf("u+x on 0644 gave %#o; want 0744", got.Mode)
+	}
+
+	for _, tc := range []struct {
+		name, typ string
+		user      uint32
+		want      uint32
+	}{
+		{"plain.txt", "f", 0o600, 0o644},
+		{"tool.sh", "f", 0o700, 0o755},
+		{"private.txt", "f", 0o200, 0o200},
+		{"newdir", "d", 0o700, 0o755},
+	} {
+		args := map[string]any{"parentID": "root", "name": tc.name, "type": tc.typ, "userMode": tc.user}
+		if tc.typ == "f" {
+			args["contentPath"] = writeTemp(t, tc.name)
+		}
+
+		got := itemFrom(t, call(t, m, map[string]any{"op": "item.create", "handle": handle, "args": args}))
+		if got.Mode != tc.want {
+			t.Errorf("create %s with user bits %#o gave %#o; want %#o", tc.name, tc.user, got.Mode, tc.want)
+		}
+	}
+}

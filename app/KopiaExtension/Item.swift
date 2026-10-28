@@ -2,6 +2,8 @@
 // from the kopia DirEntry, contentVersion from the kopia ObjectID (or the
 // local generation for dirty items), read-only capabilities until P7.
 
+import CryptoKit
+import Darwin
 import FileProvider
 import UniformTypeIdentifiers
 
@@ -86,7 +88,132 @@ final class Item: NSObject, NSFileProviderItemProtocol {
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
             contentVersion: Data(ffi.version.utf8),
-            metadataVersion: Data("\(ffi.name)|\(ffi.size)|\(ffi.modTime.timeIntervalSince1970)".utf8))
+            metadataVersion: Data("\(ffi.name)|\(ffi.size)|\(ffi.modTime.timeIntervalSince1970)|\(ffi.mode ?? 0)|\(Self.xattrsDigest(ffi.xattrs))".utf8))
+    }
+
+    /// Short, order-independent digest of the xattrs for the metadata version,
+    /// so an xattr or tag change made elsewhere (another Mac, the kopia CLI)
+    /// reaches fileproviderd (prompts/112). Empty when there are none.
+    static func xattrsDigest(_ xattrs: [String: Data]?) -> String {
+        guard let xattrs, !xattrs.isEmpty else {
+            return ""
+        }
+
+        var hasher = SHA256()
+        for name in xattrs.keys.sorted() {
+            hasher.update(data: Data(name.utf8))
+            hasher.update(data: Data([0]))
+            hasher.update(data: xattrs[name]!)
+            hasher.update(data: Data([0]))
+        }
+
+        return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The xattr that holds Finder tags on disk. fileproviderd carries it as
+    /// tagData, never in extendedAttributes; the header documents its value as
+    /// a valid tagData input (NSFileProviderItem.h).
+    static let userTagsXattr = "com.apple.metadata:_kMDItemUserTags"
+
+    /// xattrs fileproviderd carries as item properties or as content, never
+    /// in extendedAttributes (NSFileProviderItem.h): Finder info (typeAndCreator
+    /// and flags), tags (tagData), lastUsedDate, and the resource fork.
+    static let xattrsCarriedElsewhere: Set<String> = [
+        "com.apple.FinderInfo", userTagsXattr, "com.apple.lastuseddate#PS", "com.apple.ResourceFork",
+    ]
+
+    /// Whether fileproviderd lists name in extendedAttributes: the system's
+    /// sync rule (xattr_preserve_for_intent, which also honours a "#S" name
+    /// suffix), minus the xattrs it carries some other way. Others never reach
+    /// the extension; kopia keeps whatever value it already has.
+    static func fileProviderSyncs(_ name: String) -> Bool {
+        !xattrsCarriedElsewhere.contains(name) && xattr_preserve_for_intent(name, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
+    }
+
+    /// The xattrs kopia stores that fileproviderd syncs (prompts/112). It
+    /// writes them onto the materialized file and sends changes back through
+    /// modifyItem; what it sent must come back here or Finder drops it.
+    var extendedAttributes: [String: Data] {
+        (ffi.xattrs ?? [:]).filter { Self.fileProviderSyncs($0.key) }
+    }
+
+    /// Finder tags, stored in kopia as the on-disk tag xattr.
+    var tagData: Data? { ffi.xattrs?[Self.userTagsXattr] }
+
+    /// The full xattr set to store after fileproviderd sent the fields in
+    /// fields: the names it syncs come from extendedAttributes (absent ones were
+    /// removed), the tags from tagData, and every other xattr kopia holds is
+    /// kept, because fileproviderd never sees those. nil when neither field
+    /// changed.
+    static func mergedXattrs(current: [String: Data], extendedAttributes: [String: Data]?, tagData: Data?,
+                             fields: NSFileProviderItemFields) -> [String: Data]? {
+        let syncsXattrs = fields.contains(.extendedAttributes)
+        let syncsTags = fields.contains(.tagData)
+        guard syncsXattrs || syncsTags else {
+            return nil
+        }
+
+        var merged = current
+        if syncsXattrs {
+            merged = merged.filter { !fileProviderSyncs($0.key) }
+            for (name, value) in extendedAttributes ?? [:] {
+                merged[name] = value
+            }
+        }
+
+        if syncsTags {
+            if let tagData, !tagData.isEmpty {
+                merged[userTagsXattr] = tagData
+            } else {
+                merged[userTagsXattr] = nil
+            }
+        }
+
+        return merged
+    }
+
+    /// The owner's rwx bits of the kopia mode, all FileProvider can express
+    /// (prompts/111); group/other bits stay in kopia only. Readable is always
+    /// set, so fileproviderd can still read a file to upload it. Directories
+    /// always get rwx: fileproviderd creates and removes the placeholders
+    /// inside them, so a read-only one (say a 0555 Go module cache dir) must
+    /// not be shown read-only. An unknown mode (0) shows rw- (rwx for a
+    /// directory), the previous behaviour.
+    var fileSystemFlags: NSFileProviderFileSystemFlags {
+        if ffi.type == "d" {
+            return [.userReadable, .userWritable, .userExecutable]
+        }
+
+        guard let mode = ffi.mode, mode != 0 else {
+            return [.userReadable, .userWritable]
+        }
+
+        var flags: NSFileProviderFileSystemFlags = [.userReadable]
+        if mode & 0o200 != 0 {
+            flags.insert(.userWritable)
+        }
+        if mode & 0o100 != 0 {
+            flags.insert(.userExecutable)
+        }
+
+        return flags
+    }
+
+    /// The owner's rwx bits (0o700) for fileSystemFlags, the inverse of
+    /// Item.fileSystemFlags, for createItem/modifyItem (prompts/111).
+    static func userMode(_ flags: NSFileProviderFileSystemFlags) -> UInt32 {
+        var mode: UInt32 = 0
+        if flags.contains(.userReadable) {
+            mode |= 0o400
+        }
+        if flags.contains(.userWritable) {
+            mode |= 0o200
+        }
+        if flags.contains(.userExecutable) {
+            mode |= 0o100
+        }
+
+        return mode
     }
 
     /// Content policy (design followup P0). Files download on demand and may be

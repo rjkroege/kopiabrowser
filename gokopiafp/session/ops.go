@@ -914,6 +914,10 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		PackageType string `json:"packageType,omitempty"`
 		// Xattrs are the new item's extended attributes (prompts/112).
 		Xattrs map[string][]byte `json:"xattrs,omitempty"`
+		// UserMode is the owner's rwx bits (0o700), all FileProvider can
+		// express (fileSystemFlags). Used when Mode is absent: the group and
+		// other bits follow the usual 022 umask (prompts/111).
+		UserMode *uint32 `json:"userMode,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
@@ -934,6 +938,10 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 	if a.ModTime.IsZero() {
 		a.ModTime = time.Now()
+	}
+
+	if a.Mode == 0 && a.UserMode != nil {
+		a.Mode = modeForUserBits(*a.UserMode)
 	}
 
 	switch a.Type {
@@ -1066,6 +1074,10 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		// (prompts/112). Absent means unchanged.
 		Xattrs *map[string][]byte `json:"xattrs,omitempty"`
 		Mode   uint32             `json:"mode,omitempty"`
+		// UserMode, when present, replaces only the owner's rwx bits and
+		// keeps the stored group/other bits: FileProvider's fileSystemFlags
+		// carry nothing else (prompts/111).
+		UserMode *uint32 `json:"userMode,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -1179,6 +1191,12 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
 
+	if a.Mode == 0 && a.UserMode != nil {
+		if cur, ok := s.st.Get(a.ItemID); ok {
+			a.Mode = withUserBits(cur.EffectiveMode(), *a.UserMode)
+		}
+	}
+
 	if a.Xattrs != nil || a.Mode != 0 {
 		var xattrs map[string][]byte
 		if a.Xattrs != nil {
@@ -1205,6 +1223,35 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 	rec, _ = s.st.Get(a.ItemID)
 
 	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+}
+
+// modeForUserBits is the mode of a new item whose owner bits are user (from
+// FileProvider's fileSystemFlags): group and other get what the owner has,
+// minus write, as under the usual 022 umask, so rw- gives 0644 and rwx 0755.
+func modeForUserBits(user uint32) uint32 {
+	user &= 0o700
+	r, x := user&0o400 != 0, user&0o100 != 0
+
+	mode := user
+	if r {
+		mode |= 0o044
+	}
+
+	if x {
+		mode |= 0o011
+	}
+
+	return mode
+}
+
+// withUserBits replaces the owner's rwx bits of cur with user, keeping the
+// group/other and special bits. An unknown cur (0) gets modeForUserBits.
+func withUserBits(cur, user uint32) uint32 {
+	if cur == 0 {
+		return modeForUserBits(user)
+	}
+
+	return cur&^0o700 | user&0o700
 }
 
 // xattrNames lists the names in x, sorted, for logging (values may be large

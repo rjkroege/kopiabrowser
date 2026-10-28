@@ -158,6 +158,12 @@ public struct FFIItem: Codable {
     /// UTType identifier for a type == "d" item that fileproviderd knows as
     /// a package (prompts/074): reported as the contentType, file-like.
     public let packageType: String?
+    /// Permission bits as kopia stores them (prompts/111); nil or 0 when
+    /// unknown. Only the owner's bits reach fileproviderd (Item.fileSystemFlags).
+    public var mode: UInt32? = nil
+    /// Extended attributes, Finder tags included (prompts/112). Base64 in the
+    /// JSON, which is JSONDecoder's default for Data.
+    public var xattrs: [String: Data]? = nil
 }
 
 /// A JSON value that can be nested inside an Encodable FFI argument — used to hand

@@ -34,6 +34,7 @@
 		AB0000000000000000000332 /* KopiaExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000203; };
 		AB0000000000000000000333 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000111; };
 		AB0000000000000000000341 /* ItemMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000113; };
+		AB0000000000000000000941 /* ItemMetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000940; };
 		AB0000000000000000000342 /* ExtensionErrorMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000114; };
 		AB0000000000000000000343 /* SharedConstantsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000115; };
 		AB0000000000000000000364 /* RepositoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000184; };
@@ -141,6 +142,7 @@
 		AB0000000000000000000204 /* KopiaExtensionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KopiaExtensionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AB0000000000000000000111 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AB0000000000000000000113 /* ItemMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMappingTests.swift; sourceTree = "<group>"; };
+		AB0000000000000000000940 /* ItemMetadataTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMetadataTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000114 /* ExtensionErrorMappingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionErrorMappingTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000115 /* SharedConstantsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedConstantsTests.swift; sourceTree = "<group>"; };
 		AB0000000000000000000184 /* RepositoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryStoreTests.swift; sourceTree = "<group>"; };
@@ -286,6 +288,7 @@
 				AB0000000000000000000110 /* EvictionSafetyTests.swift */,
 				AB0000000000000000000112 /* ConnectionTests.swift */,
 				AB0000000000000000000113 /* ItemMappingTests.swift */,
+				AB0000000000000000000940 /* ItemMetadataTests.swift */,
 				AB0000000000000000000114 /* ExtensionErrorMappingTests.swift */,
 				AB0000000000000000000115 /* SharedConstantsTests.swift */,
 				AB0000000000000000000184 /* RepositoryStoreTests.swift */,
@@ -499,6 +502,7 @@
 				AB0000000000000000000331 /* EvictionSafetyTests.swift in Sources */,
 				AB0000000000000000000334 /* ConnectionTests.swift in Sources */,
 				AB0000000000000000000341 /* ItemMappingTests.swift in Sources */,
+				AB0000000000000000000941 /* ItemMetadataTests.swift in Sources */,
 				AB0000000000000000000342 /* ExtensionErrorMappingTests.swift in Sources */,
 				AB0000000000000000000343 /* SharedConstantsTests.swift in Sources */,
 				AB0000000000000000000364 /* RepositoryStoreTests.swift in Sources */,

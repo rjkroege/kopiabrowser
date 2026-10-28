@@ -408,6 +408,30 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         return contentType?.conforms(to: .symbolicLink) ?? false
     }
 
+    /// Copies the item's extended attributes, Finder tags and the owner's
+    /// permission bits into create/modify arguments when fileproviderd says
+    /// they are among the fields it sent (prompts/112, 111). current is the
+    /// stored xattr set (empty for a create): the xattrs fileproviderd never
+    /// sees are kept (Item.mergedXattrs). Logs what arrives, which is how the
+    /// live check sees which xattrs fileproviderd syncs and how tags arrive.
+    static func applyMetadata(from item: NSFileProviderItem, fields: NSFileProviderItemFields,
+                              current: [String: Data],
+                              xattrs: inout [String: Data]?, userMode: inout UInt32?) {
+        let received: [String: Data]? = item.extendedAttributes ?? nil
+        let tagData: Data? = item.tagData ?? nil
+
+        if let merged = Item.mergedXattrs(current: current, extendedAttributes: received, tagData: tagData, fields: fields) {
+            xattrs = merged
+            let receivedNames = (received ?? [:]).keys.sorted().joined(separator: ",")
+            let tagPrefix = tagData.map { String(decoding: $0.prefix(6), as: UTF8.self) } ?? "-"
+            extLog.info("item metadata fields=\(fields.rawValue) xattrs=\(fields.contains(.extendedAttributes)) received=\(receivedNames, privacy: .public) tagData=\(fields.contains(.tagData)) tagBytes=\(tagData?.count ?? 0) tagPrefix=\(tagPrefix, privacy: .public) stored=\(merged.keys.sorted().joined(separator: ","), privacy: .public)")
+        }
+
+        if fields.contains(.fileSystemFlags), let flags = item.fileSystemFlags ?? nil {
+            userMode = Item.userMode(flags)
+        }
+    }
+
     public func createItem(basedOn itemTemplate: NSFileProviderItem,
                            fields: NSFileProviderItemFields,
                            contents url: URL?,
@@ -441,14 +465,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
 
-                let ffi = try session.createItem(.init(
+                var args = DomainSession.CreateArgs(
                     parentID: parentID,
                     name: itemTemplate.filename,
                     type: type,
                     contentPath: url?.path,
                     modTime: itemTemplate.contentModificationDate ?? nil,
                     symlinkTarget: isSymlink ? symlinkTargetPath : nil,
-                    packageType: packageType))
+                    packageType: packageType)
+                Self.applyMetadata(from: itemTemplate, fields: fields, current: [:],
+                                   xattrs: &args.xattrs, userMode: &args.userMode)
+
+                let ffi = try session.createItem(args)
 
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
@@ -502,6 +530,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     args.modTime = item.contentModificationDate ?? nil
                     args.packageType = item.contentType?.identifier
                 }
+                // The xattr merge keeps the xattrs fileproviderd never sees,
+                // so it needs what is stored now.
+                let syncsXattrs = changedFields.contains(.extendedAttributes) || changedFields.contains(.tagData)
+                let current = syncsXattrs ? (try session.item(identifier: item.itemIdentifier).xattrs ?? [:]) : [:]
+                Self.applyMetadata(from: item, fields: changedFields, current: current,
+                                   xattrs: &args.xattrs, userMode: &args.userMode)
 
                 let ffi = try session.modifyItem(args)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
