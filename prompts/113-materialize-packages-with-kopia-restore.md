@@ -1,13 +1,36 @@
 ---
 id: 113
 title: "Materialize a package with kopia's restore (FilesystemOutput) instead of our own tree walk, so xattrs, flags and times come back for free"
-status: backlog
+status: in-progress
 priority: medium
 type: refactor
 created: 2026-10-30
 updated: 2026-10-30
 tags: [package, kopia, fork, restore, xattr, fetch-contents, part-of-112]
 ---
+
+## Progress 2026-10-30: Tasks 1–3 and 5 are done on the 074 branch
+
+At the user's request, the materialize work moved onto
+`074-package-create-stores-contents`, which uses the vendored kopia. That
+copy already has `restore.Entry` and `FilesystemOutput`.
+- `gokopiafp/materialize.go`: `Repo.Materialize` builds
+  `OverlayEntry(rep, st, id)` and restores it with `SkipOwners: true` and
+  `RestoreDirEntryAtDepth: math.MaxInt32`. At 0, everything below the top
+  level becomes a kopia shallow placeholder; a test confirmed this fails.
+- `OverlayEntry` (overlay.go) replaces the planned `BuildOverlayAt`. It
+  shares the O(delta) dirty marking with `BuildOverlay` (`markModified`)
+  but freezes nothing, so no staging dir is needed. A local edit racing a
+  fetch can fail the fetch, and fileproviderd retries.
+- `materializeTree` and `materializeFile` are deleted.
+- Test `TestPackageMaterializeMergesSnapshotAndLocalEdits` covers a modify
+  after a snapshot (tombstoned base children plus dirty ones), a `0755`
+  mode and an mtime.
+
+**Left for 112:** after 112 is rebased onto 074, the fork's restore writes
+xattrs, flags and birth time with no further code. Task 4 (keep
+`org.liqui.kopiabrowser.packageType` off the disk) and the xattr parts of
+Task 5's test remain. Task 6 (live) is part of 112 Task 9.
 
 ## Goal
 
