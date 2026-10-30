@@ -157,7 +157,7 @@ public struct FFIItem: Codable {
     public let symlinkTarget: String?
     /// UTType identifier for a type == "d" item that fileproviderd knows as
     /// a package (prompts/074): reported as the contentType, file-like.
-    public let packageType: String?
+    public var packageType: String? = nil
     /// Permission bits as kopia stores them (prompts/111); nil or 0 when
     /// unknown. Only the owner's bits reach fileproviderd (Item.fileSystemFlags).
     public var mode: UInt32? = nil

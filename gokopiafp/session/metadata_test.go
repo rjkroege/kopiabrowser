@@ -159,7 +159,7 @@ func TestFixtureMetadataSurvivesSnapshot(t *testing.T) {
 		t.Errorf("run.sh mode = %#o; want 0755", kids["run.sh"].Mode)
 	}
 
-	if string(kids["xattr.txt"].Xattrs["org.liqui.kopiabrowser.test"]) != "fixture value" {
+	if string(kids["xattr.txt"].Xattrs["org.example.fixture"]) != "fixture value" {
 		t.Errorf("xattr.txt xattrs = %v", kids["xattr.txt"].Xattrs)
 	}
 
@@ -188,7 +188,7 @@ func TestFixtureMetadataSurvivesSnapshot(t *testing.T) {
 
 	for p, name := range map[string]string{
 		"meta/tagged.txt":                 "com.apple.metadata:_kMDItemUserTags",
-		"meta/xattr.txt":                  "org.liqui.kopiabrowser.test",
+		"meta/xattr.txt":                  "org.example.fixture",
 		"meta/English.lproj/MainMenu.nib": "com.apple.FinderInfo",
 	} {
 		de := descendFixture(t, s, latest.RootEntry, p)

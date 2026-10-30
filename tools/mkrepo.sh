@@ -97,7 +97,7 @@ done
 # fork's default policy captures xattrs, flags and birth time.
 mkdir -p "$SRC/meta/English.lproj/MainMenu.nib"
 printf 'has an xattr\n' >"$SRC/meta/xattr.txt"
-xattr -w org.liqui.kopiabrowser.test "fixture value" "$SRC/meta/xattr.txt"
+xattr -w org.example.fixture "fixture value" "$SRC/meta/xattr.txt"
 printf 'tagged red\n' >"$SRC/meta/tagged.txt"
 # the binary plist Finder writes for the single tag "Red" (colour 6)
 tags=$(printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array><string>Red\n6</string></array></plist>' |
