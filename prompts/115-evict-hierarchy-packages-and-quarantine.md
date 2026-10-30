@@ -5,9 +5,29 @@ status: in-progress
 priority: medium
 type: bug
 created: 2026-10-30
-updated: 2026-10-30
+updated: 2026-10-31
 tags: [eviction, package, quarantine, xattr, hardlink, git]
 ---
+
+## Update 2026-10-31: rebased onto main after 112
+
+- Rebased onto main (79f93252 + 7f69ccfe), as e4e8806e, ccc45cc8 and
+  666326e7. Problem 1's commit applied cleanly.
+- Problem 3, adjusted for 112. Since 112, restore writes an item's stored
+  xattrs, and its `setxattr` overwrites the sandbox's tag. So after a
+  restore, a quarantine the item really had carries the downloading app as
+  its agent, and the rest carry the Provider's
+  (`0086;…;Provider;`). `stripSandboxQuarantine(root, agent)` now removes
+  only a quarantine whose agent is this process (`sandboxQuarantineAgent`,
+  the executable's name). It runs after 112's removal of the package mark
+  from `destDir`. The test adds a `…;Safari;…` quarantine that must stay.
+  `go.mod` keeps main's direct `golang.org/x/sys v0.49.0`.
+- Problem 2 (hard-linked `.git/objects` never stored) moved to
+  prompts/116. The 2026-10-31 control clone with `--no-hardlinks` was
+  stored completely.
+- Still pending: `make test-swift`, deploy, and the live re-check: a
+  whole-clone Remove Download evicts the `.nib` packages as one item each,
+  and a re-read `.nib` has no `com.apple.quarantine`.
 
 ## Goal
 
