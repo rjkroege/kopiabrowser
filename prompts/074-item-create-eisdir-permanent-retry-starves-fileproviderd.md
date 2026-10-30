@@ -45,6 +45,12 @@ everything else.
   - The vendored kopia restores mode, mtime and symlinks. xattrs, flags and
     birth time come with the fork, once 112 is rebased onto this branch.
     Only the private package-mark xattr filter is left in 113.
+  - Redeployed: `make release` from febae577, notarized and stapled in
+    `dist/export`. The `.dmg` signing failed again on the duplicate
+    Developer ID identity. pluginkit chose the ArchiveIntermediates copy
+    this time. It was unregistered, and `dist/export` is the only registered
+    copy. `make test-swift`: only the known 114 failure. Go tests and
+    `-race` on `.` and `./session/` pass.
 - Tests on c683ea4f: `go test -count=1 ./...` passes, and so does
   `go test -race -count=1 ./session/` after `tools/rmrepo.sh &&
   tools/mkrepo.sh`. Without that rebuild it fails
