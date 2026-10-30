@@ -353,6 +353,12 @@ fixture.
   the live Providers stopped (four `dist/export` Provider processes were up,
   started Tue 5PM). New Swift test file: `ItemMetadataTests.swift` (added to
   the project).
+- **Production CLI: done 2026-10-30.** The user installed a fork build as
+  `/usr/local/bin/kopia`: `v0.23.2-0.20261029231511-3e8ecf244e02+dirty`,
+  which has `ls -@`. It is newer than gokopiafp's pin (41c60ef2a82e) and was
+  built from a dirty tree. Keep that in mind when comparing its output with
+  the extension's. Still read-only against production. The rest of this
+  bullet is the earlier state.
 - **Production policy check.** `/usr/local/bin/kopia` is built from b19700a1
   (the old vendored fork, no extended metadata), so `policy show --global`
   cannot show `ExtendedMetadataPolicy`, and Task 9's `kopia ls -l -j -@` needs
