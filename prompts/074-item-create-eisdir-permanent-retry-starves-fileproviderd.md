@@ -1,7 +1,7 @@
 ---
 id: 074
 title: "item.create for old-style .nib bundle members permanently EISDIRs and retries forever, starving fileproviderd machine-wide"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-09-03
@@ -67,6 +67,55 @@ everything else.
   this time, not ArchiveIntermediates. That copy was unregistered and
   `dist/export` re-registered. It is now the only registered copy, and
   pluginkit shows it. Nothing is mounted. The next mount runs this build.
+
+**Closed 2026-10-30.** All four acceptance criteria are met:
+1. the retries stop (creates succeed);
+2. reconciliation drains (2026-09-08);
+3. fresh domain registration does not stall: the 2026-10-30 `make test-swift`
+   run registered a new test domain per test, about 0.26 s each, 23
+   `DomainSessionTests` in 7.7 s;
+4. the root cause was Swift misclassifying the item, not a mistyped record.
+
+Merged to main 2026-10-30 (b209b02c) and verified live (below). Follow-ups
+live elsewhere:
+- package marks surviving a remount: prompts/110, done by 112;
+- EvictHierarchy skipping packages, the `.git/objects` eviction gap and the
+  quarantine xattr on materialized files: prompts/115;
+- the old test folders in `_drafts` on `making`: the user's cleanup (keep
+  any `* 2.nib` until checked).
+
+**Live check, 2026-10-30, release febae577 (= main b209b02c), domain `making`.**
+The user cloned supragenius-hybrid into `_drafts/supragenius-hybrid-74c`
+and made a reference clone in `/tmp/supragenius-hybrid-74c`.
+- Creates: all three `.nib`s arrived as `pkg` and were created ✅, with no
+  itemKindMismatch. The snapshot followed about 40 s later.
+- The clone on the mount matches the reference, 368 entries: same
+  contents and modes. The only differences are mtimes (clone time; git
+  does not keep them), the `.git` bookkeeping files, fileproviderd's
+  UF_TRACKED flag and `com.apple.fileprovider.*` xattrs, and a
+  `com.apple.FinderInfo` that fileproviderd adds to each `.nib`.
+- **EvictHierarchy is not package-aware** (bug, 076's
+  `opHierarchyEvictable`). Whole-clone Remove Download reported
+  `evicted=68`: 59 plain files, plus the 9 files *inside* the three
+  packages. fileproviderd does not know those 9, so `evictItem` "succeeded"
+  and did nothing. The package roots were never candidates, because only
+  type "f" is listed. Also, none of the 164 `.git/objects/*` files were
+  candidates; the cause is not known yet. The 59 came back through
+  `fetchPartialContents` byte-identical (contents, modes, mtimes, xattrs).
+- **`package.materialize` ran live for the first time.** Remove Download
+  on each `.nib` itself made them dataless. Reading them gave
+  `fetchContents` for i632/i636/i642 through the package path, in 145 ms
+  to 1.3 s. Compared with the state before eviction: same files, contents,
+  sizes, modes and mtimes. The one difference: every materialized file
+  gained `com.apple.quarantine` (`0086;…;Provider;`). The sandbox applies
+  it to files the Provider writes. The plain files did not gain it. That
+  is harmless for a `.nib`, but a materialized `.app` package would be
+  quarantined by Gatekeeper. Fix: strip a quarantine we added unless it is
+  among the item's stored xattrs (with 112, those are known).
+- xattrs inside packages were not stored, as expected before 112. The files
+  had only `com.apple.provenance`, which came back.
+- Logging gotcha: the extension logs `fetchContents` at info level.
+  `log stream` / `log show` need `--info` to see it.
 
 **Where 074 stands (2026-10-28).**
 - Deployed and live-tested 2026-10-15, release `b4dc84d2` from
