@@ -27,7 +27,15 @@ copy already has `restore.Entry` and `FilesystemOutput`.
   after a snapshot (tombstoned base children plus dirty ones), a `0755`
   mode and an mtime.
 
-**Left for 112:** after 112 is rebased onto 074, the fork's restore writes
+**Done on the 112 branch (af456a9b, after the rebase onto main):** the
+fork's restore writes xattrs, flags and birth time by default, through the
+overlay's `ExtendedAttributes`. Task 4 is done: `Repo.Materialize` removes
+`org.liqui.kopiabrowser.packageType` from `destDir` after the restore. The
+mark sits only on the package root; private xattrs are never imported from a
+bundle. Task 5's xattr parts: `TestPackageXattrsAndMarkSurviveSnapshotAndRemount`.
+Only Task 6 (live) is left, in 112 Task 9.
+
+**Left for 112 (as of the morning of 2026-10-30):** after 112 is rebased onto 074, the fork's restore writes
 xattrs, flags and birth time with no further code. Task 4 (keep
 `org.liqui.kopiabrowser.packageType` off the disk) and the xattr parts of
 Task 5's test remain. Task 6 (live) is part of 112 Task 9.

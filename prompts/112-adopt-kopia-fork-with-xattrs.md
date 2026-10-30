@@ -367,3 +367,38 @@ fixture.
   but it has not been pointed at the production repository.
 - design.md Q5 "Limits" is not updated yet: what is above comes from the SDK
   header and a local probe, not from a live mount. Update it after Task 9.
+
+## Progress 2026-10-30
+
+- 074 merged to main (b209b02c, closed 796de10d). This branch was rebased
+  onto it. The conflicts were the overlay dirty marking (main's
+  `markModified` vs this branch's `capturedMeta`; now one visitor does
+  both), and `Item`/`item.create`/`item.modify` fields plus the Swift
+  `CreateArgs`/`ModifyArgs`/`FFIItem` fields (both sides kept). Go builds
+  and vets against the fork; the Swift extension typechecks.
+- **Task 7 done (af456a9b).**
+  - `importTree` reads each bundle entry's xattrs with kopia's `localfs`
+    (`bundleXattrs`) and stores them with `SetMetadata`.
+  - The package root gets the bundle root's xattrs plus
+    `org.liqui.kopiabrowser.packageType` (`store.PackageTypeXattr`).
+  - `com.apple.fileprovider.*` is not imported: the fork's restore protects
+    only `macl`, `provenance` and `rootless`, and would write fileproviderd's
+    bookkeeping back onto a materialized tree.
+  - `Store.Register` and `Store.Graft` set `PackageType` from the mark. That
+    is the fix for prompts/110 (packages forgotten on remount).
+    `dir.enumerate` builds a newly registered package's item from its record,
+    so the mark reaches Swift on the first listing.
+  - Private xattrs (`org.liqui.kopiabrowser.*`) are never reported
+    (`publicXattrs`), are put back after a whole-set replace from
+    fileproviderd and never accepted from it (`withPrivateXattrs`), and are
+    removed from a materialized tree. A create merges the template's xattrs
+    over what the import stored.
+  - Materialize writes xattrs, flags and birth time through the fork's
+    restore (prompts/113).
+  - Tests: `store.TestFaultedInPackageKeepsItsMark` and
+    `session.TestPackageXattrsAndMarkSurviveSnapshotAndRemount` (import,
+    whole-set replace, snapshot, materialize, then a fresh store on the same
+    source).
+- Still to do: the full `go test ./...` on this branch's fixture (needs
+  `tools/rmrepo.sh && tools/mkrepo.sh` from this branch), `make test-swift`,
+  release and deploy, Task 9 live, Task 10.
