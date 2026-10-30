@@ -180,3 +180,39 @@ func TestContentEditKeepsBaseMode(t *testing.T) {
 		t.Errorf("a content edit changed the mode to %#o; want the base 0755", rec.EffectiveMode())
 	}
 }
+
+// A package's mark rides in its snapshot entry as PackageTypeXattr, so a
+// record faulted in from the snapshot (a remount, a put-back) is a package
+// again (prompts/110). Only a directory can be one.
+func TestFaultedInPackageKeepsItsMark(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	nib := `{"name":"MainMenu.nib","type":"d","mode":"0755","obj":"kbbbb",` +
+		`"attrs":{"x":{"org.liqui.kopiabrowser.packageType":"Y29tLmFwcGxlLmludGVyZmFjZWJ1aWxkZXIuZG9jdW1lbnQ="}}}`
+	notDir := strings.Replace(strings.Replace(nib, `"type":"d"`, `"type":"f"`, 1), "MainMenu.nib", "odd.nib", 1)
+
+	for _, tc := range []struct {
+		name, entry, want string
+		graft             bool
+	}{
+		{"register", nib, "com.apple.interfacebuilder.document", false},
+		{"graft", strings.Replace(nib, "MainMenu.nib", "Grafted.nib", 1), "com.apple.interfacebuilder.document", true},
+		{"file", notDir, "", false},
+		{"plain dir", `{"name":"plain","type":"d","mode":"0755","obj":"kcccc"}`, "", false},
+	} {
+		register := s.Register
+		if tc.graft {
+			register = s.Graft
+		}
+
+		id, err := register(RootID, []byte(tc.entry))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if rec, _ := s.Get(id); rec.PackageType != tc.want {
+			t.Errorf("%s: PackageType = %q, want %q", tc.name, rec.PackageType, tc.want)
+		}
+	}
+}

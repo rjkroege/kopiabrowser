@@ -14,6 +14,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 const nibType = "com.apple.interfacebuilder.document"
@@ -351,4 +355,154 @@ func TestPackageDeleteIsRecursive(t *testing.T) {
 	if _, ok := enumerate(t, m, handle, "root")["MainMenu.nib"]; ok {
 		t.Error("package still listed after delete")
 	}
+}
+
+func getXattr(t *testing.T, p, name string) (string, bool) {
+	t.Helper()
+
+	buf := make([]byte, 256)
+
+	n, err := unix.Lgetxattr(p, name, buf)
+	if err != nil {
+		return "", false
+	}
+
+	return string(buf[:n]), true
+}
+
+func setXattr(t *testing.T, p, name, value string) {
+	t.Helper()
+
+	if err := unix.Lsetxattr(p, name, []byte(value), 0); err != nil {
+		t.Fatalf("setxattr %s on %s: %v", name, p, err)
+	}
+}
+
+// prompts/112 Task 7 and prompts/110: a package's xattrs (its root's and its
+// files') are imported, kept through a snapshot and written back by
+// materialize; its mark rides in the snapshot as a private xattr, survives a
+// whole-set replace from fileproviderd, never reaches fileproviderd or the
+// disk, and makes the package a package again in a fresh store (a remount).
+func TestPackageXattrsAndMarkSurviveSnapshotAndRemount(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "seed", s.rec); err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	bundle := writeBundle(t, nibFiles)
+	setXattr(t, bundle, "com.example.root", "r1")
+	setXattr(t, filepath.Join(bundle, "classes.nib"), "com.example.kept", "k1")
+	setXattr(t, filepath.Join(bundle, "info.nib"), "org.liqui.kopiabrowser.forged", "x")
+
+	it := createPackageItem(t, m, handle, bundle)
+
+	if _, ok := it.Xattrs[store.PackageTypeXattr]; ok {
+		t.Errorf("create reports the private package mark to fileproviderd: %v", it.Xattrs)
+	}
+
+	if string(it.Xattrs["com.example.root"]) != "r1" {
+		t.Errorf("create lost the bundle root's xattr: %v", it.Xattrs)
+	}
+
+	// fileproviderd replaces the whole set; the mark must survive it, and a
+	// private name it claims must not get in.
+	call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": it.ID, "xattrs": map[string][]byte{
+			"com.example.root":             []byte("r2"),
+			"org.liqui.kopiabrowser.other": []byte("forged"),
+		}},
+	})
+
+	rec, _ := s.st.Get(it.ID)
+	if x := rec.EffectiveXattrs(); string(x[store.PackageTypeXattr]) != nibType || x["org.liqui.kopiabrowser.other"] != nil {
+		t.Fatalf("after a whole-set replace: xattrs = %v", x)
+	}
+
+	s.doSnapshot("manual")
+
+	root, _ := s.st.Get(store.RootID)
+
+	pkgDE := descendFixture(t, s, root.Base, "MainMenu.nib")
+	if pkgDE.Attributes == nil || string(pkgDE.Attributes.Xattrs[store.PackageTypeXattr]) != nibType {
+		t.Fatalf("snapshot entry of the package has no mark: %+v", pkgDE.Attributes)
+	}
+
+	if de := descendFixture(t, s, root.Base, "MainMenu.nib/info.nib"); de.Attributes != nil && de.Attributes.Xattrs["org.liqui.kopiabrowser.forged"] != nil {
+		t.Errorf("a private xattr from the bundle reached the snapshot: %+v", de.Attributes)
+	}
+
+	checkMaterialized := func(m *Manager, handle uint64, id string) {
+		t.Helper()
+
+		dest := materializeTo(t, m, handle, id)
+		sameTree(t, readTree(t, dest), wantTree(nibFiles))
+
+		if v, _ := getXattr(t, dest, "com.example.root"); v != "r2" {
+			t.Errorf("materialized root com.example.root = %q, want r2", v)
+		}
+
+		if v, _ := getXattr(t, filepath.Join(dest, "classes.nib"), "com.example.kept"); v != "k1" {
+			t.Errorf("materialized classes.nib com.example.kept = %q, want k1", v)
+		}
+
+		if _, ok := getXattr(t, dest, store.PackageTypeXattr); ok {
+			t.Errorf("materialize wrote the private package mark to disk")
+		}
+	}
+
+	checkMaterialized(m, handle, it.ID)
+
+	// Remount: a fresh store on the same source faults the package in from
+	// the snapshot.
+	m2 := NewManager()
+	res := call(t, m2, map[string]any{
+		"op": "repo.open",
+		"args": map[string]any{
+			"configPath": testConfig, "password": testPassword,
+			"source": s.source, "stateDir": t.TempDir(),
+		},
+	})
+
+	var opened struct {
+		Handle uint64 `json:"handle"`
+	}
+
+	if err := json.Unmarshal(res, &opened); err != nil {
+		t.Fatal(err)
+	}
+
+	var listing struct {
+		Items []Item `json:"items"`
+	}
+
+	if err := json.Unmarshal(call(t, m2, map[string]any{
+		"op": "dir.enumerate", "handle": opened.Handle, "args": map[string]any{"itemID": store.RootID},
+	}), &listing); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range listing.Items {
+		if c.Name != "MainMenu.nib" {
+			continue
+		}
+
+		if c.PackageType != nibType {
+			t.Fatalf("after a remount MainMenu.nib has packageType %q, want %q", c.PackageType, nibType)
+		}
+
+		if _, ok := c.Xattrs[store.PackageTypeXattr]; ok {
+			t.Errorf("enumerate reports the private package mark: %v", c.Xattrs)
+		}
+
+		checkMaterialized(m2, opened.Handle, c.ID)
+
+		return
+	}
+
+	t.Fatalf("MainMenu.nib missing after a remount: %+v", listing.Items)
 }

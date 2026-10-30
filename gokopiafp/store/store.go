@@ -1093,21 +1093,51 @@ func (s *Store) BaseManifestTime() (time.Time, bool) {
 	return t, true
 }
 
+// PackageTypeXattr is the private xattr that carries Record.PackageType in a
+// snapshot, on the package's own directory, so a package stays a package
+// when its record is faulted in again, e.g. after a remount (prompts/110,
+// prompts/112). It is never reported to fileproviderd or written to disk.
+const PackageTypeXattr = "org.liqui.kopiabrowser.packageType"
+
+// dirEntryHead is the part of a kopia DirEntry the store reads itself.
+type dirEntryHead struct {
+	Name  string `json:"name"`
+	Type  string `json:"type"`
+	Attrs *struct {
+		Xattrs map[string][]byte `json:"x"`
+	} `json:"attrs"`
+}
+
+func decodeDirEntryHead(dirEntryJSON []byte) (dirEntryHead, error) {
+	var de dirEntryHead
+
+	if err := json.Unmarshal(dirEntryJSON, &de); err != nil {
+		return de, errors.Wrap(err, "decoding DirEntry")
+	}
+
+	if de.Name == "" {
+		return de, errors.New("DirEntry has no name")
+	}
+
+	return de, nil
+}
+
+// packageType is the package mark the snapshot recorded, "" for none.
+func (de dirEntryHead) packageType() string {
+	if de.Type != "d" || de.Attrs == nil {
+		return ""
+	}
+
+	return string(de.Attrs.Xattrs[PackageTypeXattr])
+}
+
 // Register ensures a record exists for the base snapshot entry (placeholder
 // JSON) under parentID and returns its item ID. Called during enumeration;
 // registering an already-known (parent, name) returns the existing ID.
 func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
-	var de struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
-	}
-
-	if err := json.Unmarshal(dirEntryJSON, &de); err != nil {
-		return "", errors.Wrap(err, "decoding DirEntry")
-	}
-
-	if de.Name == "" {
-		return "", errors.New("DirEntry has no name")
+	de, err := decodeDirEntryHead(dirEntryJSON)
+	if err != nil {
+		return "", err
 	}
 
 	s.mu.Lock()
@@ -1128,6 +1158,7 @@ func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
 		Type:         de.Type,
 		Base:         append(json.RawMessage(nil), dirEntryJSON...),
 		BaseParentID: parentID,
+		PackageType:  de.packageType(),
 	}
 
 	s.putRecordLocked(rec)
@@ -1160,17 +1191,9 @@ func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
 // (rather than the ordinary "mask the base location" tombstone path) since
 // there is no real prior placement in this store to mask.
 func (s *Store) Graft(parentID string, dirEntryJSON []byte) (string, error) {
-	var de struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
-	}
-
-	if err := json.Unmarshal(dirEntryJSON, &de); err != nil {
-		return "", errors.Wrap(err, "decoding DirEntry")
-	}
-
-	if de.Name == "" {
-		return "", errors.New("DirEntry has no name")
+	de, err := decodeDirEntryHead(dirEntryJSON)
+	if err != nil {
+		return "", err
 	}
 
 	s.mu.Lock()
@@ -1191,6 +1214,7 @@ func (s *Store) Graft(parentID string, dirEntryJSON []byte) (string, error) {
 		Type:     de.Type,
 		Base:     append(json.RawMessage(nil), dirEntryJSON...),
 		// BaseParentID intentionally left empty: see the doc comment above.
+		PackageType: de.packageType(),
 	}
 
 	s.putRecordLocked(rec)

@@ -72,8 +72,49 @@ func (it *Item) metadataFromDirEntry(de *snapshot.DirEntry) {
 	it.Mode = uint32(de.Permissions) //nolint:gosec
 
 	if de.Attributes != nil {
-		it.Xattrs = de.Attributes.Xattrs
+		it.Xattrs = publicXattrs(de.Attributes.Xattrs)
 	}
+}
+
+// publicXattrs is x without the private xattrs (isPrivateXattr):
+// fileproviderd must never see them. x itself is not changed.
+func publicXattrs(x map[string][]byte) map[string][]byte {
+	var out map[string][]byte
+
+	for name, v := range x {
+		if isPrivateXattr(name) {
+			continue
+		}
+
+		if out == nil {
+			out = make(map[string][]byte, len(x))
+		}
+
+		out[name] = v
+	}
+
+	return out
+}
+
+// withPrivateXattrs is x, from fileproviderd, with item id's stored
+// private xattrs put back and any private ones x claims dropped:
+// fileproviderd never sees them, so a whole-set replace from it must not
+// erase or forge them (store.PackageTypeXattr, prompts/110).
+func withPrivateXattrs(x map[string][]byte, id string, st *store.Store) map[string][]byte {
+	out := publicXattrs(x)
+	if out == nil {
+		out = map[string][]byte{}
+	}
+
+	if rec, ok := st.Get(id); ok {
+		for name, v := range rec.EffectiveXattrs() {
+			if isPrivateXattr(name) {
+				out[name] = v
+			}
+		}
+	}
+
+	return out
 }
 
 func itemFromRecord(rec store.Record) Item {
@@ -87,7 +128,7 @@ func itemFromRecord(rec store.Record) Item {
 		Dirty:   rec.Dirty,
 		Version: fmt.Sprintf("local:%d", rec.Generation),
 		Mode:    rec.EffectiveMode(),
-		Xattrs:  rec.EffectiveXattrs(),
+		Xattrs:  publicXattrs(rec.EffectiveXattrs()),
 	}
 
 	if !rec.Dirty && rec.Base != nil {
@@ -662,6 +703,13 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	}
 
 	source, err := s.registerBaseChildren(ctx, rec, known, func(id string, de *snapshot.DirEntry, raw []byte) {
+		// A package's mark comes back on its record (Store.Register), which
+		// also carries the package's content version.
+		if kid, ok := s.st.Get(id); ok && kid.PackageType != "" {
+			byName[de.Name] = s.itemFromRecordLive(ctx, kid)
+			return
+		}
+
 		byName[de.Name] = s.itemFromDirEntry(ctx, id, a.ItemID, de, raw)
 	})
 	if source != "" {
@@ -1005,8 +1053,21 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		return errResponse(CodeOpFailed, "creating item: %v", err)
 	}
 
-	if len(a.Xattrs) > 0 {
-		if _, merr := s.st.SetMetadata(id, a.Xattrs, true, 0); merr != nil {
+	if pub := publicXattrs(a.Xattrs); len(pub) > 0 {
+		// Merge over what the create stored: for a package, the bundle
+		// root's own xattrs and store.PackageTypeXattr (package.go).
+		x := map[string][]byte{}
+		if rec, ok := s.st.Get(id); ok {
+			for name, v := range rec.EffectiveXattrs() {
+				x[name] = v
+			}
+		}
+
+		for name, v := range pub {
+			x[name] = v
+		}
+
+		if _, merr := s.st.SetMetadata(id, x, true, 0); merr != nil {
 			// The item exists; only its xattrs are missing, and fileproviderd
 			// resends them with the next modify. Don't fail the create.
 			log.Printf("[%s] item.create xattrs failed: id=%q: %v", tag, id, merr)
@@ -1200,7 +1261,7 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 	if a.Xattrs != nil || a.Mode != 0 {
 		var xattrs map[string][]byte
 		if a.Xattrs != nil {
-			xattrs = *a.Xattrs
+			xattrs = withPrivateXattrs(*a.Xattrs, a.ItemID, s.st)
 		}
 
 		changed, merr := s.st.SetMetadata(a.ItemID, xattrs, a.Xattrs != nil, a.Mode)

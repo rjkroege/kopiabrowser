@@ -7,6 +7,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/kopia/kopia/snapshot/restore"
+	"golang.org/x/sys/unix"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
@@ -37,6 +38,12 @@ func (r *Repo) Materialize(ctx context.Context, st *store.Store, id, destDir str
 	// only the top level, so ask for everything.
 	if _, err := restore.Entry(ctx, r.read, out, root, restore.Options{RestoreDirEntryAtDepth: math.MaxInt32}); err != nil {
 		return errors.Wrapf(err, "restoring %q", id)
+	}
+
+	// restore wrote the package root's xattrs onto destDir, the package mark
+	// among them; it is ours, not the user's (prompts/110).
+	if err := unix.Lremovexattr(destDir, store.PackageTypeXattr); err != nil && !errors.Is(err, unix.ENOATTR) {
+		return errors.Wrapf(err, "removing %s from %q", store.PackageTypeXattr, destDir)
 	}
 
 	return nil

@@ -23,8 +23,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/kopia/kopia/fs"
+	"github.com/kopia/kopia/fs/localfs"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/pkg/errors"
 
@@ -55,7 +58,7 @@ func (s *Session) createPackage(parentID, name, packageType, srcDir string, mode
 		return "", errors.Wrapf(err, "importing package %q", name)
 	}
 
-	if err := s.st.MarkPackage(id, orDefaultPackageType(packageType), modTime); err != nil {
+	if err := s.markPackage(id, orDefaultPackageType(packageType), srcDir, modTime); err != nil {
 		return "", err
 	}
 
@@ -90,7 +93,62 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 		packageType = rec.PackageType
 	}
 
-	return s.st.MarkPackage(itemID, orDefaultPackageType(packageType), modTime)
+	return s.markPackage(itemID, orDefaultPackageType(packageType), srcDir, modTime)
+}
+
+// markPackage gives package root id the bundle root's own xattrs (its
+// com.apple.FinderInfo carries the bundle bit) plus store.PackageTypeXattr,
+// which carries the mark into the snapshot (prompts/110), and marks it.
+func (s *Session) markPackage(id, packageType, srcDir string, modTime time.Time) error {
+	x, err := bundleXattrs(srcDir)
+	if err != nil {
+		return err
+	}
+
+	x[store.PackageTypeXattr] = []byte(packageType)
+
+	if _, err := s.st.SetMetadata(id, x, true, 0); err != nil {
+		return errors.Wrapf(err, "storing xattrs of package %q", id)
+	}
+
+	return s.st.MarkPackage(id, packageType, modTime)
+}
+
+// bundleXattrs reads the xattrs of p (not a symlink's target) through
+// kopia's localfs, the same reader its uploader uses. fileproviderd's own
+// bookkeeping (com.apple.fileprovider.*) and our private ones are left out:
+// restore would otherwise write them back onto a materialized package.
+func bundleXattrs(p string) (map[string][]byte, error) {
+	e, err := localfs.NewEntry(p)
+	if err != nil {
+		return nil, errors.Wrapf(err, "reading %q", p)
+	}
+
+	a, err := fs.ReadExtendedAttributes(context.Background(), e, fs.AttributeOptions{Xattrs: fs.XattrsAll})
+	if err != nil {
+		return nil, errors.Wrapf(err, "reading xattrs of %q", p)
+	}
+
+	x := map[string][]byte{}
+
+	if a != nil {
+		for name, v := range a.Xattrs {
+			if !strings.HasPrefix(name, fileProviderXattrPrefix) && !isPrivateXattr(name) {
+				x[name] = v
+			}
+		}
+	}
+
+	return x, nil
+}
+
+const fileProviderXattrPrefix = "com.apple.fileprovider."
+
+// isPrivateXattr reports a KopiaBrowser bookkeeping xattr such as
+// store.PackageTypeXattr: kept in snapshots, never shown to fileproviderd,
+// never accepted from it.
+func isPrivateXattr(name string) bool {
+	return strings.HasPrefix(name, "org.liqui.kopiabrowser.")
 }
 
 func isDirPath(p string) bool {
@@ -147,6 +205,17 @@ func (s *Session) importTree(parentID, srcDir string) error {
 		id, err := s.createEntry(parentID, e.Name(), typ, p, target, info.Mode().Perm(), info.ModTime())
 		if err != nil {
 			return err
+		}
+
+		x, err := bundleXattrs(p)
+		if err != nil {
+			return err
+		}
+
+		if len(x) > 0 {
+			if _, err := s.st.SetMetadata(id, x, true, 0); err != nil {
+				return errors.Wrapf(err, "storing xattrs of %q", p)
+			}
 		}
 
 		if typ == string(snapshot.EntryTypeDirectory) {
