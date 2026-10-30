@@ -271,11 +271,28 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
   - A package's mark (`Record.PackageType`) is stored in the snapshot as a
     private xattr on the package directory, so it survives a rebuilt store
     (remount, another Mac).
-  - **Limits:** each xattr value is capped at 8 KiB by the fork (larger ones,
-    e.g. big resource forks, are dropped); fileproviderd passes only the
-    xattrs it syncs; FileProvider can express only the user's
-    read/write/execute bits, so group/other bits are kept in kopia but not
-    shown in the mount. prompts/112 records what was measured.
+  - **Limits** (measured live 2026-10-31, prompts/112 "Task 9 live"):
+    - Each xattr value is capped at 8 KiB by the fork; larger ones, e.g. big
+      resource forks, are dropped.
+    - On a plain file, fileproviderd reports only syncable xattrs: a Finder
+      tag arrives (as `tagData`), a custom `org.example.*` xattr does not.
+      Untried ways to widen this: the Info.plist key
+      `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`, and
+      the `#S` sync suffix on a name.
+    - Inside a package, fileproviderd reports no xattr change at all, not
+      even a tag. The package's xattrs are read from disk (`importTree`)
+      when the package is created or its contents change, and are complete
+      then.
+    - Permissions: FileProvider carries only the owner's rwx. kopia keeps
+      the full mode. In the mount, an item that came from a snapshot shows
+      only its owner bits (`0644` shows as `-rw-------`); a locally created
+      one shows its real mode until it is evicted. A `chmod` stores the new
+      owner bits and keeps the old group/other bits, so `chmod 755` on
+      `0644` stores `0744` (prompts/117).
+    - Private xattrs (`org.liqui.kopiabrowser.*`, e.g. the package mark) are
+      stored in kopia but never shown to fileproviderd or written to disk.
+    - Files the sandboxed Provider writes, i.e. a materialized package, get
+      `com.apple.quarantine` (prompts/115 strips it).
 
 ### 5.1 Metadata store: bbolt + asynchronous write queue
 

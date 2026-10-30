@@ -5,7 +5,7 @@ status: in-progress
 priority: high
 type: feature
 created: 2026-10-28
-updated: 2026-10-30
+updated: 2026-10-31
 tags: [kopia, fork, xattr, finder-tags, package, permissions, eviction, fidelity, build]
 ---
 
@@ -453,6 +453,16 @@ Clone `_drafts/supragenius-hybrid-74d`, made with `git clone --no-hardlinks`.
   reads them from disk). Not tried yet: the Info.plist key
   `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`, and the `#S`
   sync suffix on an xattr name.
-- **Still to do:** the remount check (prompts/110): unmount and remount
-  `making`, the `.nib`s must come back as packages, then evict and re-open.
-  Then Task 10.
+- **Remount (prompts/110), 08:28:** after the user unmounted and remounted
+  `making`, the fresh store faulted all four `.nib`s in as packages.
+  Reading them gave `fetchContents … bytes=0` (`package.materialize`, items
+  i75/i76). All files were byte-identical to the reference, and
+  `org.example.task9` came back on `Task9Copy.nib/classes.nib`.
+- **Modes after the remount:** every item faulted in from the snapshot shows
+  only its owner bits (`Credits.rtf` `-rw-------`, `BlotApp.h`
+  `-rwx------`, directories `drwx------`); kopia has `0644`/`0744`/`0755`.
+  This is FileProvider's limit: it carries only the owner's bits. Files
+  written inside a materialized package keep their real mode (`classes.nib`
+  `-rw-r--r--`).
+- **Task 10 done:** 110 and 111 set to `done` with pointers here, and
+  design.md Q5 "Limits" rewritten with these measurements.

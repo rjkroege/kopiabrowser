@@ -1,13 +1,22 @@
 ---
 id: 110
 title: "Package marks and extended attributes are not preserved in kopia"
-status: open
+status: done
 priority: medium
 type: bug
 created: 2026-10-15
-updated: 2026-10-29
+updated: 2026-10-31
 tags: [package, xattr, fileprovider, kopia, snapshot, fidelity]
 ---
+
+> **Done 2026-10-31 by prompts/112** (live check on `making`, release
+> 43ccc667). After an unmount and remount, a fresh store faulted the `.nib`s
+> in as packages again: `fetchContents` went through `package.materialize`
+> (`bytes=0`) and the contents and a custom xattr came back. The mark is the
+> private xattr `org.liqui.kopiabrowser.packageType` on the package
+> directory, and `Store.Register`/`Graft` read it. Package xattrs
+> (FinderInfo, xattrs on the files inside) are stored and restored. Limits:
+> design.md Q5.
 
 > **Folded into prompts/112 (2026-10-29).** The fix is planned and tracked
 > there (branch `112-adopt-kopia-fork-with-xattrs`); the findings and notes

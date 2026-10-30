@@ -1,13 +1,21 @@
 ---
 id: 111
 title: "POSIX permissions are lost in the mount: everything shows 0600/0700"
-status: open
+status: done
 priority: medium
 type: bug
 created: 2026-10-15
-updated: 2026-10-29
+updated: 2026-10-31
 tags: [permissions, mode, fileprovider, fidelity, resume]
 ---
+
+> **Done 2026-10-31 by prompts/112, within FileProvider's limit** (live check on
+> `making`, release 43ccc667). kopia now keeps and restores the full mode,
+> and the mount shows the owner's real bits, execute included
+> (`BlotApp.h` `-rwx------`). Group/other cannot be expressed through
+> FileProvider: an item that came from a snapshot shows them empty
+> (`0644` shows as `-rw-------`). A `chmod` stores only the owner's change
+> (`chmod 755` on `0644` stores `0744`): prompts/117. Limits: design.md Q5.
 
 > **Folded into prompts/112 (2026-10-29).** The fix is planned and tracked
 > there (branch `112-adopt-kopia-fork-with-xattrs`); the findings and notes
