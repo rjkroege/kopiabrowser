@@ -634,60 +634,22 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	}
 
 	byName := map[string]Item{}
+	known := map[string]bool{}
 
 	for _, kid := range s.st.ChildrenOf(a.ItemID) {
 		byName[kid.Name] = s.markUploading(s.itemFromRecordLive(ctx, kid))
+		known[kid.Name] = true
 	}
 
-	if rec.Base != nil {
-		baseDE, derr := gokopiafp.DecodeDirEntry(rec.Base)
-		if derr != nil {
-			return errResponse(CodeOpFailed, "decoding base directory: %v", derr)
-		}
+	source, err := s.registerBaseChildren(ctx, rec, known, func(id string, de *snapshot.DirEntry, raw []byte) {
+		byName[de.Name] = s.itemFromDirEntry(ctx, id, a.ItemID, de, raw)
+	})
+	if source != "" {
+		s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: source})
+	}
 
-		objID := baseDE.ObjectID.String()
-
-		// prompts/005-dir-enumerate-cache.md: if this directory's base children were
-		// already fully registered the last time it was listed at this exact
-		// ObjectID, s.st.ChildrenOf above already has everything a fresh
-		// ReadDir would return — kopia is content-addressed, so an unchanged
-		// ObjectID guarantees an unchanged child list. Skipping the repo round
-		// trip is what makes a reconciliation replay of an already-known tree
-		// cheap instead of re-paying one live kopia read per directory.
-		if objID != "" && rec.EnumeratedObjectID == objID {
-			s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: "cache"})
-		} else {
-			s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: "repo"})
-
-			children, err := s.repo.ReadDir(ctx, rec.Base)
-			if err != nil {
-				return errResponse(CodeOpFailed, "reading base directory: %v", err)
-			}
-
-			tombstoned := s.st.TombstonesUnder(a.ItemID)
-
-			for _, childJSON := range children {
-				de, derr := gokopiafp.DecodeDirEntry(childJSON)
-				if derr != nil {
-					return errResponse(CodeOpFailed, "decoding base child: %v", derr)
-				}
-
-				if _, seen := byName[de.Name]; seen || tombstoned[de.Name] {
-					continue
-				}
-
-				id, rerr := s.st.Register(a.ItemID, childJSON)
-				if rerr != nil {
-					return errResponse(CodeOpFailed, "registering %q: %v", de.Name, rerr)
-				}
-
-				byName[de.Name] = s.itemFromDirEntry(ctx, id, a.ItemID, de, childJSON)
-			}
-
-			if err := s.st.MarkEnumerated(a.ItemID, objID); err != nil {
-				return errResponse(CodeOpFailed, "marking %q enumerated: %v", a.ItemID, err)
-			}
-		}
+	if err != nil {
+		return errResponse(CodeOpFailed, "%v", err)
 	}
 
 	items := make([]Item, 0, len(byName))
@@ -707,6 +669,76 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	}
 
 	return okResponse(map[string]any{"items": items})
+}
+
+// registerBaseChildren gives every base-snapshot child of directory rec a
+// store record unless known (by name, nil = take it from Store.ChildrenOf)
+// already has it or it is tombstoned, so ChildrenOf then lists rec
+// completely. onNew, if set, sees each child registered. source says where
+// the listing came from for dir.enumerate's stats: "cache", "repo", or ""
+// when rec has no base snapshot.
+func (s *Session) registerBaseChildren(ctx context.Context, rec store.Record, known map[string]bool, onNew func(id string, de *snapshot.DirEntry, raw []byte)) (source string, err error) {
+	if rec.Base == nil {
+		return "", nil
+	}
+
+	baseDE, err := gokopiafp.DecodeDirEntry(rec.Base)
+	if err != nil {
+		return "", fmt.Errorf("decoding base directory: %w", err)
+	}
+
+	objID := baseDE.ObjectID.String()
+
+	// prompts/005-dir-enumerate-cache.md: if this directory's base children were
+	// already fully registered the last time it was listed at this exact
+	// ObjectID, ChildrenOf already has everything a fresh ReadDir would
+	// return — kopia is content-addressed, so an unchanged ObjectID
+	// guarantees an unchanged child list. Skipping the repo round trip is
+	// what makes a reconciliation replay of an already-known tree cheap
+	// instead of re-paying one live kopia read per directory.
+	if objID != "" && rec.EnumeratedObjectID == objID {
+		return "cache", nil
+	}
+
+	children, err := s.repo.ReadDir(ctx, rec.Base)
+	if err != nil {
+		return "repo", fmt.Errorf("reading base directory: %w", err)
+	}
+
+	if known == nil {
+		known = map[string]bool{}
+		for _, kid := range s.st.ChildrenOf(rec.ID) {
+			known[kid.Name] = true
+		}
+	}
+
+	tombstoned := s.st.TombstonesUnder(rec.ID)
+
+	for _, childJSON := range children {
+		de, err := gokopiafp.DecodeDirEntry(childJSON)
+		if err != nil {
+			return "repo", fmt.Errorf("decoding base child: %w", err)
+		}
+
+		if known[de.Name] || tombstoned[de.Name] {
+			continue
+		}
+
+		id, err := s.st.Register(rec.ID, childJSON)
+		if err != nil {
+			return "repo", fmt.Errorf("registering %q: %w", de.Name, err)
+		}
+
+		if onNew != nil {
+			onNew(id, de, childJSON)
+		}
+	}
+
+	if err := s.st.MarkEnumerated(rec.ID, objID); err != nil {
+		return "repo", fmt.Errorf("marking %q enumerated: %w", rec.ID, err)
+	}
+
+	return "repo", nil
 }
 
 // opHierarchyEvictable backs prompts/076's bulk-eviction custom action
@@ -882,52 +914,28 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		a.ModTime = time.Now()
 	}
 
+	switch a.Type {
+	case string(snapshot.EntryTypeDirectory), string(snapshot.EntryTypeFile):
+	case string(snapshot.EntryTypeSymlink):
+		if a.SymlinkTarget == "" {
+			return errResponse(CodeInvalidRequest, "item.create type %q needs symlinkTarget", a.Type)
+		}
+	default:
+		return errResponse(CodeInvalidRequest, "item.create type must be %q, %q, or %q",
+			snapshot.EntryTypeFile, snapshot.EntryTypeDirectory, snapshot.EntryTypeSymlink)
+	}
+
 	var (
 		id  string
 		err error
 	)
 
-	switch a.Type {
-	case string(snapshot.EntryTypeDirectory):
-		mode := os.FileMode(a.Mode)
-		if mode == 0 {
-			mode = 0o755
-		}
-
-		if a.ContentPath != "" {
-			// A directory with contents is a package: fileproviderd hands
-			// over a whole bundle at once (prompts/074, 2026-10-14).
-			id, err = s.createPackage(a.ParentID, a.Name, a.PackageType, a.ContentPath, mode, a.ModTime)
-			break
-		}
-
-		id, err = s.st.CreateDir(a.ParentID, a.Name, mode, a.ModTime)
-
-	case string(snapshot.EntryTypeFile):
-		mode := os.FileMode(a.Mode)
-		if mode == 0 {
-			mode = 0o644
-		}
-
-		f, oerr := os.Open(a.ContentPath)
-		if oerr != nil {
-			return errResponse(CodeOpFailed, "opening content %q: %v", a.ContentPath, oerr)
-		}
-
-		id, err = s.st.CreateFile(a.ParentID, a.Name, f, mode, a.ModTime)
-
-		f.Close() //nolint:errcheck
-
-	case string(snapshot.EntryTypeSymlink):
-		if a.SymlinkTarget == "" {
-			return errResponse(CodeInvalidRequest, "item.create type %q needs symlinkTarget", a.Type)
-		}
-
-		id, err = s.st.CreateSymlink(a.ParentID, a.Name, a.SymlinkTarget, a.ModTime)
-
-	default:
-		return errResponse(CodeInvalidRequest, "item.create type must be %q, %q, or %q",
-			snapshot.EntryTypeFile, snapshot.EntryTypeDirectory, snapshot.EntryTypeSymlink)
+	if a.Type == string(snapshot.EntryTypeDirectory) && a.ContentPath != "" {
+		// A directory with contents is a package: fileproviderd hands over
+		// a whole bundle at once (prompts/074, 2026-10-14).
+		id, err = s.createPackage(a.ParentID, a.Name, a.PackageType, a.ContentPath, os.FileMode(a.Mode), a.ModTime)
+	} else {
+		id, err = s.createEntry(a.ParentID, a.Name, a.Type, a.ContentPath, a.SymlinkTarget, os.FileMode(a.Mode), a.ModTime)
 	}
 
 	if err != nil {
@@ -976,6 +984,39 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	rec, _ := s.st.Get(id)
 
 	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+}
+
+// createEntry adds one file, directory or symlink named name under
+// parentID: the store side of item.create, shared with a package import
+// (package.go). A zero mode takes the type's default; contentPath is the
+// local file holding a file's bytes.
+func (s *Session) createEntry(parentID, name, typ, contentPath, symlinkTarget string, mode os.FileMode, modTime time.Time) (string, error) {
+	switch typ {
+	case string(snapshot.EntryTypeDirectory):
+		if mode == 0 {
+			mode = 0o755
+		}
+
+		return s.st.CreateDir(parentID, name, mode, modTime)
+
+	case string(snapshot.EntryTypeFile):
+		if mode == 0 {
+			mode = 0o644
+		}
+
+		f, err := os.Open(contentPath)
+		if err != nil {
+			return "", fmt.Errorf("opening content %q: %w", contentPath, err)
+		}
+		defer f.Close() //nolint:errcheck
+
+		return s.st.CreateFile(parentID, name, f, mode, modTime)
+
+	case string(snapshot.EntryTypeSymlink):
+		return s.st.CreateSymlink(parentID, name, symlinkTarget, modTime)
+	}
+
+	return "", fmt.Errorf("unknown entry type %q", typ)
 }
 
 func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte {

@@ -7,9 +7,15 @@ package session
 // directory, and the bundle's children are never created, enumerated or
 // fetched individually. The store keeps the bundle as an ordinary directory
 // tree (so snapshots stay browsable kopia directories) with
-// Record.PackageType set on its root; the code here imports a bundle into
-// that tree, replaces it on modify, writes it back out for fetchContents,
-// and keeps its descendants out of the working-set change feed.
+// Record.PackageType set on its root.
+//
+// Entry by entry, a package goes through the same code as any other item:
+// importTree creates each entry with createEntry (item.create's store
+// side), and materializeTree lists with registerBaseChildren (dir.enumerate's)
+// and reads bytes with readContent (kfp_read's). Only the wrapping is
+// package specific: the whole bundle in one call, all-or-nothing create,
+// wholesale replace on modify, the package mark, and keeping descendants
+// out of the working-set change feed.
 
 import (
 	"context"
@@ -37,7 +43,7 @@ const defaultPackageType = "com.apple.package"
 // the leftover empty directory is what turned the 2026-10-14 itemKindMismatch
 // into an endless already-exists loop.
 func (s *Session) createPackage(parentID, name, packageType, srcDir string, mode os.FileMode, modTime time.Time) (string, error) {
-	id, err := s.st.CreateDir(parentID, name, mode, modTime)
+	id, err := s.createEntry(parentID, name, string(snapshot.EntryTypeDirectory), "", "", mode, modTime)
 	if err != nil {
 		return "", err
 	}
@@ -67,7 +73,7 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 		return errors.Errorf("unknown item %q", itemID)
 	}
 
-	if err := s.registerBaseChildren(ctx, rec); err != nil {
+	if _, err := s.registerBaseChildren(ctx, rec, nil, nil); err != nil {
 		return err
 	}
 
@@ -118,95 +124,40 @@ func (s *Session) importTree(parentID, srcDir string) error {
 			return errors.Wrapf(err, "stat %q", p)
 		}
 
+		var typ, target string
+
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
-			target, err := os.Readlink(p)
-			if err != nil {
+			typ = string(snapshot.EntryTypeSymlink)
+
+			if target, err = os.Readlink(p); err != nil {
 				return errors.Wrapf(err, "readlink %q", p)
 			}
 
-			if _, err := s.st.CreateSymlink(parentID, e.Name(), target, info.ModTime()); err != nil {
-				return err
-			}
-
 		case info.IsDir():
-			id, err := s.st.CreateDir(parentID, e.Name(), info.Mode().Perm(), info.ModTime())
-			if err != nil {
-				return err
-			}
-
-			if err := s.importTree(id, p); err != nil {
-				return err
-			}
+			typ = string(snapshot.EntryTypeDirectory)
 
 		case info.Mode().IsRegular():
-			f, err := os.Open(p)
-			if err != nil {
-				return errors.Wrapf(err, "opening %q", p)
-			}
-
-			_, err = s.st.CreateFile(parentID, e.Name(), f, info.Mode().Perm(), info.ModTime())
-
-			f.Close() //nolint:errcheck
-
-			if err != nil {
-				return err
-			}
+			typ = string(snapshot.EntryTypeFile)
 
 		default:
 			log.Printf("[%s] package import: skipping %q (mode %v)", tag, p, info.Mode())
+			continue
+		}
+
+		id, err := s.createEntry(parentID, e.Name(), typ, p, target, info.Mode().Perm(), info.ModTime())
+		if err != nil {
+			return err
+		}
+
+		if typ == string(snapshot.EntryTypeDirectory) {
+			if err := s.importTree(id, p); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
-}
-
-// registerBaseChildren makes sure every base-snapshot child of directory rec
-// has a store record, so ChildrenOf lists the directory completely. Same
-// registration dir.enumerate does, including its EnumeratedObjectID cache.
-func (s *Session) registerBaseChildren(ctx context.Context, rec store.Record) error {
-	if rec.Base == nil {
-		return nil
-	}
-
-	baseDE, err := gokopiafp.DecodeDirEntry(rec.Base)
-	if err != nil {
-		return errors.Wrap(err, "decoding base directory")
-	}
-
-	objID := baseDE.ObjectID.String()
-	if objID != "" && rec.EnumeratedObjectID == objID {
-		return nil
-	}
-
-	children, err := s.repo.ReadDir(ctx, rec.Base)
-	if err != nil {
-		return errors.Wrap(err, "reading base directory")
-	}
-
-	known := map[string]bool{}
-	for _, kid := range s.st.ChildrenOf(rec.ID) {
-		known[kid.Name] = true
-	}
-
-	tombstoned := s.st.TombstonesUnder(rec.ID)
-
-	for _, childJSON := range children {
-		de, err := gokopiafp.DecodeDirEntry(childJSON)
-		if err != nil {
-			return errors.Wrap(err, "decoding base child")
-		}
-
-		if known[de.Name] || tombstoned[de.Name] {
-			continue
-		}
-
-		if _, err := s.st.Register(rec.ID, childJSON); err != nil {
-			return errors.Wrapf(err, "registering %q", de.Name)
-		}
-	}
-
-	return s.st.MarkEnumerated(rec.ID, objID)
 }
 
 // materializeTree writes directory itemID's whole subtree into destDir
@@ -225,7 +176,7 @@ func (s *Session) materializeTree(ctx context.Context, itemID, destDir string) e
 		return errors.Wrap(err, "creating destination")
 	}
 
-	if err := s.registerBaseChildren(ctx, rec); err != nil {
+	if _, err := s.registerBaseChildren(ctx, rec, nil, nil); err != nil {
 		return err
 	}
 
@@ -267,6 +218,10 @@ func (s *Session) materializeTree(ctx context.Context, itemID, destDir string) e
 	return nil
 }
 
+// materializeFile writes file rec to path through readContent, the kfp_read
+// path. Deliberately not the prefetch cache that a single-file fetchContents
+// uses: that cache holds only prefetch.DefaultMaxFiles files, and a large
+// package would evict everything else in it.
 func (s *Session) materializeFile(rec *store.Record, path string) error {
 	mode := os.FileMode(0o644)
 	if rec.Mode != 0 {
