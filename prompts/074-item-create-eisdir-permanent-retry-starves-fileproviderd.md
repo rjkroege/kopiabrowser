@@ -5,13 +5,46 @@ status: in-progress
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-10-28
+updated: 2026-10-30
 tags: [fileprovider, storm, item-create, eisdir, wharf, reconciliation, package]
 ---
 
-## Resume here (2026-10-28)
+## Resume here (2026-10-30)
 
-**Where 074 stands.**
+**2026-10-30: review and refactor.** The user reviewed `session/package.go`:
+materializing a package is "fetch whole directory", and package support
+should reuse the existing read/write paths instead of repeating them. They
+did not. package.go had its own copy of dir.enumerate's base-child
+registration and of item.create's per-type create. Commit c683ea4f moves
+both into `ops.go` (`registerBaseChildren`, `createEntry`), used by
+dir.enumerate, item.create and the package code alike. package.go now holds
+only what is package specific: the recursion, all-or-nothing create,
+wholesale replace, the package mark and change-feed suppression. Package
+file bytes still go through `readContent` (the kfp_read path), not the
+prefetch cache: the cache holds 64 files and a large package would push out
+everything else.
+- The rest of the duplication, our own `materializeTree` walk, goes away in
+  prompts/113 (part of 112, branch `112-adopt-kopia-fork-with-xattrs`): use
+  the fork's `restore.Entry` + `FilesystemOutput`, which also writes back
+  xattrs, flags and birth time.
+- Tests on c683ea4f: `go test -count=1 ./...` passes, and so does
+  `go test -race -count=1 ./session/` after `tools/rmrepo.sh &&
+  tools/mkrepo.sh`. Without that rebuild it fails
+  `TestPollDetectsManifestChanges` (5 manifests, want 3), because the Swift
+  tests add snapshots to the shared fixture. `make test-swift`: one
+  failure, `EnumeratorTests.testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`
+  (`workingSet.changes: +0 -0` for 10 new directories). It fails the same
+  way on `main` (13b8354c) and on c9fe55d7, so it is not caused by 074. It
+  needs its own issue.
+- Built with `make release` from c683ea4f (with this doc edit
+  uncommitted, hence `-dirty`). The app in `dist/export` is notarized and
+  stapled. Only the `.dmg` signing failed, on the duplicate Developer ID
+  identity. pluginkit chose `dist/KopiaBrowser.xcarchive/.../Provider.appex`
+  this time, not ArchiveIntermediates. That copy was unregistered and
+  `dist/export` re-registered. It is now the only registered copy, and
+  pluginkit shows it. Nothing is mounted. The next mount runs this build.
+
+**Where 074 stands (2026-10-28).**
 - Deployed and live-tested 2026-10-15, release `b4dc84d2` from
   `dist/export`. This branch holds 03cd53a8 (packages stored whole),
   64e62ff5 (packages evictable through `.downloadLazily`) and b4dc84d2
@@ -73,8 +106,9 @@ through the store, the FFI and the Swift item. For 074 this means:
    `attrs`). Release builds log nothing from Go (prompts/109), so watch
    fileproviderd instead: `/usr/bin/log stream --predicate 'process ==
    "fileproviderd"' | grep -E 'create-item|update-item|pkg|itemKindMismatch'`.
-4. If 074 is not merged yet: get the user's review of this branch and merge
-   it. Then work on prompts/112.
+4. If 074 is not merged yet: the user reviewed it 2026-10-30 (see above);
+   merge it once they agree. Then rebase 112 onto main and work on 112
+   (Task 7 through prompts/113).
 5. Once 112 is deployed, finish 074's live checks in `making`:
    - Clone a repo with old-style `.nib`s into a scratch folder in
      `_drafts`; every `.nib` create ✅ as `pkg`.
