@@ -142,6 +142,13 @@ func createPackageItem(t *testing.T, m *Manager, handle uint64, bundle string) I
 func materialize(t *testing.T, m *Manager, handle uint64, itemID string) map[string]string {
 	t.Helper()
 
+	return readTree(t, materializeTo(t, m, handle, itemID))
+}
+
+// materializeTo runs package.materialize into a fresh directory and returns it.
+func materializeTo(t *testing.T, m *Manager, handle uint64, itemID string) string {
+	t.Helper()
+
 	dest := filepath.Join(t.TempDir(), "out.nib")
 
 	call(t, m, map[string]any{
@@ -149,7 +156,7 @@ func materialize(t *testing.T, m *Manager, handle uint64, itemID string) map[str
 		"args": map[string]any{"itemID": itemID, "destPath": dest},
 	})
 
-	return readTree(t, dest)
+	return dest
 }
 
 func TestPackageCreateStoresBundleAndReportsPackage(t *testing.T) {
@@ -249,6 +256,56 @@ func TestPackageModifyReplacesContentsAndBumpsVersion(t *testing.T) {
 	}
 
 	sameTree(t, materialize(t, m, handle, it.ID), wantTree(edited))
+}
+
+// After a snapshot the package is base-backed: a modify tombstones the base
+// children and creates dirty ones in their place. Materializing must merge
+// the two the way a snapshot would, and keep modes and mtimes.
+func TestPackageMaterializeMergesSnapshotAndLocalEdits(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "seed", s.rec); err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	it := createPackageItem(t, m, handle, writeBundle(t, nibFiles))
+
+	s.doSnapshot("manual")
+
+	edited := map[string]string{
+		"classes.nib":      "classes v2\n",
+		"keyedobjects.nib": "keyed objects v1\n",
+		"tool.sh":          "#!/bin/sh\n",
+	}
+	bundle := writeBundle(t, edited)
+	mtime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	if err := os.Chmod(filepath.Join(bundle, "tool.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chtimes(filepath.Join(bundle, "classes.nib"), mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+
+	call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": it.ID, "contentPath": bundle},
+	})
+
+	dest := materializeTo(t, m, handle, it.ID)
+	sameTree(t, readTree(t, dest), wantTree(edited))
+
+	if fi, err := os.Stat(filepath.Join(dest, "tool.sh")); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("tool.sh mode = %v (err %v), want 0755", fi.Mode().Perm(), err)
+	}
+
+	if fi, err := os.Stat(filepath.Join(dest, "classes.nib")); err != nil || !fi.ModTime().Equal(mtime) {
+		t.Errorf("classes.nib mtime = %v (err %v), want %v", fi.ModTime(), err, mtime)
+	}
 }
 
 func TestPackageCreateRollsBackOnFailure(t *testing.T) {

@@ -333,6 +333,12 @@ func (f *fakeRepo) Close(context.Context) error   { return nil }
 // tree, appends a manifest, and commits the fresh DirEntries back into the store
 // exactly as the real path does (dirty→clean, tombstones released) via
 // st.CommitSnapshot.
+// Materialize is not modeled: the package tests run against the real
+// fixture repository.
+func (f *fakeRepo) Materialize(_ context.Context, _ *store.Store, id, _ string) error {
+	return fmt.Errorf("fakeRepo: Materialize(%q) not modeled", id)
+}
+
 func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, trigger string, _ *stats.Recorder) (gokopiafp.SnapshotResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

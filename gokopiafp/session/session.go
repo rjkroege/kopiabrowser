@@ -79,6 +79,7 @@ type repoBackend interface {
 	LatestSnapshot(ctx context.Context, source string) (gokopiafp.ManifestInfo, error)
 	Refresh(ctx context.Context) error
 	CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (gokopiafp.SnapshotResult, error)
+	Materialize(ctx context.Context, st *store.Store, id, destDir string) error
 	Close(ctx context.Context) error
 }
 

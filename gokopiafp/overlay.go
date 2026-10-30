@@ -91,45 +91,14 @@ func SweepStaging(st *store.Store) error {
 // local edit during the upload can't corrupt it. The returned counters are live
 // during the upload; the caller removes OverlayResult.StageDir afterwards.
 func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayResult, error) {
-	ov := &overlay{
-		rep:       rep,
-		st:        st,
-		counters:  &OverlayCounters{},
-		dirtyDirs: map[string]bool{},
-		frozen:    map[string]frozenContent{},
-		captured:  map[string]uint64{},
-	}
-
+	ov := newOverlay(rep, st)
 	stageBase := filepath.Join(stagingRoot(st), fmt.Sprintf("%d", time.Now().UnixNano()))
 
-	// O(delta): walk upward from each modification, marking ancestors dirty
-	// with point lookups — never a full store scan — and freeze dirty file
-	// content along the way.
-	for _, rec := range st.ModifiedRecords() {
-		for pid := rec.ParentID; ; {
-			if ov.dirtyDirs[pid] {
-				break
-			}
-
-			ov.dirtyDirs[pid] = true
-
-			p, ok := st.Get(pid)
-			if !ok || pid == store.RootID {
-				break
-			}
-
-			pid = p.ParentID
-		}
-
-		if rec.Type == string(snapshot.EntryTypeDirectory) && !rec.Tombstone {
-			ov.dirtyDirs[rec.ID] = true
-		}
-
-		if rec.Type == string(snapshot.EntryTypeFile) && rec.Dirty && rec.ContentFile != "" {
-			if err := ov.freezeContent(stageBase, rec); err != nil {
-				return nil, nil, err
-			}
-		}
+	err := ov.markModified(func(rec store.Record) error {
+		return ov.freezeContent(stageBase, rec)
+	})
+	if err != nil {
+		return nil, nil, err
 	}
 
 	root, ok := st.Get(store.RootID)
@@ -144,6 +113,70 @@ func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayR
 
 	return &overlayDir{ov: ov, rec: root, baseDE: rootDE},
 		&OverlayResult{Counters: ov.counters, Captured: ov.captured, StageDir: ov.stageDir}, nil
+}
+
+// OverlayEntry returns item id's subtree as the overlay presents it: the
+// same merged base + store view a snapshot uploads, here for reading
+// (Repo.Materialize). It freezes nothing, so a local edit racing the read
+// can be seen half-applied; the caller fails and fileproviderd retries.
+func OverlayEntry(rep repo.Repository, st *store.Store, id string) (fs.Entry, error) {
+	ov := newOverlay(rep, st)
+
+	if err := ov.markModified(nil); err != nil {
+		return nil, err
+	}
+
+	rec, ok := st.Get(id)
+	if !ok || rec.Tombstone {
+		return nil, errors.Errorf("unknown item %q", id)
+	}
+
+	return ov.entryForRecord(rec)
+}
+
+func newOverlay(rep repo.Repository, st *store.Store) *overlay {
+	return &overlay{
+		rep:       rep,
+		st:        st,
+		counters:  &OverlayCounters{},
+		dirtyDirs: map[string]bool{},
+		frozen:    map[string]frozenContent{},
+		captured:  map[string]uint64{},
+	}
+}
+
+// markModified marks every directory with a modification beneath it dirty.
+// O(delta): it walks upward from each modification with point lookups —
+// never a full store scan. freeze, if set, is called for each dirty file.
+func (ov *overlay) markModified(freeze func(rec store.Record) error) error {
+	for _, rec := range ov.st.ModifiedRecords() {
+		for pid := rec.ParentID; ; {
+			if ov.dirtyDirs[pid] {
+				break
+			}
+
+			ov.dirtyDirs[pid] = true
+
+			p, ok := ov.st.Get(pid)
+			if !ok || pid == store.RootID {
+				break
+			}
+
+			pid = p.ParentID
+		}
+
+		if rec.Type == string(snapshot.EntryTypeDirectory) && !rec.Tombstone {
+			ov.dirtyDirs[rec.ID] = true
+		}
+
+		if freeze != nil && rec.Type == string(snapshot.EntryTypeFile) && rec.Dirty && rec.ContentFile != "" {
+			if err := freeze(rec); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
 }
 
 // freezeContent hard-links rec's delta content into the staging dir (creating it

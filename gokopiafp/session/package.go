@@ -11,11 +11,11 @@ package session
 //
 // Entry by entry, a package goes through the same code as any other item:
 // importTree creates each entry with createEntry (item.create's store
-// side), and materializeTree lists with registerBaseChildren (dir.enumerate's)
-// and reads bytes with readContent (kfp_read's). Only the wrapping is
-// package specific: the whole bundle in one call, all-or-nothing create,
-// wholesale replace on modify, the package mark, and keeping descendants
-// out of the working-set change feed.
+// side), and package.materialize hands the package's overlay subtree (the
+// view a snapshot uploads) to kopia's own restore (Repo.Materialize,
+// prompts/113). Only the wrapping is package specific: the whole bundle in
+// one call, all-or-nothing create, wholesale replace on modify, the package
+// mark, and keeping descendants out of the working-set change feed.
 
 import (
 	"context"
@@ -28,7 +28,6 @@ import (
 	"github.com/kopia/kopia/snapshot"
 	"github.com/pkg/errors"
 
-	"github.com/rjkroege/kopiabrowser/gokopiafp"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
@@ -160,105 +159,6 @@ func (s *Session) importTree(parentID, srcDir string) error {
 	return nil
 }
 
-// materializeTree writes directory itemID's whole subtree into destDir
-// (created if missing) — fetchContents for a package.
-func (s *Session) materializeTree(ctx context.Context, itemID, destDir string) error {
-	rec, ok := s.st.Get(itemID)
-	if !ok || rec.Tombstone {
-		return errors.Errorf("unknown item %q", itemID)
-	}
-
-	if rec.Type != string(snapshot.EntryTypeDirectory) {
-		return errors.Errorf("item %q is not a directory", itemID)
-	}
-
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return errors.Wrap(err, "creating destination")
-	}
-
-	if _, err := s.registerBaseChildren(ctx, rec, nil, nil); err != nil {
-		return err
-	}
-
-	for _, kid := range s.st.ChildrenOf(itemID) {
-		if kid.Tombstone {
-			continue
-		}
-
-		it := s.itemFromRecordLive(ctx, kid)
-		p := filepath.Join(destDir, kid.Name)
-
-		switch kid.Type {
-		case string(snapshot.EntryTypeDirectory):
-			if err := s.materializeTree(ctx, kid.ID, p); err != nil {
-				return err
-			}
-
-		case string(snapshot.EntryTypeSymlink):
-			if err := os.Symlink(it.SymlinkTarget, p); err != nil {
-				return errors.Wrapf(err, "symlink %q", p)
-			}
-
-			continue // Chtimes would follow the link
-
-		case string(snapshot.EntryTypeFile):
-			if err := s.materializeFile(&kid, p); err != nil {
-				return err
-			}
-
-		default:
-			continue
-		}
-
-		if err := os.Chtimes(p, it.ModTime, it.ModTime); err != nil {
-			return errors.Wrapf(err, "setting times on %q", p)
-		}
-	}
-
-	return nil
-}
-
-// materializeFile writes file rec to path through readContent, the kfp_read
-// path. Deliberately not the prefetch cache that a single-file fetchContents
-// uses: that cache holds only prefetch.DefaultMaxFiles files, and a large
-// package would evict everything else in it.
-func (s *Session) materializeFile(rec *store.Record, path string) error {
-	mode := os.FileMode(0o644)
-	if rec.Mode != 0 {
-		mode = os.FileMode(rec.Mode).Perm()
-	} else if de, err := gokopiafp.DecodeDirEntry(rec.Base); rec.Base != nil && err == nil {
-		mode = os.FileMode(de.Permissions).Perm()
-	}
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return errors.Wrapf(err, "creating %q", path)
-	}
-
-	buf := make([]byte, 1<<20)
-
-	for off := int64(0); ; {
-		n := s.readContent(rec, off, buf)
-		if n < 0 {
-			f.Close() //nolint:errcheck
-			return errors.Errorf("reading %q: code %d", rec.Name, n)
-		}
-
-		if n == 0 {
-			break
-		}
-
-		if _, err := f.Write(buf[:n]); err != nil {
-			f.Close() //nolint:errcheck
-			return errors.Wrapf(err, "writing %q", path)
-		}
-
-		off += n
-	}
-
-	return f.Close()
-}
-
 // packageRootOf returns the ID of the package that itemID lies inside, if
 // any. Walks the parent chain; packages are rare and shallow so no cache.
 func (s *Session) packageRootOf(itemID string) (string, bool) {
@@ -288,12 +188,15 @@ func (s *Session) opPackageMaterialize(ctx context.Context, args json.RawMessage
 		return errResponse(CodeInvalidRequest, "package.materialize needs itemID, destPath")
 	}
 
-	if err := s.materializeTree(ctx, a.ItemID, a.DestPath); err != nil {
+	rec, ok := s.st.Get(a.ItemID)
+	if !ok || rec.Tombstone || rec.Type != string(snapshot.EntryTypeDirectory) {
+		return errResponse(CodeNotFound, "no directory item %q", a.ItemID)
+	}
+
+	if err := s.repo.Materialize(ctx, s.st, a.ItemID, a.DestPath); err != nil {
 		log.Printf("[%s] package.materialize failed: id=%q: %v", tag, a.ItemID, err)
 		return errResponse(CodeOpFailed, "materializing package: %v", err)
 	}
-
-	rec, _ := s.st.Get(a.ItemID)
 
 	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
 }
