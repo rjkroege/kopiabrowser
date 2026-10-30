@@ -399,6 +399,24 @@ fixture.
     `session.TestPackageXattrsAndMarkSurviveSnapshotAndRemount` (import,
     whole-set replace, snapshot, materialize, then a fresh store on the same
     source).
-- Still to do: the full `go test ./...` on this branch's fixture (needs
-  `tools/rmrepo.sh && tools/mkrepo.sh` from this branch), `make test-swift`,
-  release and deploy, Task 9 live, Task 10.
+- **Tests (43ccc667), on this branch's fixture:** `go test -count=1 ./...`
+  passes. `make test-swift`: the Swift side of 112 built and ran for the
+  first time, and all 7 `ItemMetadataTests` pass. The only failure is the
+  known one from main (prompts/114). Two rebase fallouts were fixed:
+  - the fixture's test xattr was `org.liqui.kopiabrowser.test`, inside the
+    now-private namespace, so it moved to `org.example.fixture`;
+  - `FFIItem.packageType` (074) needed a nil default for 112's memberwise
+    inits.
+- **Released and deployed:** `make release` from 43ccc667, notarized and
+  stapled in `dist/export`. The `.dmg` signing failed on the duplicate
+  Developer ID as usual. pluginkit chose ArchiveIntermediates; that was
+  unregistered, so `dist/export` is the only copy. The framework contains
+  af456a9b's strings.
+- **Not yet:** Task 9 live. The user's Provider shutdown removed `making`
+  (App Group `domains` was `[]`), so it has to be added again first. Then
+  Task 10.
+- **Separate finding (prompts/115, sub-agent):** the 164 `.git/objects`
+  files of a `git clone` from a bare repo on the same mount never reached
+  the store. The snapshot has empty `objects/xx/` directories. The likely
+  cause is git hard-linking objects and fileproviderd not creating items
+  for new hard links (inferred). This needs its own issue.
