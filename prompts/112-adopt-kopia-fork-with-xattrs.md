@@ -1,7 +1,7 @@
 ---
 id: 112
 title: "Use the rjkroege/kopia fork as a module, drop the vendored kopia/, and round-trip item metadata (xattrs, Finder tags, package marks, permissions) through the mount"
-status: in-progress
+status: done
 priority: high
 type: feature
 created: 2026-10-28
