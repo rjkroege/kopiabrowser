@@ -23,10 +23,28 @@ wholesale replace, the package mark and change-feed suppression. Package
 file bytes still go through `readContent` (the kfp_read path), not the
 prefetch cache: the cache holds 64 files and a large package would push out
 everything else.
-- The rest of the duplication, our own `materializeTree` walk, goes away in
-  prompts/113 (part of 112, branch `112-adopt-kopia-fork-with-xattrs`): use
-  the fork's `restore.Entry` + `FilesystemOutput`, which also writes back
-  xattrs, flags and birth time.
+- The user then asked why package.go was still 299 lines: the two tree
+  walks were still ours. The materialize half of prompts/113 moved onto this
+  branch. `package.materialize` now calls `Repo.Materialize`
+  (`gokopiafp/materialize.go`). That builds the package's subtree with
+  `OverlayEntry`, the same merged base + store view a snapshot uploads, and
+  hands it to the vendored kopia's `restore.Entry` + `FilesystemOutput`
+  (`SkipOwners`). `materializeTree` and `materializeFile` are gone, and
+  package.go is 202 lines.
+  - `RestoreDirEntryAtDepth` must be `math.MaxInt32`. At 0, kopia writes
+    everything below the top level as shallow placeholders; tests confirm
+    this fails.
+  - `OverlayEntry` marks dirty directories (the O(delta) walk, split out of
+    `BuildOverlay` as `markModified`) but freezes nothing. A local edit
+    racing a fetch can fail the fetch, and fileproviderd retries. A
+    materialize no longer pays for hard-linking dirty files anywhere in the
+    store.
+  - New test `TestPackageMaterializeMergesSnapshotAndLocalEdits`: a modify
+    after a snapshot (base children tombstoned, dirty ones added), checking
+    the tree, a `0755` mode and an mtime.
+  - The vendored kopia restores mode, mtime and symlinks. xattrs, flags and
+    birth time come with the fork, once 112 is rebased onto this branch.
+    Only the private package-mark xattr filter is left in 113.
 - Tests on c683ea4f: `go test -count=1 ./...` passes, and so does
   `go test -race -count=1 ./session/` after `tools/rmrepo.sh &&
   tools/mkrepo.sh`. Without that rebuild it fails
