@@ -373,17 +373,7 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 // wherever a forget is triggered by an upstream change rather than a local
 // delete/rename: forgetting such a subtree would lose the edit permanently.
 func subtreeHasDirtyContent(st *store.Store, id string) bool {
-	if rec, ok := st.Get(id); ok && rec.Dirty {
-		return true
-	}
-
-	for _, c := range st.ChildrenOf(id) {
-		if subtreeHasDirtyContent(st, c.ID) {
-			return true
-		}
-	}
-
-	return false
+	return st.SubtreeDirty(id)
 }
 
 // forgetSubtree removes a registered subtree bottom-up, recording every ID.

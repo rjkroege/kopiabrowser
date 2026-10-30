@@ -822,8 +822,8 @@ func (s *Session) registerBaseChildren(ctx context.Context, rec store.Record, kn
 // possibly have downloaded content, and ChildrenOf only sees registered
 // records anyway. Directories and symlinks are walked (directories, to
 // recurse into) but never appear in either result list — only plain files
-// declare NSFileProviderContentPolicy.downloadLazily (Item.contentPolicy),
-// so only they're individually evictable.
+// and packages declare NSFileProviderContentPolicy.downloadLazily
+// (Item.contentPolicy), so only they're individually evictable.
 //
 // Dirty files are pre-filtered into skippedDirty rather than candidates —
 // matching EvictionSafetyTests.swift's isUploaded=false eviction-exclusion
@@ -832,6 +832,13 @@ func (s *Session) registerBaseChildren(ctx context.Context, rec store.Record, kn
 // a replacement for that OS-level check: a bug here would still leave the
 // OS's own refusal as the last line of defense against evicting
 // un-snapshotted content.
+//
+// Packages (prompts/115). fileproviderd knows a package (a directory with
+// Record.PackageType set, prompts/074) as ONE evictable item and never sees
+// what is inside it. So a package root is itself a candidate, or goes in
+// skippedDirty if anything under it is dirty, and the walk never descends
+// into it: evictItem on a file inside a package succeeds and does nothing.
+// Invoked on an item inside a package, the action applies to the package.
 func (s *Session) opHierarchyEvictable(args json.RawMessage) []byte {
 	var a itemIDArgs
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -843,45 +850,60 @@ func (s *Session) opHierarchyEvictable(args json.RawMessage) []byte {
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
 	}
 
+	if pkgID, inside := s.packageRootOf(a.ItemID); inside {
+		if rec, ok = s.st.Get(pkgID); !ok || rec.Tombstone {
+			return errResponse(CodeNotFound, "no package %q", pkgID)
+		}
+	}
+
 	candidates := []string{}
 	skippedDirty := []string{}
 
-	classify := func(rec store.Record) {
-		if rec.Type != string(snapshot.EntryTypeFile) {
-			return
+	// classify sorts one record into a bucket and reports whether the walk
+	// should descend into it.
+	classify := func(rec store.Record) (descend bool) {
+		var dirty bool
+
+		switch {
+		case rec.Type == string(snapshot.EntryTypeDirectory) && rec.PackageType != "":
+			dirty = s.st.SubtreeDirty(rec.ID)
+		case rec.Type == string(snapshot.EntryTypeDirectory):
+			return true
+		case rec.Type == string(snapshot.EntryTypeFile):
+			dirty = rec.Dirty
+		default:
+			return false
 		}
 
-		if rec.Dirty {
+		if dirty {
 			skippedDirty = append(skippedDirty, rec.ID)
 		} else {
 			candidates = append(candidates, rec.ID)
 		}
+
+		return false
 	}
 
-	if rec.Type == string(snapshot.EntryTypeDirectory) {
-		// A directory itself has no content to evict (Item.contentPolicy
-		// keeps .inherited for anything but "f") — walk its descendants
-		// only, using an explicit worklist rather than recursion so this
-		// doesn't depend on real directory trees staying shallow.
-		work := []string{a.ItemID}
+	// An ordinary directory itself has no content to evict (Item.contentPolicy
+	// keeps .inherited for it) — walk its descendants only, using an explicit
+	// worklist rather than recursion so this doesn't depend on real directory
+	// trees staying shallow. A file, symlink or package target has no
+	// descendants to walk: classify the target itself, matching the custom
+	// action's TRUEPREDICATE activation rule degenerating to "evict this one
+	// item".
+	if classify(rec) {
+		work := []string{rec.ID}
 
 		for len(work) > 0 {
 			id := work[len(work)-1]
 			work = work[:len(work)-1]
 
 			for _, kid := range s.st.ChildrenOf(id) {
-				classify(kid)
-
-				if kid.Type == string(snapshot.EntryTypeDirectory) {
+				if classify(kid) {
 					work = append(work, kid.ID)
 				}
 			}
 		}
-	} else {
-		// A plain file (or symlink) target has no descendants — classify
-		// the target itself, matching the custom action's TRUEPREDICATE
-		// activation rule degenerating to "evict this one file".
-		classify(rec)
 	}
 
 	return okResponse(map[string]any{

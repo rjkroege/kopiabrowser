@@ -1712,6 +1712,36 @@ func (s *Store) ChildrenOf(parentID string) []Record {
 	return out
 }
 
+// SubtreeDirty reports whether itemID, or any live record registered under
+// it, is Dirty: Created or content-modified, with local bytes that have not
+// reached the repository yet. Tombstones are not counted. Cost is
+// O(registered descendants).
+func (s *Store) SubtreeDirty(itemID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.subtreeDirtyLocked(itemID)
+}
+
+func (s *Store) subtreeDirtyLocked(itemID string) bool {
+	rec, ok := s.getLocked(itemID)
+	if !ok || rec.Tombstone {
+		return false
+	}
+
+	if rec.Dirty {
+		return true
+	}
+
+	for _, childID := range s.childrenOfLocked(itemID) {
+		if s.subtreeDirtyLocked(childID) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // ModifiedRecords returns copies of every record that changes the base
 // snapshot. Cost is O(delta), not O(store).
 func (s *Store) ModifiedRecords() []Record {

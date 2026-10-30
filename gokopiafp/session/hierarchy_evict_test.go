@@ -213,3 +213,129 @@ func TestPrefetchEvictIgnoresUnknownItemIDs(t *testing.T) {
 		"args": map[string]any{"itemIDs": []string{"never-touched-1", "never-touched-2"}},
 	})
 }
+
+// createPackageIn creates a nib package under parentID (prompts/074).
+func createPackageIn(t *testing.T, m *Manager, handle uint64, parentID string) Item {
+	t.Helper()
+
+	return decodeItem(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{
+			"parentID": parentID, "name": "MainMenu.nib", "type": "d",
+			"contentPath": writeBundle(t, nibFiles), "packageType": nibType,
+		},
+	}))
+}
+
+// packageDescendants lists every live record under a package, at any depth.
+func packageDescendants(t *testing.T, s *Session, pkgID string) []string {
+	t.Helper()
+
+	var out []string
+
+	work := []string{pkgID}
+	for len(work) > 0 {
+		id := work[len(work)-1]
+		work = work[:len(work)-1]
+
+		for _, kid := range s.st.ChildrenOf(id) {
+			out = append(out, kid.ID)
+			work = append(work, kid.ID)
+		}
+	}
+
+	if len(out) == 0 {
+		t.Fatal("package has no stored descendants — fixture assumption broken")
+	}
+
+	return out
+}
+
+// TestHierarchyEvictablePackageIsOneItem pins prompts/115 problem 1, found
+// live 2026-10-30: a whole-clone Remove Download "evicted" the 9 files
+// inside three .nib packages (fileproviderd does not know them, so
+// evictItem did nothing) and never offered the packages themselves. A
+// package root is one candidate, and nothing inside it is listed.
+func TestHierarchyEvictablePackageIsOneItem(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	top := createDir(t, m, handle, "root", "clone")
+	plain := createFile(t, m, handle, top.ID, "README", "plain file\n")
+	sub := createDir(t, m, handle, top.ID, "English.lproj")
+	pkg := createPackageIn(t, m, handle, sub.ID)
+
+	if id := forceSnapshot(t, m, handle); id == "" {
+		t.Fatal("snapshot did not complete")
+	}
+
+	inside := packageDescendants(t, s, pkg.ID)
+
+	got := hierarchyEvictable(t, m, handle, top.ID)
+
+	if len(got.Candidates) != 2 || !containsID(got.Candidates, plain.ID) || !containsID(got.Candidates, pkg.ID) {
+		t.Errorf("candidates = %v, want exactly [%s %s] (plain file and package root)", got.Candidates, plain.ID, pkg.ID)
+	}
+
+	if len(got.SkippedDirty) != 0 {
+		t.Errorf("skippedDirty = %v, want none", got.SkippedDirty)
+	}
+
+	for _, id := range inside {
+		if containsID(got.Candidates, id) || containsID(got.SkippedDirty, id) {
+			t.Errorf("item %s inside the package was listed: %+v", id, got)
+		}
+	}
+
+	// Invoked on the package itself, or on anything inside it, the action
+	// applies to the package.
+	for _, target := range append([]string{pkg.ID}, inside...) {
+		got := hierarchyEvictable(t, m, handle, target)
+		if len(got.Candidates) != 1 || got.Candidates[0] != pkg.ID || len(got.SkippedDirty) != 0 {
+			t.Errorf("target %s: got %+v, want candidates=[%s]", target, got, pkg.ID)
+		}
+	}
+}
+
+// TestHierarchyEvictableDirtyPackageSkipped: a package with un-snapshotted
+// content anywhere inside it goes in skippedDirty, as one item.
+func TestHierarchyEvictableDirtyPackageSkipped(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	top := createDir(t, m, handle, "root", "clone")
+
+	// Never snapshotted: the whole package is dirty.
+	pkg := createPackageIn(t, m, handle, top.ID)
+
+	got := hierarchyEvictable(t, m, handle, top.ID)
+	if len(got.SkippedDirty) != 1 || got.SkippedDirty[0] != pkg.ID || len(got.Candidates) != 0 {
+		t.Errorf("new package: got %+v, want skippedDirty=[%s] only", got, pkg.ID)
+	}
+
+	if id := forceSnapshot(t, m, handle); id == "" {
+		t.Fatal("snapshot did not complete")
+	}
+
+	// Snapshotted, then edited inside: the root record itself is clean, but
+	// a file under it is not.
+	call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{
+			"itemID": pkg.ID, "contentPath": writeBundle(t, map[string]string{"classes.nib": "classes v2\n"}),
+		},
+	})
+
+	if rec, _ := s.st.Get(pkg.ID); rec.Dirty {
+		t.Fatal("package root is dirty itself — test no longer exercises a dirty descendant")
+	}
+
+	got = hierarchyEvictable(t, m, handle, top.ID)
+	if len(got.SkippedDirty) != 1 || got.SkippedDirty[0] != pkg.ID || len(got.Candidates) != 0 {
+		t.Errorf("edited package: got %+v, want skippedDirty=[%s] only", got, pkg.ID)
+	}
+}
