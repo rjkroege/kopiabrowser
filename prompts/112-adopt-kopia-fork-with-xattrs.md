@@ -420,3 +420,39 @@ fixture.
   the store. The snapshot has empty `objects/xx/` directories. The likely
   cause is git hard-linking objects and fileproviderd not creating items
   for new hard links (inferred). This needs its own issue.
+
+## Task 9 live, 2026-10-31 (release 43ccc667, domain `making`)
+
+Clone `_drafts/supragenius-hybrid-74d`, made with `git clone --no-hardlinks`.
+- **Clone stored completely:** snapshot `k47215759…` added 232 files,
+  `.git/objects` included. That supports the hard-link explanation for the
+  2026-10-30 gap (prompts/115).
+- **Packages:** the three `.nib`s were created as `pkg`. In the snapshot
+  each carries `com.apple.FinderInfo` (32 B) and
+  `org.liqui.kopiabrowser.packageType` (35 B). The mark is not visible on
+  the mount; FinderInfo there has the bundle bit (0x20 at byte 8).
+- **Package xattrs, round trip:** `ditto MainMenu.nib Task9Copy.nib` with
+  `org.example.task9` on `classes.nib`. The snapshot has it on
+  `Task9Copy.nib/classes.nib` (17 B). After Remove Download, the re-read
+  materialized it from dataless: contents byte-identical, the xattr back,
+  no private mark. `com.apple.quarantine` was on every file (expected:
+  prompts/115's strip is not on this branch).
+- **Permissions (111):** `chmod 755 BlotApp.h` arrived as `modifyItem
+  fields=256`; it was stored as `0744` and shown as `0755` on the mount
+  (fileproviderd fills in group/other). Filed as prompts/117.
+- **Which xattr changes fileproviderd reports** (measured):
+
+  | change | plain file | file inside a package |
+  |---|---|---|
+  | Finder tag via `NSURL` `tagNamesKey` | reported in 3 s: `modifyItem fields=16`, `tagData=true tagBytes=408`, stored as `com.apple.metadata:_kMDItemUserTags` | no event in 75 s |
+  | custom xattr `org.example.*` | no event in 50 s | no event |
+
+  Outside packages, only syncable xattrs are reported (as the SDK header
+  says). Inside a package, nothing is reported: such xattrs are captured
+  only when the package is created or its contents change (`importTree`
+  reads them from disk). Not tried yet: the Info.plist key
+  `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`, and the `#S`
+  sync suffix on an xattr name.
+- **Still to do:** the remount check (prompts/110): unmount and remount
+  `making`, the `.nib`s must come back as packages, then evict and re-open.
+  Then Task 10.
