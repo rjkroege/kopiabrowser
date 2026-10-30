@@ -5,7 +5,7 @@ status: in-progress
 priority: high
 type: feature
 created: 2026-10-28
-updated: 2026-10-29
+updated: 2026-10-30
 tags: [kopia, fork, xattr, finder-tags, package, permissions, eviction, fidelity, build]
 ---
 
@@ -190,12 +190,12 @@ then this branch rebased onto it.
      kHasBundle bit).
    - `package.materialize` writes them back onto the tree it builds:
      xattrs, flags, birth time, then mtime last (the order the fork's
-     restore uses). Two ways: write them in `gokopiafp` with
-     `golang.org/x/sys/unix`, or make the fork's apply helpers public (a
-     kopia change). **Propose the choice to the user before making any fork
-     change.** `restore.FilesystemOutput` is a third option that needs no
-     kopia change, if it can write into the destination fileproviderd gives
-     us.
+     restore uses). **Do this through prompts/113** (decided 2026-10-30):
+     hand the package's subtree to the fork's `restore.Entry` with a
+     `restore.FilesystemOutput`, which needs no kopia change, and delete our
+     own `materializeTree`. Fall back to `golang.org/x/sys/unix` in
+     `gokopiafp`, or to exporting the fork's apply helpers (a kopia change,
+     **propose it to the user first**), only if 113's prototype fails.
    - **Persist the package mark** (prompts/110, criterion 1): store
      `Record.PackageType` in the snapshot as a private xattr on the package
      directory (e.g. `org.liqui.kopiabrowser.packageType`). When a record is

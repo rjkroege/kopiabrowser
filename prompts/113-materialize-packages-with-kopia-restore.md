@@ -1,0 +1,109 @@
+---
+id: 113
+title: "Materialize a package with kopia's restore (FilesystemOutput) instead of our own tree walk, so xattrs, flags and times come back for free"
+status: backlog
+priority: medium
+type: refactor
+created: 2026-10-30
+updated: 2026-10-30
+tags: [package, kopia, fork, restore, xattr, fetch-contents, part-of-112]
+---
+
+## Goal
+
+`package.materialize` writes a package's tree with code we own
+(`materializeTree` / `materializeFile` in `gokopiafp/session/package.go`).
+It writes files, directories, symlinks, modes and mtimes, but no xattrs, BSD
+flags or birth times. 112 Task 7 needs all of those written back. The fork's
+restore already writes them, in the right order. Make `package.materialize`
+hand the package's subtree, as a kopia `fs.Entry`, to `restore.Entry` with a
+`restore.FilesystemOutput` aimed at the destination fileproviderd gives us,
+and delete our own walk.
+
+This is **part of 112**. It is the write-back mechanism for 112 Task 7 (the
+third option listed there), and it replaces the "x/sys/unix in gokopiafp" and
+"export the fork's helpers" options if it works. It needs no kopia change.
+
+## Context
+
+- Came from the user's review of 074 (2026-10-30): a package materialize is
+  "fetch whole directory", and package support should reuse the existing
+  read/write paths rather than repeat them. 074's refactor (c683ea4f) got
+  package.go down to one copy of each per-item step: `createEntry`,
+  `registerBaseChildren`, `readContent`. The recursion and the attribute
+  writing are still ours. kopia has both.
+- What the fork gives us
+  (`github.com/rjkroege/kopia@41c60ef2a82e`, `snapshot/restore/`):
+  - `restore.Entry(ctx, rep, output, rootEntry fs.Entry, options)`.
+  - `FilesystemOutput{TargetPath, SkipOwners, OverwriteDirectories,
+    WriteFilesAtomically, WriteSparseFiles, ...}`.
+  - `setAttributes` (local_fs_output.go) does, per entry: chown, xattrs
+    (`restoreXattrs`, before and after chmod), chmod, ACL, birth time, mtime
+    last, then BSD flags. That is the order 112 Task 7 asks for.
+    Darwin-specific code is in `local_fs_output_attrs_darwin.go`.
+- What we would hand it: the package as an `fs.Entry`.
+  - **Clean package** (no modified record under it): `rec.Base` →
+    `snapshotfs.EntryFromDirEntry(rep, de)`. That is pure kopia.
+  - **Dirty package**: an overlay node. `gokopiafp.BuildOverlay` (overlay.go)
+    builds an overlay for the **whole store**. Its cost is O(delta), not
+    O(tree): it walks `ModifiedRecords()` and hard-links every dirty file
+    into a staging dir. That is a snapshot's freeze, and materialize should
+    not pay for dirty files outside the package. Build a node rooted at the
+    package that marks and freezes only records under it.
+  - 112 Task 3 makes overlay nodes implement `ExtendedAttributes`
+    (clean = `Base.Attributes`, dirty = the store's). restore reads
+    attributes through that.
+
+## Task
+
+1. **Prototype first, throwaway** (does `restore.Entry` + `FilesystemOutput`
+   work inside the extension, into fileproviderd's temporary directory?).
+   On a test repo fixture with a `.nib` that has xattrs, call `restore.Entry`
+   on the clean package's `snapshotfs` entry, with `SkipOwners: true` (the
+   sandboxed extension cannot chown). Check the result with `xattr -l`,
+   `ls -lO` (flags) and `stat -f %SB` (birth time). Record what fails, if
+   anything (sandbox, a destination that already exists, symlinks inside
+   the package).
+2. **Subtree overlay.** Add a way to get an `fs.Directory` rooted at any
+   directory record (e.g. `BuildOverlayAt(rep, st, id)`) that marks dirty
+   ancestors and freezes content only for modified records under `id`. The
+   existing `BuildOverlay` becomes `BuildOverlayAt(rep, st, store.RootID)`.
+   Remove the staging dir after the restore.
+3. **Switch `package.materialize`.** `opPackageMaterialize` builds the
+   subtree entry and restores it to `destPath`. Delete `materializeTree` and
+   `materializeFile`. The response (`item`) and the Swift side stay as they
+   are.
+4. **Private xattr.** 112 Task 7 stores the package mark as
+   `org.liqui.kopiabrowser.packageType` on the package directory. restore
+   must not write it to disk. Filter it in the overlay's
+   `ExtendedAttributes` for this view, or with the fork's restore options if
+   one fits. Do not change the fork without asking.
+5. **Tests** (in `gokopiafp/session/package_test.go`): a package with
+   (a) a file xattr, (b) a Finder tag on the root, (c) a `0755` file,
+   (d) a symlink, (e) a dirty child, (f) a deleted (tombstoned) child.
+   Materialize, then check bytes, modes, xattrs and mtimes. Check that the
+   private xattr is absent. Run with `-count=1` (the fixture is outside the
+   module).
+6. Live check: this is part of 112 Task 9's `.nib` round trip (evict,
+   re-open, compare `xattr -l` against the original clone).
+
+## Acceptance criteria
+
+- `package.materialize` writes a package's xattrs, BSD flags, birth time,
+  mode and mtime, using kopia's restore rather than our own walk.
+- `materializeTree` and `materializeFile` are gone.
+- Materializing a package freezes only dirty content under that package.
+- `org.liqui.kopiabrowser.packageType` never reaches the disk.
+- `go test -count=1 ./...` and `make test-swift` pass.
+
+## Notes
+
+- The import side has the same shape. `importTree` could walk
+  `localfs.Directory(srcDir)` (whose entries carry `ExtendedAttributes`)
+  instead of `os.ReadDir`. That is 112 Task 7's first bullet. It still ends
+  in `createEntry` per entry, so the gain is smaller. Decide while doing
+  Task 7.
+- Keep package file bytes off the prefetch cache: it holds 64 files
+  (`prefetch.DefaultMaxFiles`), and a large package would push out
+  everything else. restore reads straight from the repository, so this
+  holds by default.
