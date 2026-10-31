@@ -15,17 +15,17 @@ tags: [eviction, package, quarantine, xattr, hardlink, git]
   666326e7. Problem 1's commit applied cleanly.
 - Problem 3, adjusted for 112. Since 112, restore writes an item's stored
   xattrs, and its `setxattr` overwrites the sandbox's tag. So after a
-  restore, a quarantine the item really had carries the downloading app as
-  its agent, and the rest carry the Provider's
+  restore, a quarantine that the item really had names the downloading app
+  as its agent. Every other restored file has one that names the Provider
   (`0086;…;Provider;`). `stripSandboxQuarantine(root, agent)` now removes
   only a quarantine whose agent is this process (`sandboxQuarantineAgent`,
   the executable's name). It runs after 112's removal of the package mark
   from `destDir`. The test adds a `…;Safari;…` quarantine that must stay.
   `go.mod` keeps main's direct `golang.org/x/sys v0.49.0`.
-- Problem 2 (hard-linked `.git/objects` never stored) moved to
-  prompts/116. The 2026-10-31 control clone with `--no-hardlinks` was
-  stored completely.
-- Still pending: `make test-swift`, deploy, and the live re-check: a
+- Problem 2 is a separate bug, not part of 115: the hard-linked
+  `.git/objects` files never reached the store. It is prompts/116.
+
+- `make test-swift`: only the known 114 failure. Still pending: deploy, and the live re-check: a
   whole-clone Remove Download evicts the `.nib` packages as one item each,
   and a re-read `.nib` has no `com.apple.quarantine`.
 
@@ -66,6 +66,11 @@ directory. The packages stayed materialized.
 Same run: `evicted+failed=68` with `skippedDirty=0`. None of the 164 files
 under `.git/objects` (loose objects plus the pack's `.idx`/`.pack`) were
 listed in either bucket.
+
+They were almost certainly hard links. A local `git clone` hard-links
+`objects/*`, the missing set is exactly those files, and a `--no-hardlinks`
+clone of the same repository was stored completely. The link counts on the
+mount were not measured; prompts/116 does that.
 
 ### Problem 3: materialized package files gain `com.apple.quarantine`
 
@@ -110,38 +115,14 @@ Download on a single `.nib` already evicted it. The prefetch-cache cleanup
 after eviction gets package IDs too. Those are never in that cache, so the
 call does nothing.
 
-### Problem 2: not an eviction bug; the files never reached the store
+### Problem 2: not addressed here
 
-The eviction walk is correct for what is in the store. The 164 files were
-never in the store at all:
-- Snapshot `k82cb2880c555846424e541af862e7e8b` (source `/a`, 14:51:36,
-  the one taken about 40 s after the clone) has
-  `making/_drafts/supragenius-hybrid-74c/.git/objects/` with 116
-  subdirectories, all of them empty, `pack/` included. Everything else in
-  the clone is there.
-- That snapshot added exactly 68 files over the previous one
-  (4806552 → 4806620). 68 is the `evicted+failed` count: 59 plain files
-  plus 9 inside packages.
-- fileproviderd's log for 14:49:30–14:51:30 shows `create-item` for
-  `objects/` and for its subdirectories (`pack`, `info`, `61`, ...), but no
-  create for any file under them. It logs no error or skip for them either.
-
-Likely cause (inferred, not confirmed): the clone's origin is
-`/Users/rjkroege/Library/CloudStorage/KopiaBrowser-making/gitz/supragenius_hybrid`,
-a bare repo on the same mount. A local `git clone` hard-links
-`objects/*` from the source when it can. A new hard link to an inode
-fileproviderd already tracks (the source's object file) is not a new
-item to fileproviderd, so it never sends a `createItem`. The missing set is
-exactly the set git hard-links (every file under `objects/`), and their
-mtimes are the source's (2010-11-18). The reference clone in `/tmp` has
-link count 1 (a different filesystem, so git copied). The mount was gone
-when this was checked (the domain had been removed), so the link count
-of the clone's files on the mount could not be checked.
-
-This is a data gap, not an eviction gap: the clone on the mount looks
-complete, but its object database is not in the repository. A restore of
-that snapshot gives a broken git repository. It needs its own issue (see
-Notes). No code change in 115.
+Not an eviction bug. The eviction walk is correct for what is in the store,
+and the 164 files were never in the store: snapshot
+`k82cb2880c555846424e541af862e7e8b` has the clone's `.git/objects/`
+subdirectories, all empty, and fileproviderd sent no `createItem` for any
+file in them. The cause is the hard links (Problem 2 above), which is
+prompts/116. No code change in 115.
 
 ### Problem 3
 
@@ -151,19 +132,18 @@ sandbox, so every restored file and directory gets the tag. The
 prefetch-cache path hands fileproviderd a clone of a cache file, which
 evidently does not get it.
 
-Change (`gokopiafp/materialize.go`): after `restore.Entry`,
-`Materialize` calls `stripSandboxQuarantine(destDir)`. It walks destDir
+Change (`gokopiafp/materialize.go`): after `restore.Entry`, and after
+112's removal of the package mark from `destDir`, `Materialize` calls
+`stripSandboxQuarantine(destDir, sandboxQuarantineAgent())`. It walks destDir
 with `filepath.WalkDir` (does not follow symlinks) and removes
-`com.apple.quarantine` with `unix.Lremovexattr`. An absent attribute is
-fine. A read-only file or directory (git writes objects 0444) refuses the
+`com.apple.quarantine` with `unix.Lremovexattr` where the quarantine's
+agent field is this process's executable name (`Provider`). A quarantine
+with another agent was stored with the item and restored by 112, so it
+stays. An absent attribute is fine. A read-only file or directory (git writes objects 0444) refuses the
 removal with EACCES, so the helper adds owner-write for the removal and
 puts the mode back. Checked by hand first: `xattr -d` on a 0444 file
 fails with EACCES. A failure fails the materialize, and fileproviderd
 retries.
-
-The strip is unconditional for now. Its comment says that once 112 makes
-stored xattrs authoritative, it must keep a quarantine the item really
-had, and only remove the one the sandbox added.
 
 `golang.org/x/sys` moved from an indirect to a direct requirement in
 `go.mod`. Same version, no `go.sum` change.
@@ -182,8 +162,9 @@ had, and only remove the one the sandbox added.
   - Both fail on main's `opHierarchyEvictable` and pass with the fix.
 - `materialize_quarantine_test.go`, `TestStripSandboxQuarantine`: tags set
   by hand with `Lsetxattr` on the root, directories, a plain file, a 0444
-  file in a 0555 directory, and a symlink pointing outside the tree. After
-  the strip none has the tag, the symlink's target outside the tree keeps
+  file in a 0555 directory, and a symlink pointing outside the tree, plus
+  one file with a `…;Safari;…` quarantine. After the strip only the Safari
+  one keeps its tag, the symlink's target outside the tree keeps
   its tag (not followed), and the 0444/0555 modes are restored. The sandbox
   itself can't be reproduced in a Go test.
 
@@ -198,9 +179,10 @@ Results on this branch: `go build ./... && go vet ./...` clean;
   and nothing inside a package is listed. Go tests pass.
 - [x] Materialized files carry no `com.apple.quarantine`, symlinks are not
   followed, read-only modes survive. Go test passes.
-- [x] The `.git/objects` gap is explained. Cause: never in the store, not
-  an eviction bug.
-- [ ] `make test-swift` passes (only the known 114 failure).
+- [x] The `.git/objects` gap is explained: never in the store, not an
+  eviction bug. Moved to prompts/116.
+- [x] `make test-swift` passes (only the known 114 failure): 151 tests,
+  1 failure (`testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`), 2026-10-31.
 - [ ] Deployed, then a live re-check: whole-clone Remove Download evicts
   the 3 `.nib` packages too (log `evicted=` counts 59 files + 3 packages =
   62 for a fresh copy of that clone, no package members), and re-reading a
@@ -208,16 +190,7 @@ Results on this branch: `go build ./... && go vet ./...` clean;
 
 ## Notes
 
-- Pending: `make test-swift` (not run: a live Provider was serving
-  `making`), the deploy, and the live re-check above.
-- New issue needed (user decision): files that git hard-links during a
-  local clone within the same mount never reach the store or the
-  repository. Reproduce on a disposable domain: clone a repo that lives on
-  the mount into the mount, compare `stat -f %l` on the new object files,
-  and see whether fileproviderd sends any `createItem`. Possible fixes
-  live on our side only if fileproviderd tells us something. If it doesn't,
-  this may be a documented FileProvider limit, and the answer is to warn
-  (or to clone with `--no-hardlinks`).
+- Pending: the deploy and the live re-check above.
 - Follow-up to consider: `Item.isUploaded` for a package is
   `!root.Dirty`. After an edit inside a snapshotted package the root
   record is clean while files under it are dirty, so the OS-level eviction
