@@ -14,6 +14,7 @@ package session
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -56,14 +57,8 @@ func TestGitDirectoryExposesNeverIndexSentinel(t *testing.T) {
 	}
 
 	wantID := neverIndexSentinelIDFor(gitID)
-	if sentinel.ID != wantID || sentinel.Parent != gitID || sentinel.Type != "f" {
-		t.Errorf("sentinel item = %+v", sentinel)
-	}
-
-	got := itemGet(t, m, handle, wantID)
-	if got.ID != wantID || got.Type != "f" || got.Name != neverIndexSentinelName {
-		t.Errorf("item.get(sentinel) = %+v", got)
-	}
+	checkNeverIndexSentinelMetadata(t, "dir.enumerate", sentinel, gitID)
+	checkNeverIndexSentinelMetadata(t, "item.get", itemGet(t, m, handle, wantID), gitID)
 
 	buf := make([]byte, 16)
 	if n := m.Read(handle, wantID, 0, buf); n != 0 {
@@ -115,6 +110,7 @@ func TestNeverIndexSentinelModifyAndDeleteSucceed(t *testing.T) {
 	if modifyOut.Item.ID != sentinelID || modifyOut.Item.Name != neverIndexSentinelName {
 		t.Errorf("item.modify(sentinel) = %+v, want the unchanged sentinel item", modifyOut.Item)
 	}
+	checkNeverIndexSentinelMetadata(t, "item.modify", modifyOut.Item, dirOut.Item.ID)
 
 	call(t, m, map[string]any{
 		"op": "item.delete", "handle": handle,
@@ -181,5 +177,49 @@ func TestOpWorkingSetDispatch(t *testing.T) {
 	// Bad-handle propagation, one per op.
 	for _, op := range []string{"workingset.anchor", "workingset.baseline", "workingset.changes"} {
 		callExpectError(t, m, map[string]any{"op": op, "handle": uint64(999999)}, CodeBadHandle)
+	}
+}
+
+// checkNeverIndexSentinelMetadata checks every field fileproviderd sees on
+// the sentinel. A zero ModTime reached it as year 0001 and set off a
+// modifyItem loop every 200 ms (prompts/119), so each must be a valid,
+// fixed value.
+func checkNeverIndexSentinelMetadata(t *testing.T, path string, it Item, parentID string) {
+	t.Helper()
+
+	if it.ID != neverIndexSentinelIDFor(parentID) || it.Parent != parentID ||
+		it.Name != neverIndexSentinelName || it.Type != "f" {
+		t.Errorf("%s: sentinel identity = %+v", path, it)
+	}
+
+	if it.Size != 0 || it.Dirty || it.Uploading || it.SymlinkTarget != "" ||
+		it.PackageType != "" || len(it.Xattrs) != 0 {
+		t.Errorf("%s: sentinel = %+v, want an empty, clean, plain file", path, it)
+	}
+
+	if it.ModTime.IsZero() || it.ModTime.Year() < 2001 || !it.ModTime.Equal(neverIndexSentinelModTime) {
+		t.Errorf("%s: sentinel modTime = %v, want %v", path, it.ModTime, neverIndexSentinelModTime)
+	}
+
+	if it.Mode != 0o644 {
+		t.Errorf("%s: sentinel mode = %o, want 644", path, it.Mode)
+	}
+
+	if !it.UnderGit {
+		t.Errorf("%s: sentinel underGit = false, want true", path)
+	}
+
+	if it.Version != neverIndexSentinelVersion {
+		t.Errorf("%s: sentinel version = %q, want %q", path, it.Version, neverIndexSentinelVersion)
+	}
+
+	// The JSON Swift decodes: modTime must not be Go's zero time.
+	raw, err := json.Marshal(it)
+	if err != nil {
+		t.Fatalf("%s: marshal sentinel: %v", path, err)
+	}
+
+	if strings.Contains(string(raw), "0001-01-01") {
+		t.Errorf("%s: sentinel JSON %s carries a zero time", path, raw)
 	}
 }
