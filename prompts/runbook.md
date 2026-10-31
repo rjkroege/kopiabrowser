@@ -608,6 +608,46 @@ fileproviderctl evaluate                        # sync-status evaluation
 when Finder shows stale state: it prints per-domain sync anchors, pending
 items, and error queues.
 
+### Hard links inside the mount (prompts/116)
+
+A new hard link inside the mount never reaches the store. fileproviderd
+sends no `createItem` for the new name, so the snapshot has the first name
+only. Nothing in the mount shows it until the files are evicted, or the
+snapshot is restored. The usual cause is `git clone` from a local path on
+the same volume, which hard-links `.git/objects`. Also `cp -l`, `ln`, and
+tools that hard-link caches. `~/Library/CloudStorage` is on the Data volume,
+like the home folder, so a link from outside the mount is possible too.
+
+Inside a read-write mount:
+
+```sh
+git clone --no-hardlinks /path/to/repo dir    # copies the objects
+git clone file:///path/to/repo dir            # a URL never hard-links either
+```
+
+Find affected trees. `linkaudit` lists files with more than one link. It
+uses lstat only and does not list dataless directories, so it does not
+materialize anything, but still give it a subtree, not the whole mount:
+
+```sh
+cd gokopiafp
+go run ./cmd/linkaudit ~/Library/CloudStorage/KopiaBrowser-<name>/some/subtree   # exit 1 = found some
+```
+
+The SDK says eviction of a file with several links fails with
+`NSPOSIXErrorDomain` `EMLINK` (in iCloud Drive Finder said "link count too
+high"). "Evict Downloaded Files" logs each such failure (unverified live):
+
+```sh
+/usr/bin/log show --info --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' \
+  | grep -E 'hardLinked=true|hard-linked item='
+```
+
+Repair, for a git clone: delete it and clone again with `--no-hardlinks`.
+For other files, replace each name with its own copy (`cp -p f f.new && mv
+f.new f`). The new inode is a new file to fileproviderd. This is
+unverified: see prompts/116's live checklist.
+
 ### Diagnosing Provider.appex process-relaunch churn (prompts/087)
 
 If the extension feels sluggish under sustained reconciliation load even
