@@ -988,6 +988,10 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		// express (fileSystemFlags). Used when Mode is absent: the group and
 		// other bits follow the usual 022 umask (prompts/111).
 		UserMode *uint32 `json:"userMode,omitempty"`
+		// DiskMode is the permission bits of the content file, when the
+		// extension could stat it: the group/other bits come from it
+		// instead of the 022 guess (prompts/117, createMode).
+		DiskMode *uint32 `json:"diskMode,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
@@ -1010,8 +1014,8 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		a.ModTime = time.Now()
 	}
 
-	if a.Mode == 0 && a.UserMode != nil {
-		a.Mode = modeForUserBits(*a.UserMode)
+	if a.Mode == 0 && (a.UserMode != nil || a.DiskMode != nil) {
+		a.Mode = createMode(a.UserMode, a.DiskMode)
 	}
 
 	switch a.Type {
@@ -1157,10 +1161,13 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		// (prompts/112). Absent means unchanged.
 		Xattrs *map[string][]byte `json:"xattrs,omitempty"`
 		Mode   uint32             `json:"mode,omitempty"`
-		// UserMode, when present, replaces only the owner's rwx bits and
-		// keeps the stored group/other bits: FileProvider's fileSystemFlags
-		// carry nothing else (prompts/111).
+		// UserMode, when present, is the owner's rwx bits from
+		// FileProvider's fileSystemFlags, which carry nothing else
+		// (prompts/111). DiskMode, when present, is the permission bits of
+		// the item's user-visible file, which the extension stats after a
+		// chmod. chmodMode combines them with the stored mode (prompts/117).
 		UserMode *uint32 `json:"userMode,omitempty"`
+		DiskMode *uint32 `json:"diskMode,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -1274,9 +1281,11 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 	}
 
-	if a.Mode == 0 && a.UserMode != nil {
+	if a.Mode == 0 && (a.UserMode != nil || a.DiskMode != nil) {
 		if cur, ok := s.st.Get(a.ItemID); ok {
-			a.Mode = withUserBits(cur.EffectiveMode(), *a.UserMode)
+			a.Mode = chmodMode(cur.EffectiveMode(), a.UserMode, a.DiskMode)
+			log.Printf("[%s] item.modify mode: id=%q stored=%#o user=%s disk=%s new=%#o",
+				tag, a.ItemID, cur.EffectiveMode(), optMode(a.UserMode), optMode(a.DiskMode), a.Mode)
 		}
 	}
 
@@ -1327,14 +1336,115 @@ func modeForUserBits(user uint32) uint32 {
 	return mode
 }
 
-// withUserBits replaces the owner's rwx bits of cur with user, keeping the
-// group/other and special bits. An unknown cur (0) gets modeForUserBits.
+// withUserBits is rule (a) of prompts/117, "mirror execute", for a chmod
+// whose only evidence is the owner's new bits: it replaces the owner's rwx
+// bits of cur with user and keeps the group/other and special bits, except
+// that the execute bit follows the owner's. When the owner's x turns on,
+// group and other get x where they have r (0644 -> 0755, 0640 -> 0750,
+// 0600 -> 0700), as `chmod +x` under a 022 umask does; when it turns off, x
+// is cleared for all. It cannot express `chmod 744` or `chmod 711`, nor a
+// change to group/other alone. An unknown cur (0) gets modeForUserBits.
 func withUserBits(cur, user uint32) uint32 {
 	if cur == 0 {
 		return modeForUserBits(user)
 	}
 
-	return cur&^0o700 | user&0o700
+	user &= 0o700
+	mode := cur&^0o700 | user
+
+	wasX, isX := cur&0o100 != 0, user&0o100 != 0
+
+	switch {
+	case isX && !wasX:
+		if mode&0o040 != 0 {
+			mode |= 0o010
+		}
+
+		if mode&0o004 != 0 {
+			mode |= 0o001
+		}
+	case wasX && !isX:
+		mode &^= 0o111
+	}
+
+	return mode
+}
+
+// permBits is what a mode from the disk may contribute: rwx for all and the
+// setuid/setgid/sticky bits, as Store.SetMetadata keeps (Unix layout).
+const permBits = 0o7777
+
+// chmodMode is the mode to store after fileproviderd reports a permission
+// change (prompts/117). cur is the stored mode; user, when known, is the
+// owner's bits from fileSystemFlags; disk, when known, is the permission bits
+// of the item's user-visible file.
+//
+// Rule (b): with disk, the group/other and special bits are the disk's, so
+// `chmod 755` is stored as 0755 exactly. The owner's bits stay the ones
+// fileproviderd sent (user), so the returned item agrees with fileproviderd.
+//
+// One guard: an item that fileproviderd wrote from a snapshot shows only its
+// owner bits on disk (`0644` shows as `-rw-------`, prompts/112 Task 9), so a
+// disk mode with no group/other bits is fileproviderd's rendering as often as
+// the user's choice. When the disk has none and cur has some, the disk's
+// group/other are not trusted and rule (a) (withUserBits) applies instead.
+// The cost: `chmod 600`/`700`/`go-rwx` on a file stored with group/other
+// bits keeps (or mirrors) them.
+//
+// Without disk, rule (a) applies. Without user, the disk's owner bits are
+// used.
+func chmodMode(cur uint32, user, disk *uint32) uint32 {
+	if disk == nil {
+		if user == nil {
+			return cur
+		}
+
+		return withUserBits(cur, *user)
+	}
+
+	d := *disk & permBits
+
+	owner := d & 0o700
+	if user != nil {
+		owner = *user & 0o700
+	}
+
+	if d&0o077 == 0 && cur&0o077 != 0 {
+		return withUserBits(cur, owner)
+	}
+
+	return d&^0o700 | owner
+}
+
+// createMode is the mode of a new item (prompts/117): the content file's
+// permission bits (disk) when the extension could stat them, with the owner's
+// bits from fileSystemFlags (user) when fileproviderd sent them; otherwise
+// modeForUserBits's 022 guess from the owner's bits. A folder has no content
+// file, so it always gets the guess.
+func createMode(user, disk *uint32) uint32 {
+	if disk == nil {
+		if user == nil {
+			return 0
+		}
+
+		return modeForUserBits(*user)
+	}
+
+	d := *disk & permBits
+	if user != nil {
+		d = d&^0o700 | *user&0o700
+	}
+
+	return d
+}
+
+// optMode formats an optional mode for logging.
+func optMode(m *uint32) string {
+	if m == nil {
+		return "-"
+	}
+
+	return fmt.Sprintf("%#o", *m)
 }
 
 // xattrNames lists the names in x, sorted, for logging (values may be large

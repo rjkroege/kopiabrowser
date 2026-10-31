@@ -190,6 +190,9 @@ final class DomainSession {
         /// The owner's rwx bits from the template's fileSystemFlags; Go
         /// derives the group/other bits (prompts/111).
         var userMode: UInt32?
+        /// The content file's permission bits, when it could be stat'ed; Go
+        /// takes group/other from them instead of a 022 guess (prompts/117).
+        var diskMode: UInt32?
     }
 
     struct ModifyArgs: Encodable {
@@ -201,8 +204,12 @@ final class DomainSession {
         var packageType: String?
         /// Replaces the whole set when present (an empty dictionary clears it).
         var xattrs: [String: Data]?
-        /// Replaces only the owner's rwx bits; Go keeps group/other.
+        /// The owner's rwx bits from fileSystemFlags.
         var userMode: UInt32?
+        /// The permission bits of the item's user-visible file after a
+        /// chmod, when it could be stat'ed. Go combines the two with the
+        /// stored mode (session/ops.go chmodMode, prompts/117).
+        var diskMode: UInt32?
     }
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {

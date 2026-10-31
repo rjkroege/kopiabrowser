@@ -1,7 +1,7 @@
 ---
 id: 117
 title: "A chmod on the mount stores only the owner's bits: chmod 755 on a 0644 file is snapshotted as 0744"
-status: backlog
+status: in-progress
 priority: medium
 type: bug
 created: 2026-10-31
@@ -67,11 +67,179 @@ What the extension can and cannot know:
      path.
    - c. **Keep today's rule** and document it (design.md Q5 "Limits").
    Recommendation: b if step 1 shows the mode can be read, otherwise a.
-3. Implement it in Go (`withUserBits`/`modeForUserBits`), so Swift keeps
-   sending only `userMode`. Test the table from step 1 in
-   `session/metadata_test.go`.
+
+   **Decision: user chose (b), 2026-10-31** ("agree. prefer (b)"), with (a)
+   as the fallback when the real mode can't be read. See "Design" below.
+3. Implement it in Go (`withUserBits`/`modeForUserBits`). Test the table
+   from step 1 in `session/metadata_test.go`. (Revised for (b): Swift also
+   sends the stat'ed mode, `diskMode`, when it has one; see "Design".)
 4. Live: repeat the `chmod 755 BlotApp.h` case; `kopia ls -l` must show
    `-rwxr-xr-x`.
+
+## Research: can the extension read the real mode? (2026-10-31)
+
+Desk research only (SDK headers, Apple docs, forums); nothing run live yet.
+Short answer: **probably yes for a `modifyItem`, through
+`getUserVisibleURL`; for a `createItem`, through the content URL, if that
+file carries the user's mode.** Both need the live check below.
+
+- **`NSFileProviderManager.getUserVisibleURL(for:completionHandler:)`**
+  (`FileProvider.framework/Headers/NSFileProviderManager.h`, SDK of this
+  Mac): "Return the security scoped URL to the user visible location for an
+  item identifier. ... Before accessing the content of the returned URL, the
+  caller must call `startAccessingSecurityScopedResource` ... The returned
+  URL grants read-write access to the user visible location". And: "On iOS,
+  for replicated domains, the extension process will never be granted access
+  to the user visible location, this function will always fail with
+  `NSFileReadNoPermissionError`." The restriction is stated for iOS only,
+  which implies the macOS extension does get a usable, security-scoped URL.
+  The sandbox otherwise has no access to `~/Library/CloudStorage`
+  (`app/Provider/Provider*.entitlements`: sandbox, App Group, Keychain,
+  network client, and in debug only a `/tmp/kopiabrowser-testrepo/`
+  exception).
+- The header also says to use file coordination to read *content* or list
+  children. A `lstat` reads neither, and a coordinated read from inside the
+  extension could call back into the extension, so the code does not
+  coordinate.
+- Identifiers: an Apple engineer on the forums says the identifier must be
+  one the system got from a completion handler or an enumerator, not an
+  `itemTemplate`'s ([thread 719294](https://developer.apple.com/forums/thread/719294)).
+  So the route works for `modifyItem` (the item has our ID) and not for
+  `createItem` (the template has fileproviderd's temporary ID).
+- Security scope: forum threads where a URL from `getUserVisibleURL` failed
+  until wrapped in `startAccessingSecurityScopedResource`
+  ([681690](https://developer.apple.com/forums/thread/681690)), and an
+  entitlement/signing failure from a FileProvider UI extension
+  ([750299](https://developer.apple.com/forums/thread/750299)). None of them
+  is about the replicated extension stat'ing its own item, and none mentions
+  a deadlock. The app already uses the call (`PutBackView.swift`,
+  `FileRootedPutBack.swift`), for `.rootContainer` only.
+- **`modifyItem` with only `.fileSystemFlags`** gets no content URL
+  (`newContents` is nil). The only other source of the item's mode is the
+  user-visible file.
+- **`createItem` content URL:** the header says "The file at `url` is owned
+  by the system and is unlinked after the completion handler is called." It
+  does not say whether it is the user's file or fileproviderd's copy. A
+  clone (`clonefile`) keeps the mode, so it probably carries the creator's
+  umask, but that is unmeasured. Folders arrive with no URL.
+- `NSFileProviderFileSystemFlags` has only `userExecutable`,
+  `userReadable`, `userWritable`, `hidden`, `pathExtensionHidden`
+  (`NSFileProviderItem.h`): nothing for group/other.
+
+Risks to check live: `getUserVisibleURL` called while fileproviderd waits on
+the same item's `modifyItem` (bounded by a 2 s timeout, then rule (a)); the
+security scope from inside the extension; and whether the mode on disk is
+already the new one when `modifyItem` arrives (it should be: fileproviderd
+saw the change on disk).
+
+## Design (implemented 2026-10-31, unverified live)
+
+**Go API.** Both `item.create` and `item.modify` take a new optional
+`diskMode` (the stat'ed permission bits, `0o7777`) next to `userMode` (the
+owner's bits from `fileSystemFlags`). Swift sends `diskMode` when it could
+stat the file and leaves it out otherwise; the rule lives in Go
+(`chmodMode`, `createMode`, `withUserBits` in `session/ops.go`) so it is
+unit-tested there and Swift stays a thin stat. The existing `mode` field
+(an explicit full mode, used by tests) is unchanged and still wins. A new
+field rather than reusing `mode`: `mode` means "set exactly this", and 0
+means absent, while the stat'ed mode is evidence that Go weighs against the
+stored mode (the guard below).
+
+**Rule for `item.modify`** (`chmodMode(stored, userMode, diskMode)`):
+- **(b) with `diskMode`:** group/other and setuid/setgid/sticky come from the
+  disk; the owner's bits stay `userMode`'s, so the returned item agrees with
+  the flags fileproviderd sent (no flag ping-pong).
+- **Guard:** an item fileproviderd wrote from a snapshot shows only its
+  owner bits on disk (`0644` as `-rw-------`, 112 Task 9). A disk mode with
+  no group/other bits is therefore as likely fileproviderd's rendering as
+  the user's choice. If the disk has none and the stored mode has some, the
+  disk's group/other are ignored and (a) applies. Without this, a
+  `chmod u+x` on a remounted `0644` file would store `0700`.
+- **(a) fallback, "mirror execute"** (no `diskMode`, or the guard): replace
+  the owner's bits; if the owner's x turns on, set x for group/other where
+  they have r; if it turns off, clear x for all; otherwise keep group/other.
+- **Limits:** with the guard, `chmod 600`/`700`/`go-rwx` on a file stored
+  with group/other bits keeps them (`0644` + `chmod 700` → `0755`). A change
+  to group/other alone is stored only if fileproviderd sends a `modifyItem`
+  for it at all (unknown). `chmod 000` can't be stored (mode 0 means
+  "unchanged").
+
+**Rule for `item.create`** (`createMode(userMode, diskMode)`): the content
+file's mode, owner bits from `userMode`; no guard (nothing stored). Without
+it (folders, symlinks, a failed stat), the old 022 guess (`modeForUserBits`):
+a folder made under umask 077 is stored `0755`.
+
+**Table** (`TestChmodModeTable`, `TestCreateModeTable`,
+`TestItemOpsDiskMode` in `session/metadata_test.go`; the file's disk shows
+its real mode unless noted):
+
+| stored | chmod | (a) owner bits only | (b) with disk mode |
+|---|---|---|---|
+| 0644 | 755 | 0755 | 0755 |
+| 0644 | 750 | 0755 | 0750 |
+| 0644 | 700 | 0755 | 0755 (guard) |
+| 0644 | 600 | 0644 | 0644 (guard) |
+| 0644 | 644 / a-x | 0644 | 0644 |
+| 0755 | 755 | 0755 | 0755 |
+| 0755 | 750 | 0755 | 0750 |
+| 0755 | 700 | 0755 | 0755 (guard) |
+| 0755 | 600 | 0644 | 0644 (guard) |
+| 0755 | 644 / a-x | 0644 | 0644 |
+| 0644, disk `-rw-------` | 755 | 0755 | 0755 |
+| 0644, disk `-rw-------` | u+x | 0755 | 0755 (guard) |
+| 0644 | 711 / 744 | 0755 | 0711 / 0744 |
+| 0700 | 600 | 0600 | 0600 |
+
+| create | (a) no disk mode | (b) content file's mode |
+|---|---|---|
+| file, umask 022 | 0644 | 0644 |
+| file, umask 077 | 0644 | 0600 |
+| script `0755`/`0700` | 0755 | 0755 / 0700 |
+| folder, any umask | 0755 | (no file) 0755 |
+
+**Swift** (needs a compile; nothing built here):
+- `app/KopiaExtension/DomainSession.swift`: `diskMode: UInt32?` on
+  `CreateArgs` and `ModifyArgs`.
+- `app/KopiaExtension/Extension.swift`: `Extension.diskMode(at:)` (an
+  `lstat`, nil for a symlink); `userVisibleDiskMode(for:timeout:)`
+  (`getUserVisibleURL`, security scope, `lstat`, 2 s semaphore timeout, logs
+  failures). `createItem` stats its content URL; `modifyItem` calls
+  `userVisibleDiskMode` when `changedFields` has `.fileSystemFlags`. Both
+  log `createItem mode`/`modifyItem mode ... user=... disk=...`; Go logs
+  `item.modify mode: ... stored=... user=... disk=... new=...`.
+- The snippet typechecks standalone (`swiftc -typecheck`, Swift 5 mode as
+  the project); the project itself was not compiled.
+
+## Live verification checklist (for the coordinator)
+
+On a scratch read-write domain, with the new build. Watch
+`/usr/bin/log stream --info --predicate 'subsystem == "org.liqui.kopiabrowser"'`
+(or the extension log) for `modifyItem mode` / `createItem mode` lines, and
+the Go log for `item.modify mode:`.
+
+1. **The reported case:** `chmod 755 BlotApp.h` (a `0644` file). Expect
+   `modifyItem fields=256`, `modifyItem mode ... user=700 disk=755`, Go
+   `new=0755`. After the next snapshot, `/usr/local/bin/kopia ls -l` shows
+   `-rwxr-xr-x` for it.
+2. **`getUserVisibleURL` works from the extension:** no
+   `userVisibleDiskMode ... failed`/`timed out` lines; note the
+   `modifyItem` elapsed_ms (one XPC + one lstat). If it fails, record the
+   error; the result is then rule (a) (`chmod 755` still gives `0755`).
+3. **The table** on a `0644` and a `0755` file (locally created, so the disk
+   shows the real mode): `chmod 755`, `750`, `700`, `600`, `644`, `a-x`.
+   For each record whether fileproviderd sends a `modifyItem` at all (and
+   `fields`), the `user=`/`disk=` values, and `kopia ls -l` after the
+   snapshot; compare with the table above. Note especially whether a
+   group/other-only change (`chmod 750` on `0755`, `chmod 600` on `0644`)
+   produces any `modifyItem`.
+4. **A remounted (faulted-in) file** showing `-rw-------`: `chmod u+x` must
+   store `0755` (guard), `chmod 755` `0755`.
+5. **Create:** `(umask 022; touch a22)` and `(umask 077; touch a77)`, plus
+   `(umask 077; mkdir d77)`. Expect `createItem mode ... disk=644` / `600`
+   and stored `0644` / `0600`; the folder `0755` (no file). If `disk=` for
+   a77 is not `600`, the content URL is fileproviderd's copy, not the
+   user's: then stop sending `diskMode` on create (keep it on modify) and
+   record it here.
 
 ## Acceptance criteria
 

@@ -286,9 +286,26 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
     - Permissions: FileProvider carries only the owner's rwx. kopia keeps
       the full mode. In the mount, an item that came from a snapshot shows
       only its owner bits (`0644` shows as `-rw-------`); a locally created
-      one shows its real mode until it is evicted. A `chmod` stores the new
-      owner bits and keeps the old group/other bits, so `chmod 755` on
-      `0644` stores `0744` (prompts/117).
+      one shows its real mode until it is evicted. The rule for storing a
+      `chmod` (prompts/117, chosen 2026-10-31, not yet verified live):
+      - (b): the extension stats the item's user-visible file
+        (`getUserVisibleURL`, security-scoped) and stores its group/other
+        bits with the owner bits fileproviderd sent, so `chmod 755` on
+        `0644` stores `0755` and `chmod 750` stores `0750`.
+      - Guard: a disk mode with no group/other bits, on an item stored with
+        some, is treated as fileproviderd's owner-only rendering and
+        ignored. So `chmod 600`/`700`/`go-rwx` on a `0644` file is not
+        stored as such.
+      - (a) fallback, when the stat fails or the guard applies: the
+        owner's x is mirrored to group/other where they can read (`chmod
+        +x` on `0644` → `0755`); clearing it clears x for all. It can't
+        express `chmod 744` or `711`.
+      - A change to group/other alone reaches the store only if
+        fileproviderd reports one (unmeasured). `chmod 000` can't be
+        stored.
+      - A create takes the mode of the content file fileproviderd hands
+        over (umask included); a folder has none and gets `0755`/`0644`
+        from a 022 umask.
     - Private xattrs (`org.liqui.kopiabrowser.*`, e.g. the package mark) are
       stored in kopia but never shown to fileproviderd or written to disk.
     - Files the sandboxed Provider writes, i.e. a materialized package, get
