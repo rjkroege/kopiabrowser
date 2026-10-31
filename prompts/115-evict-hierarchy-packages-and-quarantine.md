@@ -1,6 +1,6 @@
 ---
 id: 115
-title: "EvictHierarchy skips packages, .git/objects files are never eviction candidates, and materialized package files gain com.apple.quarantine"
+title: "EvictHierarchy skips packages (plus: .git/objects never stored, moved to 116; package quarantine, moved to 118)"
 status: in-progress
 priority: medium
 type: bug
@@ -8,6 +8,34 @@ created: 2026-10-30
 updated: 2026-10-31
 tags: [eviction, package, quarantine, xattr, hardlink, git]
 ---
+
+## Update 2026-10-31: live check; quarantine strip removed
+
+- **Problem 1 verified live** (release 3d95b6e5, domain `making`). The
+  user ran Evict Downloaded Files on the whole
+  `_drafts/supragenius-hybrid-74d` (item i40) at 11:37:39:
+  `EvictHierarchy done: evicted=227 skippedDirty=0 failed=0`. All four
+  `.nib` packages became dataless as one item each (`ls -lO`:
+  `compressed,dataless` on the package directory); the files inside were
+  not listed separately. Re-reading `MainMenu.nib` ran
+  `package.materialize` (`fetchContents done item=i82 bytes=0`).
+- **Problem 3's strip removed** (reverted ccc45cc8 and 3d95b6e5). Live:
+  - Release 356cceb5: `Lremovexattr` on the restore root failed with EPERM,
+    which failed every package fetch (`fetchContents failed item=i73…i76`).
+  - Release 3d95b6e5, EPERM tolerated: the re-read `MainMenu.nib` files
+    still had `0086;6ae5548c;Provider;`, and the strip logged nothing, so
+    it found no tag to remove when it ran.
+  - The approach is out. Problem 3 is now prompts/118: build package files
+    the way plain-file fetches are built (clone from the cache), which
+    don't get the tag.
+- **Open: Finder's own Remove Download was not offered** on the downloaded
+  clone (the user had to use Evict Downloaded Files). Historically that
+  has meant something in the folder can't be evicted. Not diagnosed:
+  download the clone again, try Finder's Remove Download on its
+  subfolders to narrow it down, and check fileproviderd's log for a
+  non-evictable reason. Candidates: a plain directory's `contentPolicy` is
+  `.inherited`; the `i67/.metadata_never_index` `modifyItem` loop seen
+  11:29:50–11:31:14 (414 calls, `fields=128`).
 
 ## Update 2026-10-31: rebased onto main after 112
 
