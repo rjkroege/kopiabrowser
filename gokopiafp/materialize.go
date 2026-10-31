@@ -3,6 +3,7 @@ package gokopiafp
 import (
 	"context"
 	"io/fs"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -50,14 +51,27 @@ func (r *Repo) Materialize(ctx context.Context, st *store.Store, id, destDir str
 		return errors.Wrapf(err, "removing %s from %q", store.PackageTypeXattr, destDir)
 	}
 
-	return stripSandboxQuarantine(destDir, sandboxQuarantineAgent())
+	refused, err := stripSandboxQuarantine(destDir, sandboxQuarantineAgent())
+	if err != nil {
+		return err
+	}
+
+	if refused > 0 {
+		// Live 2026-10-31: the sandbox refuses to remove the quarantine it
+		// added (EPERM). The tag is harmless to the restore, so keep going.
+		log.Printf("[materialize] %s: sandbox kept com.apple.quarantine on %d entries", id, refused)
+	}
+
+	return nil
 }
 
 // quarantineXattr is the extended attribute Gatekeeper checks.
 const quarantineXattr = "com.apple.quarantine"
 
 // stripSandboxQuarantine removes from root and everything under it (never
-// following symlinks) a com.apple.quarantine that agent added.
+// following symlinks) a com.apple.quarantine that agent added. It returns
+// how many entries refused with EPERM: the sandbox may refuse to remove a
+// quarantine it added (seen live 2026-10-31), and that is not fatal.
 //
 // The sandbox tags every file the sandboxed Provider creates with a
 // quarantine naming the Provider as its agent ("0086;…;Provider;", seen
@@ -67,8 +81,10 @@ const quarantineXattr = "com.apple.quarantine"
 // as downloaded. A quarantine the item really had is in its stored xattrs
 // (prompts/112); restore writes it over the sandbox's, so its agent is the
 // downloading app's and it stays.
-func stripSandboxQuarantine(root, agent string) error {
-	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+func stripSandboxQuarantine(root, agent string) (int, error) {
+	refused := 0
+
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -77,8 +93,16 @@ func stripSandboxQuarantine(root, agent string) error {
 			return nil
 		}
 
-		return removeXattrNoFollow(p, quarantineXattr, d.Type()&fs.ModeSymlink != 0)
+		err = removeXattrNoFollow(p, quarantineXattr, d.Type()&fs.ModeSymlink != 0)
+		if errors.Is(err, unix.EPERM) {
+			refused++
+			return nil
+		}
+
+		return err
 	})
+
+	return refused, err
 }
 
 // quarantineAgent is the agent field of p's com.apple.quarantine

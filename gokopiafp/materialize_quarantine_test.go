@@ -84,8 +84,8 @@ func TestStripSandboxQuarantine(t *testing.T) {
 
 	t.Cleanup(func() { os.Chmod(roDir, 0o755) }) //nolint:errcheck
 
-	if err := stripSandboxQuarantine(root, "Provider"); err != nil {
-		t.Fatalf("stripSandboxQuarantine: %v", err)
+	if refused, err := stripSandboxQuarantine(root, "Provider"); err != nil || refused != 0 {
+		t.Fatalf("stripSandboxQuarantine: refused=%d err=%v", refused, err)
 	}
 
 	for _, p := range []string{root, filepath.Dir(plain), plain, readOnly, roDir, link, untagged} {
