@@ -20,7 +20,7 @@ tags: [fileprovider, hard-link, git, data-loss, snapshot, create-item]
   - Can the extension know if and only if the mount has hard-linked
     files? Not from any event or volume attribute. Only by a walk of the
     materialized tree with `lstat` (link count above 1), or, for one
-    file, by an eviction failing with `EMLINK`.
+    file, by an eviction failing with `EMLINK`.	
 - Done on branch `116-hard-linked-files-never-reach-the-store` (see
   "Changes"):
   - `gokopiafp/cmd/linkaudit`: lists the files under a subtree that have
@@ -33,12 +33,25 @@ tags: [fileprovider, hard-link, git, data-loss, snapshot, create-item]
 - Still pending: the live checklist below, on a throwaway domain, then a
   choice with the user on remedy b.
 
+this is... tedious. because (for example) I have been directing you (i.e. claude)
+to create separate local git clones to do work in parallel. can we configure git
+globally to not use this feature?
+
+Indepenent research answer: not really. `jj` is better here.
+
+I had wanted to use KopiaBrowser to back development of large software.
+But FileProvider will not tell us about hardlink creation.
+
+Moreover: (see below) Kopia won't preserve them even if FileProvider did.
+
 ## Goal
 
 A file that appears in the mount through a hard link must reach the store
 and the next snapshot, like any other new file. Or, if FileProvider cannot
 report it, the user must be told, and the gap documented. Today such files
 silently never get stored: a restore gives a broken tree.
+
+Confirm: FileProvider does not give us any indication that we create a hardlink?
 
 ## Context
 
@@ -86,6 +99,8 @@ reaches the store.
 - Restoring that snapshot (or the mount on another Mac, or after a reset)
   gives a git repository with no objects.
 - The live mount looks fine until the files are evicted.
+
+Or unmounted.
 
 ## Findings
 
@@ -151,6 +166,11 @@ Not confirmed: Apple's header says the opposite on macOS.
 - An Apple engineer on the forums (thread 719294): "You should be able to
   access files in the user visible location with the getUserVisibleURL
   API." (That thread is about the app, not the extension.)
+
+I intend to eventually have you implement support for iOS so relying on MacOS
+only behaviour would be unforrunate. However: there wouldn't seem to be any way
+to actually create a hard link on iOS?
+
 - Our app already uses it (`PutBackView.swift`, `FileRootedPutBack.swift`).
   The extension never has. Its sandbox has only the App Group and network
   entitlements, so the security-scoped URL is its only way in.
@@ -206,6 +226,12 @@ files missing from the 2026-10-30 snapshot. The FileProvider half (no
 1. **Now: c and d (done on this branch).** Document the limit, advise
    `git clone --no-hardlinks` or a `file://` URL, and give a tool that
    finds affected trees. Log the `EMLINK` eviction failures.
+
+Confirm unmounting a (sub)domain is equivalent to an eviction? This is an
+action taken from the UI. The UI can do the tree check and indicate that there
+is a problem? Confirm that the UI can have the correct entitlements to audit
+the materialized files?
+
 2. **After the live check, if step 6 shows the extension can read the
    user-visible tree: b, done narrowly.** When a directory's children
    change (a `createItem` in it, or a snapshot), list it through
@@ -217,8 +243,18 @@ files missing from the 2026-10-30 snapshot. The FileProvider half (no
    fileproviderd never tells us. Questions for the user: is a
    per-directory scan cheap enough, and should the import be automatic or
    a custom action ("Store Hard-Linked Files")?
+
+I ran an experiment with Kopia. See ~/wrks/bahhumbug ~/wrks/bahhumbug2. After
+snapshotting ~/wrks/bahhumbug and restoring to ~/wrks/bahhumbug2, I observe that
+hardlinked files are not restored with the hard-link state maintained because Kopia does not preserve
+the hardlink DAG property (even if the Kopia backing is itself deduplicated.)
+
+So: even if FileProvider told us, a snapshot, eviction, materialize cycle would still be data discarding.
+
 3. Not recommended: a full-tree scan on every change. It is costly on a
    large mount, and the narrow version covers the git-clone case.
+
+I concur. way too expensive. 
 
 ## Changes
 
@@ -238,6 +274,9 @@ files missing from the 2026-10-30 snapshot. The FileProvider half (no
 - `app/KopiaExtension/Extension.swift` (Swift, needs a compile):
   - `Extension.isHardLinkEvictionError`: `NSPOSIXErrorDomain` `EMLINK`, on
     the error or among its `underlyingErrors`.
+
+Is this actually fired?
+
   - EvictHierarchy logs every failed `evictItem`
     (`evictItem failed item=… domain=… code=… hardLinked=…`), counts the
     `EMLINK` ones, and its summary line gains `hardLinked=N`.
@@ -246,6 +285,7 @@ files missing from the 2026-10-30 snapshot. The FileProvider half (no
     and logs `hard-linked item=… nlink=… path=…`, or why it could not.
     Diagnostics only. This is also the first test of whether the extension
     can read the user-visible tree (step 6).
+
 - `app/KopiaExtensionTests/ExtensionErrorMappingTests.swift`: three tests
   of `isHardLinkEvictionError` (direct, underlying, other errors).
 - `prompts/design.md` Q5 "Limits": the hard-link bullet.
@@ -259,15 +299,12 @@ Tests: `go vet ./cmd/linkaudit` clean; `go test -count=1 -v
 
 ## Live checklist (coordinator, with the user)
 
-On a **throwaway** read-write domain only (never `making` or `a`). Use the
-kopiabrowser-deployment skill to deploy this branch first (step 5 and 6
-need the new Swift). Never `find` the mount; everything below stays in one
-test directory.
+I will create a subdirectory. Use ~/Library/CloudStorage/KopiaBrowser-debugexercise
 
 Setup:
 
 ```sh
-M=~/Library/CloudStorage/KopiaBrowser-<throwaway>
+M=~/Library/CloudStorage/KopiaBrowser-debugexercise
 T=$M/hl116
 mkdir "$T"
 START=$(date '+%Y-%m-%d %H:%M:%S')
@@ -293,10 +330,8 @@ gives the form to grep for.
    ```
    Record: whether `createItem` for `b` arrives, and anything fileproviderd
    logs or dumps for `b`.
-2. **Snapshot.** Snapshot Now on the domain root, then
-   `kopia snapshot list <source>` and `kopia ls -l <snapshot>/hl116`
-   (production repo: `/usr/local/bin/kopia`, read-only; the test repo:
-   its own CLI). Expect `a` only.
+2. ensure that there is a new snapshot to rjkroege@adaskin:/a. Can use kopia diff on that domain to determine what if anything was written in the above.
+
 3. **linkaudit.** `cd gokopiafp && go run ./cmd/linkaudit "$T"`: expect
    one inode, names `a` and `b`, nlink 2, exit 1.
 4. **Pending set.** `fileproviderctl dump` again after a minute: is `b`
@@ -379,3 +414,4 @@ Write the results under a new "Live results" section here.
   `NSFileProviderReplicatedExtension.h`);
   developer.apple.com/documentation/fileprovider/nsfileprovidermanager/getuservisibleurl(for:completionhandler:);
   developer.apple.com/forums/thread/719294.
+
