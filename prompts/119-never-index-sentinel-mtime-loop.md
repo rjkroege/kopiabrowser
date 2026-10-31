@@ -39,12 +39,27 @@ never converges.
 
 ## Change
 
-- `neverIndexSentinelItemFor` sets `ModTime` to a fixed
-  `neverIndexSentinelModTime` (1970-01-01 UTC), and its `Version` becomes
-  `neverindex-1970` so fileproviderd takes the new date for sentinels it
-  already knows.
-- `TestNeverIndexSentinelModifyAndDeleteSucceed` checks the echoed item's
-  `ModTime`.
+`neverIndexSentinelItemFor` (`session/snapshots.go`) now sets every field
+fileproviderd sees to a fixed, valid value (user's request, 2026-10-31:
+"be sure that the synthetic file has valid metadata"):
+
+| Item field | Swift property | value |
+|---|---|---|
+| `ModTime` | `contentModificationDate` | 2020-01-01 00:00:00 UTC (fixed, never "now", so the item never changes) |
+| `Mode` | `fileSystemFlags` | `0644` (user read+write) |
+| `Size` | `documentSize` | 0 |
+| `Type` | `contentType` | `"f"`, plain file |
+| `UnderGit` | `contentType` | true (generic type, like the rest of `.git`) |
+| `Version` | `itemVersion` | `neverindex-2`, changed so fileproviderd takes the new metadata for sentinels it already knows |
+| `Xattrs`, `PackageType`, `SymlinkTarget`, `Dirty`, `Uploading` | | empty / false |
+
+No item reports a creation date (`Item.swift` has no `creationDate`), so
+fileproviderd keeps its own `ct`, as for every other item.
+
+Tests: `checkNeverIndexSentinelMetadata` (`session/never_index_test.go`)
+checks every field above, and that the JSON Swift decodes has no
+`0001-01-01` time. It runs on all three paths that return the sentinel:
+`dir.enumerate`, `item.get` and `item.modify`.
 
 ## Acceptance criteria
 
