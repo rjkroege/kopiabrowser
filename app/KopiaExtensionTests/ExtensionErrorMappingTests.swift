@@ -71,4 +71,26 @@ final class ExtensionErrorMappingTests: XCTestCase {
         let mapped = Extension.mapError(original)
         XCTAssertEqual(mapped as? OtherError, original)
     }
+
+    // prompts/116: evictItem reports a file with several hard links as
+    // NSPOSIXErrorDomain EMLINK, directly for a file, or as an underlying
+    // error of nonEvictableChildren for a directory.
+    func testHardLinkEvictionErrorDirect() {
+        let error = NSError(domain: NSPOSIXErrorDomain, code: Int(EMLINK))
+        XCTAssertTrue(Extension.isHardLinkEvictionError(error))
+    }
+
+    func testHardLinkEvictionErrorUnderlying() {
+        let emlink = NSError(domain: NSPOSIXErrorDomain, code: Int(EMLINK))
+        let error = NSError(domain: NSFileProviderErrorDomain,
+                            code: NSFileProviderError.nonEvictableChildren.rawValue,
+                            userInfo: [NSMultipleUnderlyingErrorsKey: [emlink]])
+        XCTAssertTrue(Extension.isHardLinkEvictionError(error))
+    }
+
+    func testOtherEvictionErrorsAreNotHardLink() {
+        XCTAssertFalse(Extension.isHardLinkEvictionError(NSError(domain: NSPOSIXErrorDomain, code: Int(EBUSY))))
+        XCTAssertFalse(Extension.isHardLinkEvictionError(NSFileProviderError(.unsyncedEdits)))
+        XCTAssertFalse(Extension.isHardLinkEvictionError(NSError(domain: NSFileProviderErrorDomain, code: Int(EMLINK))))
+    }
 }

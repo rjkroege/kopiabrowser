@@ -679,7 +679,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             evictionQueue.async {
                 do {
                     let session = try self.session()
-                    var evicted = 0, failed = 0, skippedDirty = 0
+                    var evicted = 0, failed = 0, skippedDirty = 0, hardLinked = 0
 
                     for identifier in itemIdentifiers {
                         let result = try session.evictableDescendants(of: identifier)
@@ -704,6 +704,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         let inFlight = DispatchSemaphore(value: DirectoryEnumerator.defaultPageSize)
                         let tally = NSLock()
                         var evictedIDs: [String] = []
+                        var hardLinkedIDs: [String] = []
 
                         for candidateID in result.candidates {
                             inFlight.wait()
@@ -718,11 +719,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                                 // distinct error code for "already
                                 // evicted" to key a third bucket off) —
                                 // folded into "evicted" either way.
-                                if error == nil {
+                                if let error {
+                                    failed += 1
+                                    let linked = Self.isHardLinkEvictionError(error)
+                                    if linked {
+                                        hardLinked += 1
+                                        hardLinkedIDs.append(candidateID)
+                                    }
+                                    let nsError = error as NSError
+                                    extLog.error("performAction EvictHierarchy: evictItem failed item=\(candidateID, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code) hardLinked=\(linked) error=\(error.localizedDescription, privacy: .public)")
+                                } else {
                                     evicted += 1
                                     evictedIDs.append(candidateID)
-                                } else {
-                                    failed += 1
                                 }
                                 tally.unlock()
 
@@ -733,6 +741,8 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         }
 
                         group.wait()
+
+                        self.logHardLinkedItems(hardLinkedIDs)
 
                         // prompts/076's 2026-09-14 fix: evictItem only frees
                         // the FileProvider-managed copy. Without this, the
@@ -748,7 +758,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         }
                     }
 
-                    extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed)")
+                    extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed) hardLinked=\(hardLinked)")
                     completionHandler(nil)
                 } catch {
                     extLog.error("performAction EvictHierarchy failed: \(error.localizedDescription, privacy: .public)")
@@ -762,6 +772,50 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         }
 
         return Progress()
+    }
+
+    /// Whether an evictItem failure is fileproviderd refusing a file with
+    /// several hard links (prompts/116). The SDK documents this as
+    /// NSPOSIXErrorDomain EMLINK, on the error itself for a file, or among
+    /// the underlying errors of NSFileProviderError.nonEvictableChildren for
+    /// a directory (NSFileProviderManager.h, evictItem; NSFileProviderError.h).
+    static func isHardLinkEvictionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EMLINK) {
+            return true
+        }
+        return nsError.underlyingErrors.contains { isHardLinkEvictionError($0) }
+    }
+
+    /// prompts/116: a hard link added inside the mount never reaches us as a
+    /// createItem, so its other names are missing from the store. The link
+    /// source still refuses eviction, which is the one signal we get. Logs
+    /// each such item's on-disk path and link count, read with lstat through
+    /// getUserVisibleURL, so the user can find the tree (and check it with
+    /// linkaudit). Unverified live: whether the extension may read the
+    /// user-visible location this way is part of 116's live checklist.
+    /// Capped, since this is diagnostics only.
+    private func logHardLinkedItems(_ itemIDs: [String]) {
+        guard let manager = NSFileProviderManager(for: domain) else { return }
+
+        for itemID in itemIDs.prefix(20) {
+            manager.getUserVisibleURL(for: DomainSession.fpID(itemID)) { url, error in
+                guard let url else {
+                    extLog.error("hard-linked item=\(itemID, privacy: .public): getUserVisibleURL failed: \(error?.localizedDescription ?? "nil", privacy: .public)")
+                    return
+                }
+
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+                var st = stat()
+                if lstat(url.path, &st) == 0 {
+                    extLog.error("hard-linked item=\(itemID, privacy: .public) nlink=\(st.st_nlink) path=\(url.path, privacy: .public): its other links are not in the store (prompts/116)")
+                } else {
+                    extLog.error("hard-linked item=\(itemID, privacy: .public) path=\(url.path, privacy: .public): lstat failed errno=\(errno) scoped=\(scoped)")
+                }
+            }
+        }
     }
 
     // Cross-process XPC dance (getService/NSFileProviderServicing) for
