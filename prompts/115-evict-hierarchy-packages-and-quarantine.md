@@ -1,7 +1,7 @@
 ---
 id: 115
 title: "EvictHierarchy skips packages (plus: .git/objects never stored, moved to 116; package quarantine, moved to 118)"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-10-30
@@ -28,7 +28,12 @@ tags: [eviction, package, quarantine, xattr, hardlink, git]
   - The approach is out. Problem 3 is now prompts/118: build package files
     the way plain-file fetches are built (clone from the cache), which
     don't get the tag.
-- **Open: Finder's own Remove Download was not offered** on the downloaded
+- **Resolved 2026-10-31 12:13 (build with prompts/119):** Finder's
+  Remove Download is offered on the downloaded clone and works, and one
+  Download marks the whole clone downloaded. The `.metadata_never_index`
+  loop (prompts/119) was the likely cause of both problems below.
+  Merged to main 2026-10-31.
+- **Was open: Finder's own Remove Download was not offered** on the downloaded
   clone (the user had to use Evict Downloaded Files). Historically that
   has meant something in the folder can't be evicted. Not diagnosed:
   download the clone again, try Finder's Remove Download on its

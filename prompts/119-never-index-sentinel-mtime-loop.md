@@ -1,7 +1,7 @@
 ---
 id: 119
 title: "fileproviderd loops modifyItem on the synthetic .metadata_never_index every 200 ms: its mtime is year 0001"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-10-31
@@ -64,9 +64,13 @@ checks every field above, and that the JSON Swift decodes has no
 ## Acceptance criteria
 
 - [x] Go tests pass.
-- [ ] Live: download a clone with a `.git` directory; no repeated
-  `modifyItem … .metadata_never_index` lines (`/usr/bin/log show --info`),
-  and fileproviderd's CPU settles.
+- [x] Live, 2026-10-31 12:13–12:15 (domain `making`, build of
+  `deploy-115-119`): download, Remove Download and re-download of
+  `supragenius-hybrid-74d`. No `modifyItem … .metadata_never_index` in
+  10 minutes. fileproviderd updated the sentinel six times, only for
+  `dataless`/`evictionUrgency`, each with `mt:1577836800.0`. The file on disk
+  shows `Jan  1 09:00:00 2020` (JST), size 0. fileproviderd at 0% CPU.
+  Merged to main 2026-10-31.
 
 ## Notes
 
