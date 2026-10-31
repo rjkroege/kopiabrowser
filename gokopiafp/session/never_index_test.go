@@ -116,6 +116,12 @@ func TestNeverIndexSentinelModifyAndDeleteSucceed(t *testing.T) {
 		t.Errorf("item.modify(sentinel) = %+v, want the unchanged sentinel item", modifyOut.Item)
 	}
 
+	// A zero ModTime reached fileproviderd as year 0001 and set off a
+	// modifyItem loop (prompts/119).
+	if !modifyOut.Item.ModTime.Equal(neverIndexSentinelModTime) {
+		t.Errorf("item.modify(sentinel) modTime = %v, want %v", modifyOut.Item.ModTime, neverIndexSentinelModTime)
+	}
+
 	call(t, m, map[string]any{
 		"op": "item.delete", "handle": handle,
 		"args": map[string]any{"itemID": sentinelID},

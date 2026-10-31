@@ -41,13 +41,20 @@ func neverIndexSentinelIDFor(parentID string) string {
 	return parentID + neverIndexSuffix
 }
 
+// neverIndexSentinelModTime is the sentinel's fixed modification date. Left
+// zero it reached fileproviderd as year 0001, which it could not put on the
+// file, so it re-sent a modifyItem for the mtime every 200 ms (prompts/119).
+var neverIndexSentinelModTime = time.Unix(0, 0).UTC()
+
 func neverIndexSentinelItemFor(parentID string) Item {
 	return Item{
 		ID:      neverIndexSentinelIDFor(parentID),
 		Parent:  parentID,
 		Name:    neverIndexSentinelName,
 		Type:    "f",
-		Version: "neverindex",
+		ModTime: neverIndexSentinelModTime,
+		// Changed with ModTime so fileproviderd takes the new date.
+		Version: "neverindex-1970",
 	}
 }
 
