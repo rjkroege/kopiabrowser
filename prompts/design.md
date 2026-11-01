@@ -293,17 +293,21 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       stored in kopia but never shown to fileproviderd or written to disk.
     - Files the sandboxed Provider writes, i.e. a materialized package, get
       `com.apple.quarantine` (prompts/115 strips it).
-    - Hard links (prompts/116; seen live 2026-10-30 with a local `git
-      clone`, a plain `ln` is still to be checked live): fileproviderd sends
-      no `createItem` for a new hard link inside the mount, so only the
-      first name is stored and snapshotted. FileProvider has no link-count
+    - Hard links (prompts/116; verified live 2026-11-01 with `ln` and a local
+      `git clone`): fileproviderd sends no `createItem` for a new hard link to
+      a clean file, so only the first name is stored and snapshotted, and
+      unmount deletes the other names with no check. A link to a dirty file,
+      or from outside the mount, is split into two files and stored.
+      FileProvider has no link-count
       field (`fileSystemFlags` is only owner rwx, hidden, and extension
       hidden). The SDK documents that eviction of a file with several links
       fails with `EMLINK`. iCloud Drive behaves the same way (the user's
       tests: no upload, the source and its folder not evictable). The usual cause is `git clone` from a local path, which
       hard-links `.git/objects`. Use `git clone --no-hardlinks` or a
       `file://` URL inside a mount; `cmd/linkaudit` finds affected trees
-      (runbook §2 "Hard links inside the mount").
+      (runbook §2 "Hard links inside the mount"). Kopia cannot hold the link
+      structure either: `snapshot.DirEntry` has no inode or link count, so
+      linked names restore as independent files (the user's test, 2026-10-31).
 
 ### 5.1 Metadata store: bbolt + asynchronous write queue
 

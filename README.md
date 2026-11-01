@@ -41,6 +41,34 @@ works great. A mounted tree of 6m was unusable. So mount disjoint subtrees of la
 repositories. All changes to subtrees are (at least suppose to) end up in the same backing
 domain.
 
+# Limitations
+
+## Hard links don't work inside a mount
+
+FileProvider does not support hard links, and Kopia cannot store them. A new
+hard link to a file that is already in a snapshot is never reported to
+KopiaBrowser, so that name is not stored, and **unmounting deletes it**. Other
+hard links get split into two independent files. Nothing shows this in the mount.
+
+The usual way to hit this is `git clone` from a local path, which hard-links
+`.git/objects`. Inside a mount, use one of these:
+
+```sh
+git clone --no-hardlinks /path/to/repo dir
+git clone file:///path/to/repo dir
+```
+
+To stop `git clone` hard-linking for every local clone on your Mac:
+
+```sh
+git config --global url."file:///".insteadOf "/"
+```
+
+`git worktree add` and `jj workspace add` make no hard links either.
+
+The Unmount dialog's **Loss Check and Unmount** lists such files before anything
+is lost. Details are in [prompts/116](prompts/116-hard-linked-files-never-reach-the-store.md).
+
 # Building without a paid Apple Developer account
 
 The project owner's builds use a paid Apple Developer Program account (team

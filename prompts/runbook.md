@@ -610,9 +610,10 @@ items, and error queues.
 
 ### Hard links inside the mount (prompts/116)
 
-A new hard link inside the mount never reaches the store. fileproviderd
-sends no `createItem` for the new name, so the snapshot has the first name
-only. Nothing in the mount shows it until the files are evicted, or the
+A new hard link to a file that is already in a snapshot never reaches the
+store. fileproviderd sends no `createItem` for the new name, so the snapshot
+has the first name only. A link to a file with unsaved changes, or one from
+outside the mount, is split into two files and stored, so it is safe. Nothing in the mount shows it until the files are evicted, or the
 snapshot is restored. The usual cause is `git clone` from a local path on
 the same volume, which hard-links `.git/objects`. Also `cp -l`, `ln`, and
 tools that hard-link caches. `~/Library/CloudStorage` is on the Data volume,
@@ -625,6 +626,17 @@ git clone --no-hardlinks /path/to/repo dir    # copies the objects
 git clone file:///path/to/repo dir            # a URL never hard-links either
 ```
 
+To stop `git clone` hard-linking on this Mac at all, including relative paths
+(every local clone then copies):
+
+```sh
+git config --global url."file:///".insteadOf "/"
+```
+
+`git worktree add` and `jj workspace add` make no clone, and `jj git clone`
+makes no links. All four were checked on a mount (prompts/116): the trees were
+complete in the next snapshot.
+
 Find affected trees. `linkaudit` lists files with more than one link. It
 uses lstat only and does not list dataless directories, so it does not
 materialize anything, but still give it a subtree, not the whole mount:
@@ -636,7 +648,9 @@ go run ./cmd/linkaudit ~/Library/CloudStorage/KopiaBrowser-<name>/some/subtree  
 
 The SDK says eviction of a file with several links fails with
 `NSPOSIXErrorDomain` `EMLINK` (in iCloud Drive Finder said "link count too
-high"). "Evict Downloaded Files" logs each such failure (unverified live):
+high"). Finder's Remove Download on a directory skips such a file and reports
+success. Unmounting deletes the names that were never stored, with no warning,
+so run `linkaudit` on a tree first. "Evict Downloaded Files" logs each failure:
 
 ```sh
 /usr/bin/log show --info --last 1h --predicate 'subsystem == "org.liqui.kopiabrowser"' \
@@ -645,8 +659,8 @@ high"). "Evict Downloaded Files" logs each such failure (unverified live):
 
 Repair, for a git clone: delete it and clone again with `--no-hardlinks`.
 For other files, replace each name with its own copy (`cp -p f f.new && mv
-f.new f`). The new inode is a new file to fileproviderd. This is
-unverified: see prompts/116's live checklist.
+f.new f`). The new inode is a new file to fileproviderd. Verified live on 317
+linked git objects (prompts/116): all stored, `git fsck` clean.
 
 ### Diagnosing Provider.appex process-relaunch churn (prompts/087)
 
