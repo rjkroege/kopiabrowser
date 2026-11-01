@@ -88,6 +88,22 @@ final class ExtensionErrorMappingTests: XCTestCase {
         XCTAssertTrue(Extension.isHardLinkEvictionError(error))
     }
 
+    func testHardLinkEvictionMessage() {
+        XCTAssertEqual(Extension.hardLinkEvictionMessage(count: 2, evicted: 3, folderSelected: true),
+                       "Can’t evict this folder because multi-linked files would be lost. Kept 2 on disk; evicted 3.")
+        XCTAssertEqual(Extension.hardLinkEvictionMessage(count: 1, evicted: 0, folderSelected: true),
+                       "Can’t evict this folder because multi-linked files would be lost. Kept 1 on disk.")
+        XCTAssertEqual(Extension.hardLinkEvictionMessage(count: 1, evicted: 0, folderSelected: false),
+                       "Can’t evict this file because multi-linked files would be lost.")
+    }
+
+    func testHardLinkEvictionErrorIsAKindTheFrameworkAccepts() {
+        let error = Extension.hardLinkEvictionError("the text")
+        XCTAssertEqual(error.domain, NSFileProviderErrorDomain)
+        XCTAssertEqual(error.code, NSFileProviderError.nonEvictableChildren.rawValue)
+        XCTAssertEqual(error.localizedDescription, "the text")
+    }
+
     func testOtherEvictionErrorsAreNotHardLink() {
         XCTAssertFalse(Extension.isHardLinkEvictionError(NSError(domain: NSPOSIXErrorDomain, code: Int(EBUSY))))
         XCTAssertFalse(Extension.isHardLinkEvictionError(NSFileProviderError(.unsyncedEdits)))

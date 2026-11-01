@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = DomainModel()
+    @StateObject private var switchCheck = UnmountController()
 
     @State private var showConnectSheet = false
     @State private var showPutBackSheet = false
@@ -86,10 +87,22 @@ struct ContentView: View {
                isPresented: Binding(get: { model.pendingSwitch != nil },
                                     set: { if !$0 { model.cancelSwitch() } }),
                presenting: model.pendingSwitch) { pending in
-            Button("Snapshot & Switch", role: .destructive) { model.confirmSwitch() }
+            Button("Loss Check and Switch") {
+                model.pendingSwitch = nil
+                switchCheck.check(.repositorySwitch(pending.existing),
+                                  proceed: { model.performSwitch(pending) },
+                                  cancelled: { model.switchCancelled() })
+            }
+            Button("Force Switch", role: .destructive) { model.performSwitch(pending) }
             Button("Cancel", role: .cancel) { model.cancelSwitch() }
         } message: { pending in
-            Text("KopiaBrowser hosts one kopia repository at a time. Adding “\(pending.newRepoName)” will replace the current repository, so the \(pending.existing.count) existing domain\(pending.existing.count == 1 ? "" : "s") will be snapshotted (any pending edits saved) and then removed before switching.")
+            Text("KopiaBrowser hosts one kopia repository at a time. Adding “\(pending.newRepoName)” will replace the current repository, so the \(pending.existing.count) existing domain\(pending.existing.count == 1 ? "" : "s") will be snapshotted (any pending edits saved) and then removed before switching. Force Switch skips the check for files with several hard links, whose extra names would be lost.")
+        }
+        .sheet(isPresented: Binding(
+            get: { switchCheck.showsCheckSheet },
+            set: { if !$0, switchCheck.showsCheckSheet { switchCheck.cancel() } })
+        ) {
+            UnmountCheckSheet(controller: switchCheck)
         }
     }
 

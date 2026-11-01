@@ -487,12 +487,23 @@ final class DomainModel: ObservableObject {
     /// so flush-on-close snapshots land in the correct (outgoing) repository.
     func confirmSwitch() {
         guard let ps = pendingSwitch else { return }
+        performSwitch(ps)
+    }
+
+    func performSwitch(_ ps: PendingSwitch) {
         pendingSwitch = nil
         removeDomains(ps.existing) { ps.apply() }
     }
 
+    /// Does nothing once the switch has moved on, since dismissing the alert
+    /// calls this after any of its buttons.
     func cancelSwitch() {
+        guard pendingSwitch != nil else { return }
         pendingSwitch = nil
+        switchCancelled()
+    }
+
+    func switchCancelled() {
         statusMessage = "switch cancelled — current repository unchanged"
     }
 

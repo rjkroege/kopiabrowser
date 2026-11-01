@@ -680,9 +680,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 do {
                     let session = try self.session()
                     var evicted = 0, failed = 0, skippedDirty = 0, hardLinked = 0
+                    var folderSelected = false
 
                     for identifier in itemIdentifiers {
                         let result = try session.evictableDescendants(of: identifier)
+                        folderSelected = folderSelected || result.candidates != [identifier.rawValue]
                         skippedDirty += result.skippedDirty.count
                         progress.totalUnitCount += Int64(result.candidates.count)
 
@@ -759,7 +761,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     }
 
                     extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed) hardLinked=\(hardLinked)")
-                    completionHandler(nil)
+                    completionHandler(hardLinked > 0 ? Self.hardLinkEvictionError(Self.hardLinkEvictionMessage(count: hardLinked, evicted: evicted, folderSelected: folderSelected)) : nil)
                 } catch {
                     extLog.error("performAction EvictHierarchy failed: \(error.localizedDescription, privacy: .public)")
                     completionHandler(Self.mapError(error))
@@ -785,6 +787,26 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             return true
         }
         return nsError.underlyingErrors.contains { isHardLinkEvictionError($0) }
+    }
+
+    /// prompts/116: what the user is told when EvictHierarchy couldn't evict
+    /// files with several hard links. The rest of the selection is evicted
+    /// anyway, since it's safe, so this says so.
+    static func hardLinkEvictionMessage(count: Int, evicted: Int, folderSelected: Bool) -> String {
+        var message = "Can’t evict this \(folderSelected ? "folder" : "file") because multi-linked files would be lost."
+        if folderSelected {
+            message += evicted > 0 ? " Kept \(count) on disk; evicted \(evicted)." : " Kept \(count) on disk."
+        }
+        return message
+    }
+
+    /// Finder shows this error's description. The framework rejects an error in
+    /// a domain of our own and substitutes "Couldn't communicate with a helper
+    /// application", and it did the same for NSPOSIXErrorDomain (found live).
+    static func hardLinkEvictionError(_ message: String) -> NSError {
+        NSError(domain: NSFileProviderErrorDomain,
+                code: NSFileProviderError.nonEvictableChildren.rawValue,
+                userInfo: [NSLocalizedDescriptionKey: message])
     }
 
     /// prompts/116: a hard link added inside the mount never reaches us as a

@@ -51,8 +51,9 @@ struct SnapshotPickerView: View {
     /// non-nil presents SubpathPickerView as a sheet scoped to that source.
     @State private var subpathPickerRow: PickerSource?
 
-    /// The slice whose "Unmount" was clicked and awaits confirmation (prompts/092).
-    @State private var sliceToUnmount: DomainConfig?
+    /// Asks, optionally checks for files that would be lost, then unmounts
+    /// (prompts/092, prompts/116).
+    @StateObject private var unmount = UnmountController()
 
     /// All sources found in the connected repository, fetched once via
     /// DomainModel.listSources — the discovery half of the picker (rows for
@@ -188,19 +189,37 @@ struct SnapshotPickerView: View {
             if model.hasRepository { await loadSources() }
         }
         .confirmationDialog(
-            "Unmount “\(sliceToUnmount?.displayName ?? "")”?",
-            isPresented: Binding(get: { sliceToUnmount != nil }, set: { if !$0 { sliceToUnmount = nil } }),
+            "Unmount “\(unmountConfirming?.displayName ?? "")”?",
+            isPresented: Binding(
+                get: { unmountConfirming != nil },
+                set: { if !$0, unmountConfirming != nil { unmount.cancel() } }),
             titleVisibility: .visible,
-            presenting: sliceToUnmount
+            presenting: unmountConfirming
         ) { config in
-            Button("Unmount", role: .destructive) { model.removeDomain(config) }
-            Button("Cancel", role: .cancel) {}
+            Button("Loss Check and Unmount") { unmount.checkAndUnmount(config) }
+            Button("Force Unmount", role: .destructive) { unmount.force() }
+            Button("Cancel", role: .cancel) { unmount.cancel() }
         } message: { _ in
-            Text("Pending edits are saved to the repository first. The files in the repository are not deleted.")
+            Text("Pending edits are saved to the repository first. The files in the repository are not deleted. Force Unmount skips the check for files with several hard links, whose extra names would be lost.")
+        }
+        .sheet(isPresented: Binding(
+            get: { unmount.showsCheckSheet },
+            set: { if !$0, unmount.showsCheckSheet { unmount.cancel() } })
+        ) {
+            UnmountCheckSheet(controller: unmount)
         }
         .sheet(item: $subpathPickerRow) { row in
             SubpathPickerView(model: model, source: row.source, sourceDisplayName: row.displayName)
         }
+    }
+
+    private var unmountConfirming: DomainConfig? {
+        if case .confirming(let config) = unmount.phase { return config }
+        return nil
+    }
+
+    private func requestUnmount(_ config: DomainConfig) {
+        unmount.request(config) { model.removeDomain($0) }
     }
 
     private func loadSources() async {
@@ -376,7 +395,7 @@ struct SnapshotPickerView: View {
             }
             Spacer()
             Button("Unmount", role: .destructive) {
-                sliceToUnmount = row.config
+                if let config = row.config { requestUnmount(config) }
             }
             .buttonStyle(.bordered)
             .help("Unmount this subpath (edits are saved first; repository files are not deleted)")
@@ -414,7 +433,7 @@ struct SnapshotPickerView: View {
                 if isOn {
                     model.addDomain(displayName: mountNameBinding(row).wrappedValue, source: row.source, readOnly: false)
                 } else if let existing = model.fullSourceReadWriteDomain(for: row.source) {
-                    model.removeDomain(existing)
+                    requestUnmount(existing)
                 }
             })
     }
@@ -429,7 +448,7 @@ struct SnapshotPickerView: View {
                     let name = "\(row.displayName) @ \(Self.dateFormatter.string(from: snapshot.startTime))"
                     model.addRestoreDomain(displayName: name, source: row.source, manifestID: snapshot.id)
                 } else if let existing = model.domains.first(where: { $0.pinnedManifestID == snapshot.id }) {
-                    model.removeDomain(existing)
+                    requestUnmount(existing)
                 }
             })
     }
