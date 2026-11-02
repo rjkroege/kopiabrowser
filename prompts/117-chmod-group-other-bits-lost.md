@@ -1,7 +1,7 @@
 ---
 id: 117
 title: "A chmod on the mount stores only the owner's bits: chmod 755 on a 0644 file is snapshotted as 0744"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-10-31
@@ -311,9 +311,23 @@ the Go log for `item.modify mode:`.
 ## Acceptance criteria
 
 - `chmod 755` on a `0644` file on the mount is snapshotted as `0700` (the
-  2026-11-02 decision; live check pending).
+  2026-11-02 decision). Done, live-verified 2026-11-02.
 - The chosen rule and its limits are written in design.md Q5 "Limits".
 - Tests cover the step 1 table.
+
+## Live result (2026-11-02, closed)
+
+Release 90c427d4 from `dist/export`, `debugexercise` (a slice of
+`rjkroege@adaskin:/a`) mounted r/w:
+- `echo x > r117`: the disk shows `-rw-r--r--`. The debounced snapshot
+  (`kdaa1b75…`, manifest `bde93f4b…`) stores `-rw-r--r--`.
+- `chmod 755 r117`: the disk shows `-rwxr-xr-x`. fileproviderd sent one
+  `modifyItem fields=256` (2 ms). The next snapshot (`keaf1747…`, manifest
+  `46ca0eb9…`) stores `-rwx------`, as decided. Same content object, so only
+  the mode changed.
+
+`r117` is left in `/a`'s snapshots with the `hl116` files, for the user's
+cleanup.
 
 ## Notes
 
