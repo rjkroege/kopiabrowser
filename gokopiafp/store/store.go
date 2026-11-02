@@ -113,6 +113,14 @@ type Record struct {
 	MetaModified   bool              `json:"metaModified,omitempty"`
 	MetaGeneration uint64            `json:"metaGen,omitempty"`
 
+	// BSDFlags and BirthTime (Unix ns) are read from disk when a package's
+	// files are imported (prompts/113): fileproviderd never reports them, so
+	// a package is the only place they come from locally. Like Xattrs they
+	// matter only while LocalMetadata holds, and the next CommitSnapshot
+	// folds them into the new Base. 0 means none: the Base's value stands.
+	BSDFlags  uint32 `json:"bsdFlags,omitempty"`
+	BirthTime int64  `json:"btime,omitempty"`
+
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
 	// children bucket). Empty means never fully listed. Meaningless for files.
@@ -1487,6 +1495,32 @@ func (s *Store) SetMetadata(itemID string, xattrs map[string][]byte, setXattrs b
 	return true, nil
 }
 
+// SetDiskAttributes records the BSD flags and birth time read from disk for
+// a record created locally (no Base), e.g. a file imported from a package
+// (prompts/113). A base-backed record is refused: nothing locally changes
+// those, and its Base already holds them.
+func (s *Store) SetDiskAttributes(itemID string, flags uint32, birthTime int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+
+	switch {
+	case !ok || rec.Tombstone:
+		return errors.Errorf("unknown item %q", itemID)
+	case rec.Base != nil:
+		return errors.Errorf("item %q is base-backed", itemID)
+	case rec.BSDFlags == flags && rec.BirthTime == birthTime:
+		return nil
+	}
+
+	rec.BSDFlags, rec.BirthTime = flags, birthTime
+	rec.MetaGeneration++
+	s.putRecordLocked(&rec)
+
+	return nil
+}
+
 func cloneXattrs(x map[string][]byte) map[string][]byte {
 	if len(x) == 0 {
 		return nil
@@ -2007,6 +2041,7 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured, cap
 
 		if !rec.MetaModified {
 			rec.Xattrs = nil
+			rec.BSDFlags, rec.BirthTime = 0, 0
 		}
 
 		if rec.Dirty && rec.Generation > captured[id] {

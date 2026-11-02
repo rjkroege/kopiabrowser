@@ -5,9 +5,47 @@ status: in-progress
 priority: medium
 type: refactor
 created: 2026-10-30
-updated: 2026-10-30
+updated: 2026-11-02
 tags: [package, kopia, fork, restore, xattr, fetch-contents, part-of-112]
 ---
+
+## Finished 2026-11-02: flags and birth time captured on import
+
+**The gap.** Restore writes whatever the snapshot holds, but a package made
+through the mount never stored its BSD flags or birth time: `importTree` read
+only xattrs, and `EffectiveAttributes` took flags and birth time from the
+Base alone. Seen live on `debugexercise` (release 90c427d4): `Gap113.nib`
+copied in with `info.nib` `hidden` and `classes.nib` born 2020. The
+snapshot (`4e5ec2d2…`) kept the xattr on `classes.nib`, but neither the flag
+nor the birth time. The user chose to capture them.
+
+**The fix.**
+- `store.Record` gains `BSDFlags` and `BirthTime` (Unix ns, JSON, omitempty,
+  so old stores load). `Store.SetDiskAttributes` sets them on a record
+  without a Base. `CommitSnapshot` clears them once folded into the new
+  Base, like `Xattrs`.
+- `EffectiveAttributes` (overlay.go) uses them over the Base's when set.
+- `session/package.go`: `bundleAttributes` reads xattrs, flags and birth time
+  through kopia's localfs. `importDiskAttributes` stores flags and birth time
+  for each new record: every imported file, and the package root when it is
+  created. A re-imported root keeps its Base's.
+- Restore treats a flag or birth time it can't set as a warning, so a flag
+  the sandbox can't set (`SF_*`) doesn't fail a fetch.
+
+**Tests.** `TestPackageFlagsAndBirthTimeSurviveSnapshotAndRemount`: `hidden`
+on `info.nib` and an old birth time (with a later mtime) on `classes.nib`
+reach the snapshot, then come back when the package is materialized, both
+in the same session and after a remount. Against the unfixed code, all
+six checks fail. Symlinks inside a package were already covered:
+`writeBundle` makes one, and every materialize test compares it.
+
+**Other acceptance items.**
+- "Freezes only dirty content under that package" holds by design.
+  `OverlayEntry` freezes nothing and needs no staging dir; a local edit that
+  races a fetch can fail it, and fileproviderd retries.
+- A Finder tag is the xattr `com.apple.metadata:_kMDItemUserTags`, so the
+  xattr tests cover it.
+- Quarantine on materialized files: prompts/115 and 118.
 
 ## Progress 2026-10-30: Tasks 1–3 and 5 are done on the 074 branch
 

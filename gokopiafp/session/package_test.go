@@ -506,3 +506,132 @@ func TestPackageXattrsAndMarkSurviveSnapshotAndRemount(t *testing.T) {
 
 	t.Fatalf("MainMenu.nib missing after a remount: %+v", listing.Items)
 }
+
+// prompts/113: fileproviderd never reports BSD flags or birth time, so a
+// package's are read from disk on import. They must reach the snapshot and
+// come back when the package is materialized, also after a remount.
+func TestPackageFlagsAndBirthTimeSurviveSnapshotAndRemount(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "seed", s.rec); err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	bundle := writeBundle(t, nibFiles)
+	classes, info := filepath.Join(bundle, "classes.nib"), filepath.Join(bundle, "info.nib")
+
+	// On APFS, an mtime older than the birth time moves the birth time back.
+	old := time.Date(2020, 1, 2, 3, 4, 0, 0, time.UTC)
+	if err := os.Chtimes(classes, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := birthTime(t, classes); !got.Equal(old) {
+		t.Skipf("this filesystem did not move the birth time back (got %v)", got)
+	}
+
+	// A later mtime keeps the old birth time, so restoring the mtime alone
+	// can't bring it back.
+	later := old.AddDate(2, 0, 0)
+	if err := os.Chtimes(classes, later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := unix.Chflags(info, unix.UF_HIDDEN); err != nil {
+		t.Fatal(err)
+	}
+
+	it := createPackageItem(t, m, handle, bundle)
+	s.doSnapshot("manual")
+
+	root, _ := s.st.Get(store.RootID)
+
+	if de := descendFixture(t, s, root.Base, "MainMenu.nib/info.nib"); de.Attributes == nil || de.Attributes.BSDFlags&unix.UF_HIDDEN == 0 {
+		t.Errorf("snapshot lost info.nib's hidden flag: %+v", de.Attributes)
+	}
+
+	if de := descendFixture(t, s, root.Base, "MainMenu.nib/classes.nib"); de.Attributes == nil || !time.Unix(0, int64(de.Attributes.BirthTime)).Equal(old) {
+		t.Errorf("snapshot lost classes.nib's birth time: %+v", de.Attributes)
+	}
+
+	check := func(m *Manager, handle uint64, id string) {
+		t.Helper()
+
+		dest := materializeTo(t, m, handle, id)
+
+		if flags := statFlags(t, filepath.Join(dest, "info.nib")); flags&unix.UF_HIDDEN == 0 {
+			t.Errorf("materialized info.nib flags = %#x, want hidden", flags)
+		}
+
+		if flags := statFlags(t, filepath.Join(dest, "keyedobjects.nib")); flags&unix.UF_HIDDEN != 0 {
+			t.Errorf("materialized keyedobjects.nib is hidden too")
+		}
+
+		if got := birthTime(t, filepath.Join(dest, "classes.nib")); !got.Equal(old) {
+			t.Errorf("materialized classes.nib birth time = %v, want %v", got, old)
+		}
+	}
+
+	check(m, handle, it.ID)
+
+	// Remount: a fresh store faults the package in from the snapshot alone.
+	m2 := NewManager()
+
+	var opened struct {
+		Handle uint64 `json:"handle"`
+	}
+
+	if err := json.Unmarshal(call(t, m2, map[string]any{
+		"op": "repo.open",
+		"args": map[string]any{
+			"configPath": testConfig, "password": testPassword,
+			"source": s.source, "stateDir": t.TempDir(),
+		},
+	}), &opened); err != nil {
+		t.Fatal(err)
+	}
+
+	var listing struct {
+		Items []Item `json:"items"`
+	}
+
+	if err := json.Unmarshal(call(t, m2, map[string]any{
+		"op": "dir.enumerate", "handle": opened.Handle, "args": map[string]any{"itemID": store.RootID},
+	}), &listing); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range listing.Items {
+		if c.Name == "MainMenu.nib" {
+			check(m2, opened.Handle, c.ID)
+			return
+		}
+	}
+
+	t.Fatalf("MainMenu.nib missing after a remount: %+v", listing.Items)
+}
+
+func statFlags(t *testing.T, p string) uint32 {
+	t.Helper()
+
+	var st unix.Stat_t
+	if err := unix.Lstat(p, &st); err != nil {
+		t.Fatal(err)
+	}
+
+	return st.Flags
+}
+
+func birthTime(t *testing.T, p string) time.Time {
+	t.Helper()
+
+	var st unix.Stat_t
+	if err := unix.Lstat(p, &st); err != nil {
+		t.Fatal(err)
+	}
+
+	return time.Unix(st.Btim.Unix())
+}

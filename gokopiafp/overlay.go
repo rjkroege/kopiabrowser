@@ -263,8 +263,9 @@ func (e deBacked) ExtendedAttributes(_ context.Context, opts fs.AttributeOptions
 
 // EffectiveAttributes returns a record's extended metadata: what its base
 // snapshot recorded, with its xattrs replaced by the local ones for a created
-// or metadata-modified record (prompts/112). BSD flags, birth time and ACL
-// always come from the base: nothing changes them locally. nil means none.
+// or metadata-modified record (prompts/112), and its BSD flags and birth time
+// by the ones read from disk when a package was imported (prompts/113). The
+// ACL always comes from the base. nil means none.
 func EffectiveAttributes(rec store.Record) *fs.ExtendedAttributes {
 	var a *fs.ExtendedAttributes
 
@@ -287,6 +288,14 @@ func EffectiveAttributes(rec store.Record) *fs.ExtendedAttributes {
 	a.Xattrs = nil
 	if x := rec.EffectiveXattrs(); len(x) > 0 {
 		a.Xattrs = x
+	}
+
+	if rec.BSDFlags != 0 {
+		a.BSDFlags = rec.BSDFlags
+	}
+
+	if rec.BirthTime != 0 {
+		a.BirthTime = fs.UTCTimestamp(rec.BirthTime)
 	}
 
 	if a.IsEmpty() {

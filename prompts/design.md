@@ -296,6 +296,11 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       stops syncing until it's given back (prompts/117).
     - Private xattrs (`org.liqui.kopiabrowser.*`, e.g. the package mark) are
       stored in kopia but never shown to fileproviderd or written to disk.
+    - BSD flags and birth time: fileproviderd never reports them. They are
+      stored only for files inside a package, read from disk when the
+      package is created or its contents change, and restored when it is
+      materialized (prompts/113). A plain file's come only from a snapshot
+      made outside the mount.
     - Files the sandboxed Provider writes, i.e. a materialized package, get
       `com.apple.quarantine` (prompts/115 strips it).
     - Hard links (prompts/116; verified live 2026-11-01 with `ln` and a local

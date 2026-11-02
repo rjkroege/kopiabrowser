@@ -100,7 +100,7 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 // com.apple.FinderInfo carries the bundle bit) plus store.PackageTypeXattr,
 // which carries the mark into the snapshot (prompts/110), and marks it.
 func (s *Session) markPackage(id, packageType, srcDir string, modTime time.Time) error {
-	x, err := bundleXattrs(srcDir)
+	x, err := s.importDiskAttributes(id, srcDir)
 	if err != nil {
 		return err
 	}
@@ -114,19 +114,39 @@ func (s *Session) markPackage(id, packageType, srcDir string, modTime time.Time)
 	return s.st.MarkPackage(id, packageType, modTime)
 }
 
-// bundleXattrs reads the xattrs of p (not a symlink's target) through
-// kopia's localfs, the same reader its uploader uses. fileproviderd's own
-// bookkeeping (com.apple.fileprovider.*) and our private ones are left out:
-// restore would otherwise write them back onto a materialized package.
-func bundleXattrs(p string) (map[string][]byte, error) {
-	e, err := localfs.NewEntry(p)
+// importDiskAttributes stores p's BSD flags and birth time on item id when id
+// is new (a re-imported package root keeps its Base's), and returns p's
+// xattrs for the caller to store (prompts/113).
+func (s *Session) importDiskAttributes(id, p string) (map[string][]byte, error) {
+	x, a, err := bundleAttributes(p)
 	if err != nil {
-		return nil, errors.Wrapf(err, "reading %q", p)
+		return nil, err
 	}
 
-	a, err := fs.ReadExtendedAttributes(context.Background(), e, fs.AttributeOptions{Xattrs: fs.XattrsAll})
+	if rec, ok := s.st.Get(id); ok && rec.Base == nil && a != nil {
+		if err := s.st.SetDiskAttributes(id, a.BSDFlags, int64(a.BirthTime)); err != nil {
+			return nil, errors.Wrapf(err, "storing flags and birth time of %q", p)
+		}
+	}
+
+	return x, nil
+}
+
+// bundleAttributes reads the xattrs, BSD flags and birth time of p (not a
+// symlink's target) through kopia's localfs, the same reader its uploader
+// uses. fileproviderd's own bookkeeping xattrs (com.apple.fileprovider.*) and
+// our private ones are left out: restore would otherwise write them back onto
+// a materialized package.
+func bundleAttributes(p string) (map[string][]byte, *fs.ExtendedAttributes, error) {
+	e, err := localfs.NewEntry(p)
 	if err != nil {
-		return nil, errors.Wrapf(err, "reading xattrs of %q", p)
+		return nil, nil, errors.Wrapf(err, "reading %q", p)
+	}
+
+	a, err := fs.ReadExtendedAttributes(context.Background(), e,
+		fs.AttributeOptions{Xattrs: fs.XattrsAll, BSDFlags: true, BirthTime: true})
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "reading xattrs of %q", p)
 	}
 
 	x := map[string][]byte{}
@@ -139,7 +159,7 @@ func bundleXattrs(p string) (map[string][]byte, error) {
 		}
 	}
 
-	return x, nil
+	return x, a, nil
 }
 
 const fileProviderXattrPrefix = "com.apple.fileprovider."
@@ -207,7 +227,7 @@ func (s *Session) importTree(parentID, srcDir string) error {
 			return err
 		}
 
-		x, err := bundleXattrs(p)
+		x, err := s.importDiskAttributes(id, p)
 		if err != nil {
 			return err
 		}
