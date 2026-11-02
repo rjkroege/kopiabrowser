@@ -28,6 +28,9 @@ enum TestDomainHarness {
     static let fixturePassword = "test-password"
     static let fixtureSource = "test@kopiabrowser:/tmp/kopiabrowser-testrepo/source"
     private static let fixtureCompleteMarker = "/tmp/kopiabrowser-testrepo/.complete"
+    private static let fixtureKopia = "/tmp/kopiabrowser-testrepo/bin/kopia"
+    private static let fixtureConfig = "/tmp/kopiabrowser-testrepo/config"
+    private static let privateSourcePrefix = "test@kopiabrowser:/swifttest/"
 
     /// Skips the calling test when tools/mkrepo.sh hasn't been run. Mirrors
     /// ConnectionTests.requireTestRepo().
@@ -70,7 +73,44 @@ enum TestDomainHarness {
             displayName: config.displayName)
     }
 
-    /// Removes the DomainConfig and its per-domain state directory. Never
+    /// A r/w domain on its own new source in the fixture repository, seeded
+    /// with one small file. Any test that commits a snapshot must use this:
+    /// the Go tests depend on the fixture source holding exactly mkrepo.sh's
+    /// three snapshots. teardown(_:) deletes the source.
+    static func makePrivateSourceDomain() throws -> NSFileProviderDomain {
+        try requireFixture()
+
+        let tree = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tree) }
+        try Data("private source\n".utf8).write(to: tree.appendingPathComponent("seed.txt"))
+
+        let source = privateSourcePrefix + UUID().uuidString
+        try runFixtureKopia(["snapshot", "create", tree.path, "--override-source=\(source)", "--no-progress"])
+
+        return try makeDomain(source: source)
+    }
+
+    private static func runFixtureKopia(_ args: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: fixtureKopia)
+        process.arguments = ["--config-file=\(fixtureConfig)"] + args
+        process.environment = ["KOPIA_PASSWORD": fixturePassword, "KOPIA_CHECK_FOR_UPDATES": "false",
+                               "HOME": NSHomeDirectory(),
+                               "KOPIA_LOG_DIR": "/tmp/kopiabrowser-testrepo/logs"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+            throw NSError(domain: "TestDomainHarness", code: Int(process.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: "kopia \(args.joined(separator: " ")) exited \(process.terminationStatus)"
+            ])
+        }
+    }
+
+    /// Removes the DomainConfig and its per-domain state directory, and the
+    /// source itself if it came from makePrivateSourceDomain. Never
     /// touches the shared kopia config/credential (those are meant to persist
     /// across the whole test run — see makeDomain). Does NOT close the
     /// session: DomainSession.close() -> repo.close synchronously flushes any
@@ -80,8 +120,17 @@ enum TestDomainHarness {
     /// teardown to do it safely.
     static func teardown(_ domain: NSFileProviderDomain) {
         var all = DomainConfig.loadAll()
+        let source = all.first { $0.id == domain.identifier.rawValue }?.source
         all.removeAll { $0.id == domain.identifier.rawValue }
         DomainConfig.saveAll(all)
+
+        if let source, source.hasPrefix(privateSourcePrefix) {
+            do {
+                try runFixtureKopia(["snapshot", "delete", "--all-snapshots-for-source", "--delete", source])
+            } catch {
+                XCTFail("deleting private source \(source): \(error)")
+            }
+        }
 
         if let dir = Shared.stateDir(for: domain.identifier.rawValue) {
             try? FileManager.default.removeItem(at: dir)

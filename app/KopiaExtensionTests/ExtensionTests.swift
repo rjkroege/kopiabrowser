@@ -14,8 +14,8 @@
 // DomainSessionTests.swift's header comment for why: session close / the
 // debounce timer both flush pending dirty state into a real snapshot, so
 // only a test that explicitly wants that is allowed to leave anything dirty).
-// Adds one manifest to the shared P0 fixture — re-run tools/mkrepo.sh
-// afterward before running `make test-cover`.
+// It commits to a private source (TestDomainHarness.makePrivateSourceDomain),
+// never the fixture source, whose three snapshots the Go tests depend on.
 
 import FileProvider
 import XCTest
@@ -545,10 +545,10 @@ final class ExtensionTests: XCTestCase {
         wait(for: [exp], timeout: 5)
     }
 
-    /// Adds one real manifest to the shared P0 fixture — run tools/mkrepo.sh
-    /// afterward before `make test-cover`. See this file's header comment.
+    /// Commits a real manifest, to a private source. See this file's header
+    /// comment.
     func testSnapshotNowFullRoundTripViaPerformAction() throws {
-        let domain = try TestDomainHarness.makeDomain()
+        let domain = try TestDomainHarness.makePrivateSourceDomain()
         defer { TestDomainHarness.teardown(domain) }
         let ext = Extension(domain: domain)
 

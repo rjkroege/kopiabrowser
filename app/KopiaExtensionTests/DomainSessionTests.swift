@@ -14,9 +14,8 @@
 //   debounce timer takes to fire.
 // - testWritePathFullRoundTripCreatesRealSnapshot is the one test in this
 //   file that deliberately calls snapshotNow() to flush deterministically.
-//   It adds one manifest to the shared P0 fixture repo — re-run
-//   tools/mkrepo.sh afterward before running the Go suite (`make test-cover`),
-//   exactly like tools/testsnap.sh's accept/write-accept already require.
+//   It commits to a private source (TestDomainHarness.makePrivateSourceDomain),
+//   never the fixture source, whose three snapshots the Go tests depend on.
 
 import FileProvider
 import XCTest
@@ -104,8 +103,7 @@ final class DomainSessionTests: XCTestCase {
         let names = Set(items.map(\.name))
 
         // Fixture tree per tools/README.md. A superset check (not equality)
-        // because testWritePathFullRoundTripCreatesRealSnapshot (this file) and
-        // tools/testsnap.sh both leave extra manifests/files in the shared
+        // because tools/testsnap.sh leaves extra manifests/files in the shared
         // fixture until the next tools/mkrepo.sh reset.
         let expected: Set<String> = ["README.txt", "empty.txt", "link-to-readme", "media", "docs", "code"]
         XCTAssertTrue(expected.isSubset(of: names), "missing: \(expected.subtracting(names))")
@@ -281,12 +279,9 @@ final class DomainSessionTests: XCTestCase {
 
     // MARK: the one deliberately repo-mutating test
 
-    /// Adds a real manifest to the shared P0 fixture repo — run
-    /// tools/mkrepo.sh afterward before running `make test-cover`. Kept to a
-    /// single test so the whole Swift suite's footprint on the fixture stays
-    /// exactly this one manifest.
+    /// Commits a real manifest, to a private source.
     func testWritePathFullRoundTripCreatesRealSnapshot() throws {
-        let domain = try TestDomainHarness.makeDomain()
+        let domain = try TestDomainHarness.makePrivateSourceDomain()
         defer { TestDomainHarness.teardown(domain) }
         let session = try DomainSession.open(domain: domain)
 

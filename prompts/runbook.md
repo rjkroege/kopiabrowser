@@ -820,7 +820,8 @@ Conflicts (an external snapshot advancing the source while local edits are
 pending) emit `conflict.detected` to os_log and the stats log; the snapshot
 still proceeds (last-writer-wins). Both `accept` and `write-accept` add a
 manifest to the fixture repo — rerun `tools/mkrepo.sh` afterward to reset it
-for the Go unit tests.
+for the Go unit tests. (`make test-swift` doesn't: its committing tests use
+private `test@kopiabrowser:/swifttest/…` sources and delete them.)
 
 **Finder integration extras (followup phase).**
 - **Remove Download** (right-click a downloaded file/folder → *Remove Download*):

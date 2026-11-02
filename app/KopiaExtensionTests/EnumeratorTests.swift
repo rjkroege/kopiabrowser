@@ -422,18 +422,23 @@ final class EnumeratorTests: XCTestCase {
     /// per-call cap — the same assertion prompts/073 fixed for
     /// `DirectoryEnumerator`, just on the change-feed delivery calls
     /// instead of the initial listing.
+    ///
+    /// Local creates only reach this feed once a snapshot commits them (they
+    /// are deliberately not echoed per write, prompts/114), so the test commits
+    /// one, to a private source.
     func testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize() throws {
-        let ext = try makeExtension()
+        let ext = Extension(domain: try TestDomainHarness.makePrivateSourceDomain())
         defer { TestDomainHarness.teardown(ext.domain) }
         let session = try ext.session()
 
         let dir = try session.createItem(.init(parentID: "root", name: "swifttest-changes-\(UUID().uuidString)", type: "d"))
-        defer { try? session.deleteItem(dir.id, recursive: true) }
 
         let childCount = 10
         for i in 0..<childCount {
             _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
         }
+
+        try session.snapshotNow()
 
         let enumerator = WorkingSetEnumerator(ext: ext)
         let anchor = NSFileProviderSyncAnchor(Data())
