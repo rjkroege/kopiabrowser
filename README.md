@@ -69,6 +69,24 @@ git config --global url."file:///".insteadOf "/"
 The Unmount dialog's **Loss Check and Unmount** lists such files before anything
 is lost. Details are in [prompts/116](prompts/116-hard-linked-files-never-reach-the-store.md).
 
+## Permissions and ownership
+
+FileProvider carries only the owner's permission bits, and fileproviderd runs as
+you.
+
+- **Group and other bits don't show in a mount.** A file arriving from the
+  repository shows only its owner bits: one stored as `0644` shows as `-rw-------`.
+  The repository keeps `0644`. Eviction doesn't change this: the local file and its
+  mode stay.
+- **`chmod` narrows.** It stores the owner's bits and zeroes group and other, so
+  `chmod 755` stores `0700` and `chmod 644` stores `0600`, whatever the local file
+  shows. A `kopia restore` gets those modes. A `chmod` that doesn't change the owner's
+  bits may not be noticed at all.
+- **Don't `chown` files in a mount.** fileproviderd can't open a file you no longer
+  own, so that file stops syncing, and Finder shows the problem, until you give it
+  back.
+- **`chgrp` isn't stored.** It's lost when you remount.
+
 # Building without a paid Apple Developer account
 
 The project owner's builds use a paid Apple Developer Program account (team

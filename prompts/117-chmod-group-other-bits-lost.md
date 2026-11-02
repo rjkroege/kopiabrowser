@@ -5,9 +5,41 @@ status: in-progress
 priority: medium
 type: bug
 created: 2026-10-31
-updated: 2026-10-31
+updated: 2026-11-02
 tags: [permissions, mode, fileprovider, fidelity, prompts-111, prompts-112]
 ---
+
+## Decision (the user, 2026-11-02): option 3, narrow
+
+A `chmod` stores the owner's bits and zeroes group, other and the special bits:
+`chmod 755` stores `0700`. This replaces the Goal below, rule (b), the guard and
+the mirror-execute rule, whose code is removed. "Research", "Design", the tables
+and the checklist below describe that abandoned rule. A new file still gets the
+022 guess (`0644`, or `0755` when executable).
+
+"For files owned by me" needs no check. Every file that syncs is one
+fileproviderd, running as the user, can open, and a `chmod` event needs that too.
+
+Facts that changed the picture:
+- Eviction keeps the inode, so it keeps the mode. Earlier text saying fileproviderd
+  "makes up" group and other after Remove Download is wrong.
+- A file arriving from the provider gets a placeholder inode with owner bits only,
+  when its parent is listed (`0644` shows as `-rw-------`). Kopia keeps `0644`.
+- Reads and in-place writes change neither mode. A save that replaces the file
+  takes the new file's mode on disk; the stored mode stays. Measured 2026-11-02.
+- Unmeasured: the raw `fileSystemFlags` integer, and whether a chmod that leaves
+  the owner's bits alone (`chmod 640` on `0644`) sends any event.
+
+**`chown`, live on `debugexercise`, 2026-11-02:**
+- `chgrp everyone zz`: no event, disk changed, stored entry and snapshot unchanged.
+  Lost on a remount, since the file is rebuilt with the user's group.
+- `chown root zz` without root: `Operation not permitted`.
+- The user's `chown` of `piddle` (with privileges): fileproviderd's
+  `fetch-metadata` failed with `POSIX 13 Permission denied`, `cannotOpenByHandle`,
+  retried with growing delays (13:24:29 to 13:25:03). The extension heard nothing.
+  Finder showed the problem. With the owner restored, the errors stopped:
+  `errors: 0`, `stream reset: no`, and a new file synced.
+- Not measured: whether other files keep syncing while one is chowned away.
 
 ## Goal
 
@@ -29,6 +61,8 @@ clone `_drafts/supragenius-hybrid-74d`):
   right while the snapshot is wrong. The difference only shows in a restore
   outside the mount, or in another client.
 
+so: a BlotApp.h should be 0644 yes? So... adding exec perms seems wrong.
+
 **Why.** FileProvider can express only the owner's bits
 (`NSFileProviderFileSystemFlags`: `.userReadable`, `.userWritable`,
 `.userExecutable`). 112 Task 6 / prompts/111 chose: take the owner's bits
@@ -40,15 +74,35 @@ but `chmod 755` comes out as `0744`.
 What the extension can and cannot know:
 - It sees the owner's bits change. It never sees the group/other bits the
   user typed.
+
+I think that setting group/other bits to 0 is probably fine.
+
 - On the local disk the file really is `0755`. fileproviderd hands us the
-  template, not the file. A `createItem` with contents does give a content
+  template, not the file. 
+
+What do you mean by "hands us the template"? 
+
+A `createItem` with contents does give a content
   URL whose mode could be read (check whether it is the user's mode or
   fileproviderd's copy), but a `modifyItem` with only `fileSystemFlags`
   changed has no URL.
 
+confirm: we get a url on a file create?
+confirm: we get a url on a file move/rename?
+confirm we get a file id on setting attributes?
+
+so: we can store the url (or inode) in the database? and then lookup the inode from the oid and then the perms? Maybe the oid is the inode? see findingFilePathFromInodemacOS.md in this directory.
+
+then always possible to know the real permissions. 
+
+
+
 ## Task
 
 1. **Check what is knowable.** On a scratch domain:
+
+just continue to use debugexercise
+
    - `chmod 755`, `750`, `700`, `600`, `644`, `a-x` on a `0644` and a `0755`
      file;
    - `touch`/create with a umask of `022` and of `077`.
@@ -62,6 +116,9 @@ What the extension can and cannot know:
      clear it for all. `0644` + `chmod +x` → `0755`; `0640` → `0750`;
      `0600` → `0700`. That matches `chmod +x` under a `022` umask, which is
      the common case. It can't express `chmod 744` or `chmod 711`.
+
+just 0-out the group and world perms. Seems simpler.
+
    - b. **Read the real mode** from the local file, if step 1 shows it can
      be done. Exact, but costs a stat per permission change and needs the
      path.
@@ -70,6 +127,9 @@ What the extension can and cannot know:
 
    **Decision: user chose (b), 2026-10-31** ("agree. prefer (b)"), with (a)
    as the fallback when the real mode can't be read. See "Design" below.
+
+see above: adjusted decision.
+
 3. Implement it in Go (`withUserBits`/`modeForUserBits`). Test the table
    from step 1 in `session/metadata_test.go`. (Revised for (b): Swift also
    sends the stat'ed mode, `diskMode`, when it has one; see "Design".)
@@ -126,6 +186,9 @@ file carries the user's mode.** Both need the live check below.
   `userReadable`, `userWritable`, `hidden`, `pathExtensionHidden`
   (`NSFileProviderItem.h`): nothing for group/other.
 
+summarize the above section
+
+
 Risks to check live: `getUserVisibleURL` called while fileproviderd waits on
 the same item's `modifyItem` (bounded by a 2 s timeout, then rule (a)); the
 security scope from inside the extension; and whether the mode on disk is
@@ -146,18 +209,22 @@ means absent, while the stat'ed mode is evidence that Go weighs against the
 stored mode (the guard below).
 
 **Rule for `item.modify`** (`chmodMode(stored, userMode, diskMode)`):
+
 - **(b) with `diskMode`:** group/other and setuid/setgid/sticky come from the
   disk; the owner's bits stay `userMode`'s, so the returned item agrees with
   the flags fileproviderd sent (no flag ping-pong).
+
 - **Guard:** an item fileproviderd wrote from a snapshot shows only its
   owner bits on disk (`0644` as `-rw-------`, 112 Task 9). A disk mode with
   no group/other bits is therefore as likely fileproviderd's rendering as
   the user's choice. If the disk has none and the stored mode has some, the
   disk's group/other are ignored and (a) applies. Without this, a
   `chmod u+x` on a remounted `0644` file would store `0700`.
+
 - **(a) fallback, "mirror execute"** (no `diskMode`, or the guard): replace
   the owner's bits; if the owner's x turns on, set x for group/other where
   they have r; if it turns off, clear x for all; otherwise keep group/other.
+
 - **Limits:** with the guard, `chmod 600`/`700`/`go-rwx` on a file stored
   with group/other bits keeps them (`0644` + `chmod 700` → `0755`). A change
   to group/other alone is stored only if fileproviderd sends a `modifyItem`
@@ -243,7 +310,8 @@ the Go log for `item.modify mode:`.
 
 ## Acceptance criteria
 
-- `chmod 755` on a `0644` file on the mount is snapshotted as `0755`.
+- `chmod 755` on a `0644` file on the mount is snapshotted as `0700` (the
+  2026-11-02 decision; live check pending).
 - The chosen rule and its limits are written in design.md Q5 "Limits".
 - Tests cover the step 1 table.
 

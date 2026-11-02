@@ -432,64 +432,6 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         }
     }
 
-    /// The permission bits (0o7777) of the file at url, or nil if it cannot
-    /// be stat'ed or is a symlink (prompts/117). lstat only: it reads no
-    /// content, so it needs no file coordination and never materializes a
-    /// dataless file.
-    static func diskMode(at url: URL) -> UInt32? {
-        var st = stat()
-        guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT != S_IFLNK else {
-            return nil
-        }
-        return UInt32(st.st_mode & 0o7777)
-    }
-
-    /// The permission bits of the item's user-visible file, for a chmod,
-    /// which fileproviderd reports only as the owner's bits (prompts/117
-    /// rule (b)). On macOS the extension may read the user-visible location
-    /// through the security-scoped URL getUserVisibleURL returns (the
-    /// header's restriction is for iOS). nil, and Go falls back to rule (a),
-    /// if that fails or takes longer than timeout: this runs inside a
-    /// modifyItem that fileproviderd is waiting on.
-    func userVisibleDiskMode(for identifier: NSFileProviderItemIdentifier, timeout: TimeInterval = 2) -> UInt32? {
-        guard let manager = NSFileProviderManager(for: domain) else {
-            return nil
-        }
-
-        let sem = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var mode: UInt32?
-        var failure: String?
-
-        manager.getUserVisibleURL(for: identifier) { url, error in
-            var m: UInt32?
-            if let url {
-                let scoped = url.startAccessingSecurityScopedResource()
-                m = Self.diskMode(at: url)
-                if scoped {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
-            lock.lock()
-            mode = m
-            failure = m == nil ? (error?.localizedDescription ?? (url == nil ? "no url" : "stat failed")) : nil
-            lock.unlock()
-            sem.signal()
-        }
-
-        if sem.wait(timeout: .now() + timeout) == .timedOut {
-            extLog.error("userVisibleDiskMode item=\(identifier.rawValue, privacy: .public) timed out after \(timeout)s")
-            return nil
-        }
-
-        lock.lock()
-        defer { lock.unlock() }
-        if let failure {
-            extLog.error("userVisibleDiskMode item=\(identifier.rawValue, privacy: .public) failed: \(failure, privacy: .public)")
-        }
-        return mode
-    }
-
     public func createItem(basedOn itemTemplate: NSFileProviderItem,
                            fields: NSFileProviderItemFields,
                            contents url: URL?,
@@ -533,12 +475,6 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     packageType: packageType)
                 Self.applyMetadata(from: itemTemplate, fields: fields, current: [:],
                                    xattrs: &args.xattrs, userMode: &args.userMode)
-                // The content file carries the creator's mode, umask
-                // included (prompts/117). A folder has none.
-                if let url, !isSymlink {
-                    args.diskMode = Self.diskMode(at: url)
-                    extLog.info("createItem mode name=\(itemTemplate.filename, privacy: .public) user=\(args.userMode.map { String($0, radix: 8) } ?? "-", privacy: .public) disk=\(args.diskMode.map { String($0, radix: 8) } ?? "-", privacy: .public)")
-                }
 
                 let ffi = try session.createItem(args)
 
@@ -600,12 +536,6 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let current = syncsXattrs ? (try session.item(identifier: item.itemIdentifier).xattrs ?? [:]) : [:]
                 Self.applyMetadata(from: item, fields: changedFields, current: current,
                                    xattrs: &args.xattrs, userMode: &args.userMode)
-                // fileSystemFlags carry only the owner's bits; the user's
-                // file has the rest (prompts/117).
-                if changedFields.contains(.fileSystemFlags) {
-                    args.diskMode = self.userVisibleDiskMode(for: item.itemIdentifier)
-                    extLog.info("modifyItem mode item=\(itemID, privacy: .public) user=\(args.userMode.map { String($0, radix: 8) } ?? "-", privacy: .public) disk=\(args.diskMode.map { String($0, radix: 8) } ?? "-", privacy: .public)")
-                }
 
                 let ffi = try session.modifyItem(args)
                 let elapsedMs = Self.elapsedMs(since: reqStart)

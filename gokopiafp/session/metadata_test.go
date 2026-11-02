@@ -102,15 +102,14 @@ func TestItemOpsUserMode(t *testing.T) {
 
 	root := enumerate(t, m, handle, "root")
 
-	// chmod u+x on a 0644 file with only the owner's bits: rule (a) of
-	// prompts/117 mirrors the execute bit where group/other can read.
+	// chmod u+x on a 0644 file: group and other are zeroed (prompts/117).
 	got := itemFrom(t, call(t, m, map[string]any{
 		"op": "item.modify", "handle": handle,
 		"args": map[string]any{"itemID": root["README.txt"].ID, "userMode": 0o700},
 	}))
 
-	if got.Mode != 0o755 {
-		t.Errorf("u+x on 0644 gave %#o; want 0755", got.Mode)
+	if got.Mode != 0o700 {
+		t.Errorf("u+x on 0644 gave %#o; want 0700", got.Mode)
 	}
 
 	for _, tc := range []struct {
@@ -131,153 +130,6 @@ func TestItemOpsUserMode(t *testing.T) {
 		got := itemFrom(t, call(t, m, map[string]any{"op": "item.create", "handle": handle, "args": args}))
 		if got.Mode != tc.want {
 			t.Errorf("create %s with user bits %#o gave %#o; want %#o", tc.name, tc.user, got.Mode, tc.want)
-		}
-	}
-}
-
-func u32(v uint32) *uint32 { return &v }
-
-// chmodTable is prompts/117 step 1's table: each chmod on a 0644 and a 0755
-// file whose user-visible file shows its real mode. fallback is what rule (a)
-// stores from the owner's bits alone; exact what rule (b) stores from the
-// disk mode. Where exact is not the chmod's mode, that is the guard's limit
-// (design.md Q5 "Limits").
-var chmodTable = []struct {
-	name            string
-	cur, disk       uint32
-	fallback, exact uint32
-}{
-	{"0644 chmod 755", 0o644, 0o755, 0o755, 0o755},
-	{"0644 chmod 750", 0o644, 0o750, 0o755, 0o750},
-	{"0644 chmod 700", 0o644, 0o700, 0o755, 0o755}, // guard: disk has no group/other
-	{"0644 chmod 600", 0o644, 0o600, 0o644, 0o644}, // guard
-	{"0644 chmod 644", 0o644, 0o644, 0o644, 0o644},
-	{"0644 chmod a-x", 0o644, 0o644, 0o644, 0o644},
-	{"0755 chmod 755", 0o755, 0o755, 0o755, 0o755},
-	{"0755 chmod 750", 0o755, 0o750, 0o755, 0o750},
-	{"0755 chmod 700", 0o755, 0o700, 0o755, 0o755}, // guard
-	{"0755 chmod 600", 0o755, 0o600, 0o644, 0o644}, // guard
-	{"0755 chmod 644", 0o755, 0o644, 0o644, 0o644},
-	{"0755 chmod a-x", 0o755, 0o644, 0o644, 0o644},
-	// An item fileproviderd wrote from a snapshot shows only its owner bits
-	// (0644 as -rw-------, prompts/112 Task 9).
-	{"faulted 0644 chmod 755", 0o644, 0o755, 0o755, 0o755},
-	{"faulted 0644 chmod u+x", 0o644, 0o700, 0o755, 0o755}, // guard
-	// Nothing stored for group/other: the disk's none is the user's.
-	{"0700 chmod 600", 0o700, 0o600, 0o600, 0o600},
-	{"0600 chmod 640", 0o600, 0o640, 0o600, 0o640},
-	{"0644 chmod 711", 0o644, 0o711, 0o755, 0o711},
-	{"0644 chmod 744", 0o644, 0o744, 0o755, 0o744},
-	{"setgid kept", 0o2755, 0o2750, 0o2755, 0o2750},
-}
-
-func TestChmodModeTable(t *testing.T) {
-	for _, tc := range chmodTable {
-		user := tc.disk & 0o700
-
-		if got := chmodMode(tc.cur, &user, nil); got != tc.fallback {
-			t.Errorf("%s, owner bits only: %#o; want %#o", tc.name, got, tc.fallback)
-		}
-
-		if got := chmodMode(tc.cur, &user, u32(tc.disk)); got != tc.exact {
-			t.Errorf("%s, disk %#o: %#o; want %#o", tc.name, tc.disk, got, tc.exact)
-		}
-	}
-
-	// The owner's bits are fileproviderd's when the two disagree (a later
-	// chmod not reported yet), so the returned item matches what it sent.
-	if got := chmodMode(0o644, u32(0o600), u32(0o755)); got != 0o655 {
-		t.Errorf("owner bits from flags: %#o; want 0655", got)
-	}
-
-	if got := chmodMode(0o644, nil, u32(0o750)); got != 0o750 {
-		t.Errorf("disk only: %#o; want 0750", got)
-	}
-
-	if got := chmodMode(0o644, nil, nil); got != 0o644 {
-		t.Errorf("nothing known: %#o; want 0644", got)
-	}
-
-	if got := chmodMode(0, u32(0o700), nil); got != 0o755 {
-		t.Errorf("unknown stored mode: %#o; want 0755", got)
-	}
-}
-
-// A create's content file carries the creator's umask (prompts/117 step 1:
-// touch under 022 and 077).
-func TestCreateModeTable(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		user, disk *uint32
-		want       uint32
-	}{
-		{"umask 022 file", u32(0o600), u32(0o644), 0o644},
-		{"umask 077 file", u32(0o600), u32(0o600), 0o600},
-		{"umask 022 script", u32(0o700), u32(0o755), 0o755},
-		{"umask 077 script", u32(0o700), u32(0o700), 0o700},
-		{"umask 022, no disk", u32(0o600), nil, 0o644},
-		{"umask 077, no disk (the guess)", u32(0o600), nil, 0o644},
-		{"folder, umask 077 (no content file)", u32(0o700), nil, 0o755},
-		{"disk only", nil, u32(0o640), 0o640},
-		{"owner from flags", u32(0o700), u32(0o644), 0o744},
-		{"nothing", nil, nil, 0},
-	} {
-		if got := createMode(tc.user, tc.disk); got != tc.want {
-			t.Errorf("%s: %#o; want %#o", tc.name, got, tc.want)
-		}
-	}
-}
-
-// The FFI path: item.modify and item.create with diskMode (rule (b)) and
-// with only userMode (rule (a)).
-func TestItemOpsDiskMode(t *testing.T) {
-	m := NewManager()
-	handle := openSession(t, m, false)
-	retargetSession(t, m, handle)
-
-	root := enumerate(t, m, handle, "root")
-	id := root["README.txt"].ID
-
-	modify := func(args map[string]any) Item {
-		args["itemID"] = id
-		return itemFrom(t, call(t, m, map[string]any{"op": "item.modify", "handle": handle, "args": args}))
-	}
-
-	// prompts/117's live case: chmod 755 on a 0644 file.
-	if got := modify(map[string]any{"userMode": 0o700, "diskMode": 0o755}); got.Mode != 0o755 {
-		t.Errorf("chmod 755 on 0644 with the disk mode gave %#o; want 0755", got.Mode)
-	}
-
-	if got := modify(map[string]any{"userMode": 0o700, "diskMode": 0o750}); got.Mode != 0o750 {
-		t.Errorf("chmod 750 gave %#o; want 0750", got.Mode)
-	}
-
-	if got := modify(map[string]any{"userMode": 0o600, "diskMode": 0o644}); got.Mode != 0o644 {
-		t.Errorf("chmod 644 gave %#o; want 0644", got.Mode)
-	}
-
-	// Guard: a disk with no group/other bits does not erase stored ones.
-	if got := modify(map[string]any{"userMode": 0o700, "diskMode": 0o700}); got.Mode != 0o755 {
-		t.Errorf("u+x on a disk showing -rw------- gave %#o; want 0755", got.Mode)
-	}
-
-	for _, tc := range []struct {
-		name string
-		args map[string]any
-		want uint32
-	}{
-		{"umask022.txt", map[string]any{"userMode": 0o600, "diskMode": 0o644}, 0o644},
-		{"umask077.txt", map[string]any{"userMode": 0o600, "diskMode": 0o600}, 0o600},
-		{"umask077.sh", map[string]any{"userMode": 0o700, "diskMode": 0o700}, 0o700},
-		{"guess.txt", map[string]any{"userMode": 0o600}, 0o644},
-	} {
-		args := tc.args
-		args["parentID"], args["name"], args["type"] = "root", tc.name, "f"
-		args["contentPath"] = writeTemp(t, tc.name)
-
-		got := itemFrom(t, call(t, m, map[string]any{"op": "item.create", "handle": handle, "args": args}))
-		if got.Mode != tc.want {
-			t.Errorf("create %s gave %#o; want %#o", tc.name, got.Mode, tc.want)
 		}
 	}
 }
