@@ -1,11 +1,11 @@
 ---
 id: 113
 title: "Materialize a package with kopia's restore (FilesystemOutput) instead of our own tree walk, so xattrs, flags and times come back for free"
-status: in-progress
+status: done
 priority: medium
 type: refactor
 created: 2026-10-30
-updated: 2026-11-02
+updated: 2026-11-03
 tags: [package, kopia, fork, restore, xattr, fetch-contents, part-of-112]
 ---
 
@@ -38,6 +38,15 @@ reach the snapshot, then come back when the package is materialized, both
 in the same session and after a remount. Against the unfixed code, all
 six checks fail. Symlinks inside a package were already covered:
 `writeBundle` makes one, and every materialize test compares it.
+
+**Live, 2026-11-03** (release 64bb030e, `debugexercise` r/w): `Gap113b.nib`
+copied in with `info.nib` `hidden` and `classes.nib` born 2020 (mtime 2022).
+The snapshot (manifest `360d560b…`) stores `flags: 32768` (UF_HIDDEN) on
+`info.nib` and `btime 2020-01-02T08:04:00Z` on `classes.nib`.
+`FileManager.evictUbiquitousItem` evicted it; the next read ran
+`fetchContents item=i5 bytes=0` (package.materialize), and the files came
+back `hidden` and born 2020, with the 2022 mtime. Materialized files still
+carry `com.apple.quarantine`: that's prompts/118.
 
 **Other acceptance items.**
 - "Freezes only dirty content under that package" holds by design.
