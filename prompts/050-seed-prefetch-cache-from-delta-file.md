@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: feature
 created: 2026-08-17
-updated: 2026-08-17
+updated: 2026-11-03
 tags: [prefetch, delta, spotlight, performance]
 ---
 
@@ -104,3 +104,115 @@ hit against content already on disk, not a new remote fetch. Concretely:
 - Does not address the *enumeration* cost of Spotlight indexing (048/049's
   concern) — only removes the redundant re-download once an item is
   already being read. Complementary, not a replacement.
+
+## Summary of existing text (2026-11-03)
+
+- **Problem (seen live 2026-08-17):** after a debounced snapshot uploads a
+  freshly-written file, `CommitSnapshot` unlinks its delta file. Minutes
+  later Spotlight's indexer calls `fetchContents` on the now-clean item, and
+  with no local copy the extension downloads the whole file back from the
+  repo (two files, ~3GB in all, took 279s and 358s).
+- **Proposed fix:** when a record goes from dirty to clean, move or hard-link
+  its delta file into the prefetch cache as a region covering the whole file
+  (instead of deleting it), so the next `content.ensure` is a cache hit. The
+  seeded entry follows the normal LRU and file-count caps, and must keep the
+  016/017 ordering (record updated first, delta released after).
+- **Acceptance:** a Go test (create, write, commit, then a full-range
+  `content.ensure` with a reader that fails the test on any repo read),
+  `go test -race ./...` clean, and a live re-run in which the post-commit read
+  no longer logs a long `prefetch op:"new"`.
+- **Code as of today (unchanged since filing; nothing implemented):**
+  - `store.CommitSnapshot` (`gokopiafp/store/store.go` ~2012–2110) collects
+    `released` delta basenames and `os.Remove`s them after dropping the lock.
+    It skips release for items edited during the upload
+    (`Generation > captured`).
+  - `BuildOverlay.freezeContent` (`gokopiafp/overlay.go`) already hard-links
+    each dirty delta file into a staging dir, and `CreateSnapshot`
+    (`gokopiafp/createsnapshot.go`) `RemoveAll`s that dir when it returns.
+    So the exact uploaded bytes already sit on a second inode-sharing path
+    while the upload runs.
+  - `prefetch.Cache` (`gokopiafp/prefetch/cache.go`) has only `Ensure`
+    (grows a region by reading from the repo) and `Evict` (wired up by 076,
+    `prefetch.evict`). There is no entry point that adopts an existing file.
+    Each entry is keyed by the item's **ObjectID** and cleared when it
+    changes. The cap is a count of files (`DefaultMaxFiles=64`), not bytes.
+  - The cache is owned by `session.Session` (`session/session.go`), but the
+    commit runs inside `gokopiafp.CreateSnapshot`, which does not see the
+    cache. `SnapshotResult` does not return which items were released or
+    their new DirEntries.
+  - Swift `fetchContents` (`app/KopiaExtension/Extension.swift` ~249–265):
+    dirty item → `kfp_read` from the delta file; clean item →
+    `content.ensure(0,size)` and then a clone of the cache file. So a seeded
+    cache would make the post-commit full read a local clone.
+- **Related work landed since filing, none of which addresses this:**
+  - 112: the kopia fork, plus xattrs, BSD flags and birth time stored in
+    kopia.
+  - 113 (closed today) and 074: packages materialize via kopia's restore
+    (`package.materialize`), a path separate from the prefetch cache.
+  - 076: eviction reaches the prefetch cache.
+  - 073 and a93155b5: enumeration caching.
+  - 049: Spotlight tactics, done. 048: moot.
+  - Open follow-ups: 051 (backlog; it depends on 050 being a no-op for
+    `.kopiaignore`d records that stay dirty forever). 052 is moot.
+- **An untested lead not in the original text:** `Item.Version` goes from
+  `local:<generation>` while dirty to the kopia ObjectID once clean
+  (`session/ops.go` ~129–138, mapped to `contentVersion` in `Item.swift`).
+  fileproviderd sees that as a remote content change. That may be why it
+  dropped or refreshed its own materialized copy and fetched again, rather
+  than Spotlight simply asking for bytes it had already been given.
+
+## Going-forward proposal (2026-11-03)
+
+- **Keep 050 open; nothing has replaced it.** Before writing seeding code,
+  run one cheap diagnostic that only reads logs (it needs a live session, so
+  it belongs to whoever picks this up). Create a file, let it commit, and
+  check `extension-stderr.log` and the unified log for the order of events:
+  is the item reported with a new `contentVersion` before the refetch, and
+  does fileproviderd evict its own copy?
+  - **If yes:** the larger fix is to keep `contentVersion` the same across the
+    dirty→clean transition when the bytes did not change. For example, report
+    a version derived from the content, or keep the `local:<gen>` version
+    until the content really changes. That would avoid the fetch entirely,
+    making seeding a secondary optimization. Record that as a sibling issue,
+    or fold it into 050's Task, before implementing.
+  - **Either way,** seeding is still worth doing. Eviction followed by a
+    later reread, or `fetchPartialContents` from a sequential reader, would
+    then be served locally.
+- **Implementation shape given today's code:**
+  1. Add `prefetch.Cache.Adopt(itemID, objectID, srcPath string, size int64)
+     error`. It renames `srcPath` (or `os.Link`s it, then lets the caller
+     unlink) to `pathForLocked(itemID)` and sets `regions=[{0,size}]` and the
+     new objectID. It persists the entry, touches the LRU, and calls
+     `evictOldestLocked` when over the cap. Under `e.lock`, it replaces any
+     existing entry (stale ObjectID).
+  2. Have `store.CommitSnapshot` hand the released items back instead of
+     dropping them silently: return (or pass a callback with)
+     `[]Released{ID, ContentFile, NewBase}`. `NewBase` is the `updates[id]`
+     DirEntry, which carries the new ObjectID and size. Keep the unlink after
+     the lock is released. For each item, adopt the file first; only if
+     adopting fails, fall back to `os.Remove`.
+  3. Thread this from `CreateSnapshot` → `SnapshotResult` (for example, a
+     `Released` slice), or pass an adopt hook from the `Session` callers
+     (`session/debounce.go:312`, `session/ops.go:575`). The cache stays owned
+     by the session, and `gokopiafp` does not import `prefetch`.
+  4. Skip packages and their descendants: 074/113 materialize them through
+     restore, not the cache. Skip records that never go clean (051), and items
+     whose captured generation was superseded, which `CommitSnapshot` already
+     leaves out of `released`.
+  5. Crash safety: if the process dies between the commit and the adopt,
+     reconcile at open already drops a delta file whose record is clean. No
+     new reconcile state is needed. A half-adopted cache file without a
+     persisted entry is removed by `Cache.reconcile`; confirm that in a test.
+- **Disk-use guard:** design §7 says delta content is released to keep the
+  item evictable and save local disk. Because the cache cap counts files, not
+  bytes, 64 seeded multi-GB files could pin a lot of disk. Either add a byte
+  cap to `prefetch.Cache` along with Adopt, or seed only files below a size
+  threshold. Decide which and record it here before implementing.
+- **Tests (Go only):** the acceptance test as written, using `fakeReader`
+  from `prefetch/cache_test.go` set to fail on any read. Also test: Adopt
+  over a stale ObjectID entry, Adopt exceeding the cap evicts the oldest
+  entry, an item edited during the upload is not seeded, and
+  `go test -race ./...`.
+- **Live check:** as in the acceptance criteria. Also check
+  `stats prefetch {"op":"hit"}` for the item after the commit. Use
+  `actionaudit` (runbook §9), because this changes behaviour after commit.

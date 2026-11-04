@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: research
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-11-03
 tags: [fileproviderd, reconciliation, monitoring, fileproviderctl, tooling]
 ---
 
@@ -18,6 +18,129 @@ current sole method (`fileproviderctl dump`), which this session found
 degrades exactly then: intermittent multi-minute timeouts, and at least one
 observed case of genuinely garbled/binary output on an otherwise-successful
 run.
+
+## Summary of existing text (2026-11-03)
+
+- **Problem**: `fileproviderctl dump` (the only backlog measure when filed)
+  hangs/times out exactly under heavy load (15+ consecutive 90s timeouts
+  on 2026-09-03/04, domain "a") and twice returned garbled output, so its
+  readings needed hand corroboration (PID, `ReportCrash`) every time.
+- **Option 1 (`dump -l`)**: tried, negative — `-l` only trims the
+  per-item listing; dump stalls earlier, inside an `FPSpotlightIndexer`
+  section (2.71M pending / 2.86M total) that prints before the
+  reconciliation summary.
+- **`SupportsSearch`/`supportsStringSearchRequest`** is a red herring
+  (Finder search UI only); the open Spotlight question is whether 049's
+  `.metadata_never_index` (applied to `.git` trees only) covers the big
+  imports (a large source tree, Chromium, VTK, WPT). Never checked here; carried
+  by 081 (backlog).
+- **Option 3 (direct SQLite read)**: tried, **works** —
+  `sqlite3 -readonly "file:$DB?mode=ro"` against
+  `~/Library/Application Support/FileProvider/<instance-uuid>/database/db`
+  (WAL) returns in seconds while dump hangs, no observed interference.
+  Verified on macOS 26.6.2 (25G83) only; private schema, version-pinned.
+- **Triangulation**: `COUNT(*) FROM reconciliation_table` = Spotlight
+  `total-indexable-count` = dump's `reconciliation (2858389 entries)` —
+  three independent sources agree. So the raw row count is "every item
+  fileproviderd knows", **not** the backlog.
+- **`is_pending` decoded behaviourally** (no public decoder; SDK headers
+  checked): `11` = pre-registration (`fp_id IS NULL`, only shrinks);
+  `0`/`7` = resolved states fed from 11 (conservation holds across 55
+  five-minute ticks); `2` = mostly deletion tracking; `6`/`9` = noise;
+  later (`prompts/restart.md`) `12` = transient staging that folds back
+  into 11. `is_pending` does not track uploads (`decoration_is_uploading`
+  always 0 — wrong sampling granularity anyway). The largest
+  scheduling bucket `(4,4)` is dataless/quiescent placeholders.
+- **Side threads noted, not pursued**: `stream reset: yes` pending
+  ~42 min with tiny `FP anchor: 179` (leading hypothesis: anchor expiry
+  forces full resync); links to 077/079/082.
+- **Options 2 (WAL-size rate proxy) and 4 (self-degrading Monitor loop
+  over dump)** were proposed only.
+
+**Prior work since filing (not yet reflected above):**
+
+- `prompts/restart.md` — the interim workflow: a Claude-driven cron loop
+  running the `GROUP BY is_pending` query every ~6 min and republishing a
+  hand-maintained `reconciliation_backlog.html` Artifact; also the
+  screen-lock flat-line explanation and the `12` finding.
+- `gokopiafp/cmd/backlogserver` (commits `e38bb245`, `5dd683c5`,
+  `ff74414a`, `00912088`, `1ae3a327`, `f53474fd`, `91455034`,
+  `75e4498e`) — standalone Go dashboard that replaced that loop. It polls
+  `reconciliation_table` `is_pending` counts via `sqlite3 -readonly`
+  (`reconcile.go`), log-scale chart, paired with extension request rate,
+  fileproviderd + extension CPU% via libproc (`cpustats.go`), cold-start
+  annotations, `/api/reconciliation` JSON. In-memory only. Documented in
+  `prompts/runbook.md` §5 ("Live dashboard"). This is option 3 built.
+- **Known limit of backlogserver**: DB auto-discovery (newest `-wal`
+  mtime under `FileProvider/*/database/db`) cannot prove the DB belongs
+  to our domain — on 2026-09-14 it picked a stale DB (`3E339800-…`,
+  `is_pending=62`) while the real domain held millions pending. It shows
+  a ⚠ banner; pass `-reconciliation-db <path>` explicitly.
+- Related closures that used this data: 006 and 087 (fileproviderd's own
+  pacing dominates; our lock wait is noise, via 090's attribution
+  logging), 086 (moot, Apple-side), 082 (moot), 079 (done), 077
+  (superseded). 049 done; 081 (Spotlight) still backlog.
+- Not built: WAL-rate proxy (option 2; the WAL is only used for
+  discovery freshness), dump fallback loop (option 4), decoding of
+  `is_pending` 6/9 or `fs/fp_scheduling_state` values.
+- Environment drift: host is now macOS 27 (guest VM still 26.6.2); the
+  schema and `is_pending` meanings were only ever verified on 26.6.2.
+
+## Going-forward proposal (2026-11-03)
+
+The measurement problem this issue set out to solve is solved in
+practice: the direct SQLite read (option 3) works under load and is
+already packaged as `backlogserver`. What is left is small and mostly
+about trusting its numbers.
+
+**Do:**
+
+- **Re-verify on macOS 27 first.** Run the read-only `.schema` capture
+  and the `GROUP BY is_pending` query against the live domain's DB; diff
+  the schema against the 26.6.2 capture (the scratchpad copy is gone, so
+  commit a trimmed `reconciliation_table`/`tombstone_table` schema
+  snippet into this issue or `runbook.md` this time). If columns or
+  values moved, update `reconcile.go` and the semantics notes.
+- **Fix DB-to-domain identification in backlogserver** — the one real
+  correctness gap. Find a deterministic mapping from our domain to its
+  `FileProvider/<instance-uuid>/` directory (candidates: a per-domain
+  `fileproviderctl dump <domain-uuid>` line naming the DB/instance path;
+  a row in `engine_state`; a match between a known item filename in our
+  `store.bbolt` and `FS_snapshot.filename`). Replace the
+  newest-WAL guess with it, and keep the ⚠ banner only as a fallback.
+- **Define the headline "backlog" number** and show it in
+  backlogserver: count of `is_pending=11` (+ `12`) as "not yet
+  registered", `is_pending=2` as "deletion work", and `tombstone_table`
+  rows. Label it "as decoded on macOS N" and keep the raw buckets
+  visible. Do not show `COUNT(*)` as the backlog.
+- **Optional, cheap:** persist backlogserver's reconciliation samples to
+  a small append-only file (e.g. JSONL in the App Group logs dir) so a
+  restart or multi-day watch keeps history. Today it starts empty.
+- **Update `prompts/skills-reconciliation-monitoring.md`**: make the
+  SQLite query / backlogserver the primary method and demote
+  `fileproviderctl dump` to a cross-check for `stream reset` and
+  itemNotFound expired-vs-🛑 (which the DB does not give us directly).
+- **Hand option 0 (Spotlight indexer) to 081** and say so here; it is a
+  performance question, not a measurement one, since the SQL path does
+  not depend on dump getting past `FPSpotlightIndexer`.
+
+**Drop:**
+
+- Option 2 (WAL-size rate proxy): superseded — a direct row count is
+  available and cheap, and backlogserver already charts the trend plus
+  fileproviderd CPU as a "how hard is it working" signal.
+- Option 4 (self-degrading Monitor loop around dump): superseded by
+  backlogserver; the PID/crash corroboration it wanted is covered by
+  backlogserver's cold-start annotations and CPU sampling.
+- Further `is_pending` decoding (6/9, scheduling-state enums): low value;
+  revisit only if a macOS 27 schema change forces it.
+- The `stream reset` / `FP anchor` side thread: out of scope; file
+  separately only if it recurs.
+
+**Closing this issue** then means: macOS 27 re-verification recorded,
+domain identification made deterministic (or explicitly left as a
+documented limit), headline metric defined, skills doc updated, and the
+Spotlight lead formally handed to 081.
 
 ## Context
 

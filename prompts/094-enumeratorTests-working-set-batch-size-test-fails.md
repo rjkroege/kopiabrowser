@@ -1,11 +1,11 @@
 ---
 id: 094
 title: "EnumeratorTests.testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize fails: enumerateChanges delivers zero didUpdate calls"
-status: backlog
+status: superseded
 priority: medium
 type: bug
 created: 2026-09-19
-updated: 2026-09-19
+updated: 2026-11-03
 tags: [tests, swift, enumerator, workingset, regression-test]
 ---
 
@@ -70,6 +70,29 @@ in Finder until a later poll), (b) is only test rot. Do not assume (b).
   of it — but that is a hypothesis.
 - Recorded as "known unrelated failure" in
   [[092-improve-subpath-mounting-ui]]'s handoff since 2026-09-16.
+- **Appears complete, 2026-11-03**: superseded by
+  [[114-working-set-batch-size-test-fails]], a duplicate filed 2026-10-30
+  (same test, same `EnumeratorTests.swift:448` failure) without reference to
+  094. 114 carried the fix in `08935791` ("fix(114): Swift tests commit to
+  private sources; fix the batch-size test"), status `done`. Status is
+  `superseded` rather than `done` because no work was done under 094; the
+  investigation, decision and commit all live in 114.
+  - Answer to the (a)/(b) question: neither a regression nor later rot. The
+    test never passed. `item.create` has never called `markItemsChanged`, so
+    local creates reach the working-set feed only when a snapshot commits
+    them (by design, to keep fileproviderd traffic off the write path). 114
+    reached this from the code and from 078's notes ("not confirmed
+    passing"), with no bisect and no run of `39fafba9`.
+  - Fix (test only, no product change):
+    `testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`
+    now uses `TestDomainHarness.makePrivateSourceDomain()` and calls
+    `session.snapshotNow()` before enumerating. It keeps the paging
+    assertions (`didUpdateCallCounts.count > 1`, each call ≤ 3), so it still
+    guards 078.
+  - Not verified here: the tests were not re-run for this note (114 records
+    `workingSet.changes: +11` after the fix, which shows the feed is now
+    filled, but neither 114 nor the commit records the test's pass output). 094 Task 2's live-domain check was never done; 114 decided
+    against a product change from the code instead.
 
 ---
 

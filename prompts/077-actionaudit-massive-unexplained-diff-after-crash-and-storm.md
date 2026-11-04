@@ -1,11 +1,11 @@
 ---
 id: 077
 title: "actionaudit found ~95,000 unexplained/missing diff entries after today's crash+reconciliation-storm — matches the 046/047 resurrection shape but live spot-checks show no actual data loss"
-status: backlog
+status: superseded
 priority: high
 type: bug
 created: 2026-09-03
-updated: 2026-09-03
+updated: 2026-11-03
 tags: [actionaudit, resurrection, 046, 047, crash, reconciliation, audit-trail]
 ---
 
@@ -129,6 +129,11 @@ crash-during-write scenario before assuming it's covered.
   (`TestConcurrentWriterConflict`, `runbook.md` §9) as the pattern.
 
 ## Notes
+
+- **Won't do, 2026-11-03**: closed by decision, not fixed. Replaced by
+  [[120-sanity-check-extension-fileproviderd-communication]], which audits
+  every fileproviderd↔extension interaction for consistency instead of
+  chasing this one actionaudit diff.
 
 - This is a **backlog** item, not started this session — filed per
   `always.md`'s "each work-item will start at a clean context" convention.

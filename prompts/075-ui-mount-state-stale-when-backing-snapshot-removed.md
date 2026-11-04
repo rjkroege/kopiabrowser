@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: bug
 created: 2026-09-03
-updated: 2026-09-03
+updated: 2026-11-03
 tags: [ui, domainconfig, rebase, pinned-manifest, staleness]
 ---
 
@@ -123,3 +123,111 @@ separate gaps to close:
   from this machine's `DomainConfig` and FileProvider registration as part
   of this session's separate cleanup — this issue is about the missing
   *detection* mechanism, not that one instance.
+
+## Summary of existing text (2026-11-03)
+
+- **Issue**: a domain whose backing kopia content is gone (pinned manifest
+  deleted, or every snapshot of a live source deleted, e.g. via the `kopia`
+  CLI) looks the same in the app as a healthy domain. Nothing checks for it
+  or shows it.
+- **Incident (2026-09-03)**: "Pictures @ Dec 25, 2024 at 10:14" (pinned
+  `a00bf139…`). The manifest and every snapshot of
+  `user2@host2:/Users/user2/Pictures` were gone. Found only by hand with
+  the CLI, then removed with `--remove-domain-id`.
+- **Two gaps**: (1) live domains can't tell "source gone entirely" from an
+  ordinary rebase or a transient error; (2) pinned domains are never checked
+  again, so the first sign is a failed read.
+- **Asked for**: a distinct "backing content unreachable" state in the domain
+  list, built on the `conflict.detected` → UI-notice precedent (design Q8); a
+  one-step way to remove the domain; a regression test that the error is
+  classified apart from transient failures; a runbook entry.
+- **Work since then, as of 2026-11-03** (from git log and the current code):
+  - 070/071 (done 2026-08-31): `DomainConfig` stays in sync with
+    FileProvider registration. As the issue says, this is a separate gap and
+    did not fix it.
+  - 091 (done) and 092 (backlog; subpath fix, commit guard and Unmount UI
+    landed in `7f9c95b2`): the domain UI is now
+    `SnapshotPickerView`, built from `repo.sources` plus `model.domains`. A
+    live domain whose source has no snapshots left still gets a row, because
+    it comes from `model.domains`, but nothing marks it as stale. **A pinned
+    domain whose manifest is gone gets no row at all.** Its toggle
+    (`readOnlyBinding`) only exists on a snapshot row from `snapshot.list`,
+    so the app can't show it or remove it, and `--remove-domain-id` is still
+    the only way to remove it. `ContentView` has no other domain list.
+  - 095/096 (done): the repository connection is Keychain-only and opened
+    from memory. This doesn't change the detection logic, but the app can
+    already open the repo itself (`listSources`/`listSnapshots`) without the
+    extension.
+  - 116 (Loss Check and Unmount, `UnmountCheck.swift`): an existing unmount
+    confirmation flow that a "remove dead domain" action could reuse or skip.
+  - 097 (backlog): a CLI that reports what is mounted and where. It would be
+    a natural place for a "backing content present?" column.
+  - **Code today, unchanged in the parts this issue cares about**:
+    - `session.poll` returns early for pinned sessions. For a live source
+      with no snapshots it reports `Count: 0` and lists every known manifest
+      as Removed, with no special handling.
+    - `rebaseToLatest` returns a plain `errors.Errorf("no snapshots for
+      source …")`, which the extension only logs.
+    - `repo.open` checks a pinned manifest only on the first hydrate
+      (`LoadManifestInfo`). After that it reopens from `store.bbolt` without
+      checking.
+    - Reads go by object ID, so a pinned domain probably keeps working until
+      kopia maintenance garbage-collects its contents. After that, reads
+      probably fail as `op-failed` → `.serverUnreachable` (not verified).
+    - `Extension.handleGoEvent` only writes `conflict.detected` to the log.
+      Despite design Q8, there is still no app-side UI notice to extend.
+
+## Going-forward proposal (2026-11-03)
+
+- **Still valid, not overtaken.** Nothing since 2026-09-03 detects missing
+  backing content. The picker rework made the pinned case worse, because the
+  orphaned domain now has no row at all.
+- **Step 1, app-side check (cheapest, highest value; no extension or FFI
+  changes)**: in `SnapshotPickerView`/`DomainModel`, after `listSources()`
+  succeeds, compare each `DomainConfig`:
+  - live or subpath domain: its source is missing from `repo.sources`, or
+    `listSnapshots(source)` comes back empty → mark it **"source has no
+    snapshots in the repository"**;
+  - pinned domain: its `pinnedManifestID` is missing from
+    `listSnapshots(cfg.source)` → mark it **"snapshot deleted"**.
+  - Only mark a domain stale after a *successful* listing. A failed or
+    unreachable listing must never mark anything stale, following the
+    no-guessing rule in `feedback_no_refuse_open_on_heuristic`.
+- **Step 2, make orphans visible and removable**: add an "Unavailable
+  domains" section, or synthetic rows, to the picker for every
+  `DomainConfig` that Step 1 marks stale. Pinned orphans need this most,
+  since they have no row today. Give each row a **Remove** button that calls
+  `model.removeDomain`. That replaces the manual
+  `kvdump` → CLI → `--remove-domain-id` steps. A pinned read-only domain has
+  no local edits to lose, so it can skip the 116 loss check. A live domain
+  with dirty edits must still go through the loss check first.
+- **Step 3, live-domain semantics (Go)**: make "no snapshots for source" in
+  `rebaseToLatest`, and `Count == 0 && prev non-empty` in `poll`, return a
+  distinct code (e.g. `CodeSourceGone`), not a plain error. Emit a
+  `source.missing` event once per transition, to the log and the stats log.
+  First decide on purpose what a live domain's next commit should do here.
+  Today it would probably create a fresh snapshot whose lineage parent
+  points to a deleted manifest, which silently brings the source back. That
+  might be the right behavior ("the mount is the backup"), but it needs a
+  test and a design.md line either way.
+- **Step 4, pinned domains (Go, lower priority)**: on `repo.open` of an
+  already-hydrated pinned store, run a cheap `LoadManifestInfo(pinnedManifest)`
+  existence check and log `pinned manifest missing` without failing the open
+  (the contents may still be readable until GC). Also map a
+  content/object-not-found read error to `CodeNotFound`, not
+  `op-failed`/`.serverUnreachable`, so fileproviderd doesn't retry it
+  forever. That is the same storm risk 074 hit.
+- **Defer**: forwarding events from the extension to the app (the
+  never-built Q8 UI notice) isn't needed if the app does Step 1 on its own.
+  Take it up only if the stale state must show up while the app window is
+  closed.
+- **Tests**: Go: delete all manifests of a test source → `poll` and
+  `rebaseToLatest` return the new code, while a transient listing error does
+  not; delete a pinned manifest → the open check logs and the session still
+  opens. Swift: a `DomainModel` unit test with mocked sources and snapshot
+  lists that classifies stale, healthy, and listing-failed (not stale).
+- **Fold in 097**: once Step 1 exists, the 097 CLI can report the same
+  classification per domain.
+- Before starting, re-check the live `DomainConfig` read-only, using only
+  the app's own listing. Don't touch the production repo to set up the bad
+  state; set it up in the test repo (runbook §3).

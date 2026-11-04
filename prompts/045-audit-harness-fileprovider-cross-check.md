@@ -5,9 +5,120 @@ status: backlog
 priority: high
 type: tooling
 created: 2026-08-15
-updated: 2026-08-15
+updated: 2026-11-03
 tags: [audit, childaudit, fileproviderctl, staleness]
 ---
+
+## Summary of existing text (2026-11-03)
+
+- **The ask:** a read-only tool (extend `gokopiafp/cmd/childaudit` or add
+  one) that compares each directory's children in `store.bbolt` with what
+  FileProvider actually serves (`fileproviderctl dump`). It should flag the
+  case where the store is right but the live listing is stale. Run it as a
+  standing health check, not by hand.
+- **Why:** `childaudit` (`b09641f8`) reported 0 gaps across 220,695
+  directories, yet `pim/_people` was missing 3 of 8 children live (044).
+  Store-only checks also missed a `make app`-triggered stream reset the
+  same day. Both were caught only by reading `fileproviderctl dump`.
+- **Open design points in the Task:** map dump's obfuscated `X{N}Y`
+  identifiers back to store IDs (`DomainSession.storeID`/`fpID`). Decide
+  between a periodic check and an on-demand one. Optionally assert on
+  `+ stream reset:` and reconciliation counts after a rebuild.
+- **The 2026-08-16 addendum built something else:** `gokopiafp/cmd/actionaudit`
+  (`b3336186`), which compares logged mutations (Go `extension-stderr.log`)
+  with `SnapshotDiff` between kopia manifests. It also covered the
+  Swift-side logging gaps, `PollEvent.Base/Latest`, and `RebaseEvent` on
+  every rebase. Its first live run confirmed the 046/047 resurrection
+  (thetrove files). Known weaknesses: no point-in-time path resolution,
+  count-only rebase check, retention-thinned manifests, and it cannot tell
+  other writers apart. runbook.md §9 made it mandatory for write, upload
+  and rebase changes.
+- **Landed since:**
+  - 044 enumerator signalling: `972fd8e3` (2026-08-15), live-verified
+    2026-08-30. The specific bug that motivated this audit is fixed.
+  - 047 single-writer actor and lineage tombstones: `aaaa0d33`. 046 closed
+    on top of it.
+  - 034 closed (`0fd3fb50`) after a month-long log audit found zero
+    resurrections.
+  - 090 attribution logging: done.
+  - `backlogserver` (`gokopiafp/cmd/backlogserver/reconcile.go`) reads
+    fileproviderd's private sqlite `reconciliation_table` read-only. That
+    is 080's technique; see runbook §5.
+  - `linkaudit` (`a98805e4`, 116), another targeted audit tool.
+- **Status of actionaudit:**
+  - 077 (about 95K findings after a crash and storm) is superseded by
+    [[120-sanity-check-extension-fileproviderd-communication]] (working
+    tree, uncommitted).
+  - 109 (actionaudit cannot run on release builds: no Go log, no config
+    file under Keychain-only repositories, 095) is still open.
+- **Nothing in this issue's original Task has been started.** No tool
+  reads `fileproviderctl dump` or fileproviderd's item tables and compares
+  them with `store.bbolt`.
+
+## Going-forward proposal (2026-11-03)
+
+- **Fold into 120 rather than building a separate tool.** 120 (consistent
+  extension↔fileproviderd responses) is the natural home for this issue's
+  check, which compares the store with what fileproviderd materialized.
+  The two overlap heavily. When 120 is written, make this issue's
+  per-directory child diff one named check inside it. Then mark 045
+  superseded, or keep it as the spec for that one check.
+  `prompts/120-sanity-check-extension-fileproviderd-communication.md` did
+  not exist yet as of this edit. Only 077's Notes link to it.
+- **Read fileproviderd's sqlite db, not the `fileproviderctl dump` text.**
+  The Task's identifier-obfuscation problem may be obsolete. 080 found
+  `reconciliation_table`/`tombstone_table` with real `fp_id` columns, and
+  `backlogserver` already opens that db read-only.
+  - First step: in that db's `.schema`, find which table holds the
+    materialized item tree (per-item parent and filename, keyed by `fp_id`).
+    Confirm that `fp_id` equals the store ID that `DomainSession.storeID`
+    produces (`"root"` maps to `.rootContainer`).
+  - Use `fileproviderctl dump` only as a fallback. It can hang behind the
+    Spotlight indexer (080).
+- **Solve "which db is ours" first.** `backlogserver`'s auto-discovery
+  cannot confirm that a FileProvider `<uuid>` belongs to our domain, and it
+  picked a stale db live on 2026-09-14. The audit needs a positive check.
+  For example, the db's root children must match the store's root children,
+  or the uuid must map to our domain identifier through a fileproviderd
+  table. A wrong db must make the audit fail loudly.
+- **Minimum viable check, read-only:** for each directory fileproviderd
+  has materialized, compare its children with the store's live children for
+  the same ID. Report three cases:
+  - `STALE_LIVE`: the store has a child that fileproviderd lacks. This is
+    the 044 shape.
+  - `GHOST_LIVE`: fileproviderd has a child that the store has tombstoned
+    or does not have.
+  - `META_DRIFT`: name or parent differs for the same ID.
+
+  Skip directories fileproviderd never enumerated. Copy `store.bbolt` with
+  `cp` first, or open it with `bolt.Options.Timeout` (see
+  `feedback_bbolt_readonly_needs_timeout`). Open the sqlite db `mode=ro`.
+- **Fold in the stream-reset assertion.** Add a "did a stream reset or a
+  backlog spike happen since the last run" probe, from the dump header or
+  `engine_state`. Pair it with the deploy skill's rebuild-while-running
+  checks.
+- **Expect noise during reconciliation.** Run the check only when
+  `is_pending` is near zero. Otherwise it will report in-flight
+  differences, the same mistake 077 made with actionaudit mid-storm.
+- **Scheduling:** start on demand, with a CLI under `gokopiafp/cmd/` and a
+  runbook §9 entry. Only after a clean, understood baseline on a settled
+  domain, add it to `backlogserver` as a periodic sample.
+- **Obsolete or stale:**
+  - The Note "don't start until 044 is verified live" no longer applies;
+    044 is done.
+  - runbook §9's "actionaudit is not expected to pass clean until 047
+    lands" is stale, because 047 shipped. Update it to "expect a clean run
+    on a settled domain" when 120 or 109 next touches §9.
+  - The Task's "fuzzy-match obfuscated names" concern becomes moot if the
+    sqlite route works.
+- **How it relates to actionaudit:** the two are complementary and should
+  stay separate. actionaudit checks extension log against kopia (did our
+  writes land correctly). This check is store against fileproviderd (does
+  the system's view match ours). 120 should run both and fill the remaining
+  gap: whether each response to fileproviderd agrees with the store at
+  reply time. actionaudit's 109 gap (release builds) applies to any
+  log-based check in 120 too. The sqlite and store comparison needs no
+  logs, so it also works on release builds.
 
 ## Goal
 
