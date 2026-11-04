@@ -87,6 +87,32 @@ you.
   back.
 - **`chgrp` isn't stored.** It's lost when you remount.
 
+## Platform-specific: the quarantine exception
+
+The FileProvider extension (`Provider.appex`) carries a sandbox exception,
+`com.apple.security.temporary-exception.sbpl` = `(allow qtn-user)`, in
+`app/Provider/Provider.entitlements`. Without it, the macOS sandbox tags every
+file the extension creates with `com.apple.quarantine` and won't let it remove
+the tag. Files inside a package (a `.app`, an old-style `.nib`) that come back
+from the repository would then all be quarantined, and Gatekeeper would treat a
+restored app as a download. Apple's iCloud Drive extension uses the same
+exception.
+
+This only works for the macOS Developer ID build, and it needs separate handling
+anywhere else:
+
+- **iOS / iPadOS:** there's no `com.apple.quarantine` and no such exception.
+  Drop it.
+- **Mac App Store (hypothetical):** temporary exceptions, and raw sandbox rules
+  in particular, are likely to be rejected in review. Ship without it and accept
+  quarantined package contents, or find another way.
+- **Building without a paid account** (below): untested with this exception.
+
+Even with the exception, the extension can't *write* a quarantine, so a
+quarantine stored on a file inside a package (for example one from Safari) is
+not restored: the file comes back untagged. Details are in
+[prompts/118](prompts/118-materialized-packages-keep-sandbox-quarantine.md).
+
 # Building without a paid Apple Developer account
 
 The project owner's builds use a paid Apple Developer Program account (team

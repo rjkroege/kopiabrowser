@@ -301,8 +301,23 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       package is created or its contents change, and restored when it is
       materialized (prompts/113). A plain file's come only from a snapshot
       made outside the mount.
-    - Files the sandboxed Provider writes, i.e. a materialized package, get
-      `com.apple.quarantine` (prompts/115 strips it).
+    - Quarantine (prompts/118, measured live 2026-11-04). By default the
+      sandbox tags every file the Provider creates with
+      `com.apple.quarantine = 0086;<time>;Provider;` and refuses to remove
+      or overwrite it (EPERM). fileproviderd drops it from the top-level
+      item it imports but keeps it on a package's descendants, so
+      materialized package contents were all quarantined.
+      **`Provider.appex` therefore carries the sandbox exception
+      `com.apple.security.temporary-exception.sbpl = (allow qtn-user)`**
+      (the iCloud Drive extension has it too; the app-sandbox profile
+      `application.sb` never grants `qtn-user`). With it, files are created
+      untagged. **macOS Developer ID only:** iOS and a store build need
+      their own answer (README "Platform-specific: the quarantine
+      exception"). Even with it, writing a quarantine is refused, so one
+      stored on a file inside a package doesn't come back (restore logs a
+      warning). A plain file's stored quarantine reaches fileproviderd
+      through `extendedAttributes`, so it should be unaffected (not checked
+      live).
     - Hard links (prompts/116; verified live 2026-11-01 with `ln` and a local
       `git clone`): fileproviderd sends no `createItem` for a new hard link to
       a clean file, so only the first name is stored and snapshotted, and

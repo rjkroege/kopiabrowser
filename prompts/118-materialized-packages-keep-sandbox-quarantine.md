@@ -1,11 +1,11 @@
 ---
 id: 118
 title: "Materialized package files carry the sandbox's com.apple.quarantine: write them the way plain-file fetches are written"
-status: backlog
+status: in-progress
 priority: medium
 type: bug
 created: 2026-10-31
-updated: 2026-11-03
+updated: 2026-11-04
 tags: [package, quarantine, xattr, sandbox, materialize, prefetch-cache]
 ---
 
@@ -40,6 +40,115 @@ tags: [package, quarantine, xattr, sandbox, materialize, prefetch-cache]
 - **Stale doc:** design.md Q5 "Limits" still says the quarantine is
   stripped by prompts/115 ("prompts/115 strips it"). It isn't; fix that line
   as part of 118 whatever the outcome.
+
+## Step 1 results (2026-11-04, live on `debugexercise`)
+
+Throwaway build `f40209e5` (branch `q118-instrument`, never merged;
+signed + notarized release, Go logging forced on) logged the raw
+`Lgetxattr`/`getxattr(com.apple.quarantine)` at each stage. Re-read of
+`Gap113b.nib` (i2) after Evict Downloaded Files, 05:15:14, and of plain
+file `pupu` (i6), 05:18:58:
+
+| Where | quarantine |
+|---|---|
+| Package tree right after `restore.Entry` (scratch dir, Go) | `0086;6aeb05b2;Provider;` on root and every file |
+| Same tree as handed to fileproviderd (Swift) | same |
+| 2a prototype: restored into `<store>/q118/` in the App Group | same, root and every file |
+| 2a prototype: `clonefile` of that tree | same (clone copies the xattr) |
+| Empty scratch file `makeScratchFile` creates | `0086;…;Provider;` |
+| Prefetch cache file `<store>/prefetch/i6` on creation | `0086;6aeb0692;Provider;` |
+| Its `copyItem` clone handed to fileproviderd | same |
+| **Mount:** `pupu` | **none** (`com.apple.macl`, `com.apple.provenance` only) |
+| **Mount:** `Gap113b.nib` (package root) | **none** |
+| **Mount:** `Gap113b.nib/{classes,info,keyedobjects}.nib` | **`0086;6aeb05b2;Provider;`** |
+
+Conclusions:
+- The sandbox tags **every file the Provider creates, at creation**,
+  whatever the location (its temp dir or the App Group). fileproviderd
+  doesn't add it. Go can read it.
+- 115's strip was not early. 3d95b6e5 ran as a release build with Go
+  logging off, so its `sandbox kept` line (EPERM) was never written. The
+  "no line logged" evidence in Context below is void.
+- The plain-file path is not clean at the source: cache file and clone are
+  tagged. **fileproviderd drops the tag on the top-level item it imports**
+  (file or package root; quarantine is a syncable xattr, 112, so it
+  likely applies the item's `extendedAttributes` instead). Inside a
+  package it keeps the on-disk xattrs, so the descendants keep the tag.
+- So **2a and 2b can't work**: any file the Provider creates is tagged.
+  Remaining: overwrite (not remove) the tag with a value Gatekeeper
+  ignores, if the sandbox allows it (untested: 112 never confirmed that
+  restore's write of a stored quarantine replaces the sandbox's); else 2c.
+
+**Overwrite probe (2026-11-04 05:28, build `239d885c`, same branch).**
+Right after restore, on each file of `Gap113b.nib`, `Lsetxattr` of a
+replacement quarantine, and `Lremovexattr` on the root:
+
+| Target | Write | Result | Read back / on the mount |
+|---|---|---|---|
+| root | remove | EPERM | `0086;00000000;Provider;` |
+| `classes.nib` | `0000;…;Provider;` (no flags) | EPERM | `0086;6aeb08cd;Provider;` |
+| `info.nib` | `0080;…;Provider;` (sandbox+hard bits off) | EPERM | same |
+| `keyedobjects.nib` | `0081;…;Safari;` (as a Safari download) | EPERM | same |
+
+- **The sandbox refuses every change to the quarantine it set**, removal
+  or overwrite, whatever the new value. Nothing the Provider can do to a
+  file it created changes the tag.
+- **Consequence for 112:** restore can't write a stored quarantine either.
+  The fork's restore treats a refused xattr as a warning
+  (`snapshot/restore/local_fs_output_attrs.go` `o.warnings.add`), so the
+  package still materializes, but inside a package the stored value (e.g.
+  `…;Safari;…`) is lost and the sandbox's `…;Provider;` comes back
+  instead. A plain file's quarantine reaches fileproviderd through
+  `Item.extendedAttributes` (it is syncable, 112), not through the file, so
+  it should be unaffected (not checked live).
+- **Outcome so far (superseded below): 2c.** No location, copy method or overwrite avoids the tag.
+  Documented in design.md Q5 "Limits". Untried, and outside the Provider:
+  fileproviderd moving the tree in is the only step that could drop it,
+  and it does so only for the top-level item.
+
+**iCloud Drive comparison (2026-11-04 05:32).** An untagged `Q118.app`
+and `Q118.nib` (both packages, `fpfs#P`) and a `plain.txt` in
+`iCloud Drive/q118-test/`: uploaded, `brctl evict`, re-read. **No
+`com.apple.quarantine` anywhere**, top level or inside the packages.
+iCloud's `com.apple.CloudDocs.iCloudDriveFileProvider.appex` is sandboxed
+too, but has two entitlements ours lacks:
+`com.apple.security.files.user-selected.executable` (public) and
+`com.apple.security.temporary-exception.sbpl = (allow qtn-user)`.
+
+**Entitlement test 1 (05:40, build `b9425a39`, branch `q118-instrument`).**
+`com.apple.security.files.user-selected.executable = true` on the
+Provider (debug + release entitlements). Notarized and accepted
+(`spctl`: Notarized Developer ID), and in the running Provider's signature.
+**No change:** files still created tagged `0086;…;Provider;`, remove and
+all three overwrites still EPERM, mount copy still tagged. Why, from
+`/System/Library/Sandbox/Profiles/application.sb` (lines 308–313): that
+entitlement grants `qtn-exec-no-quarantine`, a different operation, and
+only under a `com.apple.app-sandbox.read-write` extension (user-selected
+files), which our temp dir and App Group aren't. `qtn-user` appears in
+exactly one system profile, `nsurlsessiond.sb:136`
+(`(allow file-read* file-write* qtn-user download-store)`); the app
+sandbox (`application.sb`, `container.sb`) never grants it.
+
+**Entitlement test 2 (05:50, build `a1e916e8`, same branch), with the
+user's OK.** `com.apple.security.temporary-exception.sbpl = (allow
+qtn-user)`. Notarized and accepted, in the running signature.
+**Fixed:** files come out of `restore.Entry` with no quarantine
+(`attribute not found`), and the mount shows only `com.apple.provenance`
+on `Gap113b.nib/{classes,info,keyedobjects}.nib`. Removing or writing a
+quarantine is still EPERM (probe: remove, `0000;…;Provider;`,
+`0081;…;Safari;`). So no strip code is needed, and a stored quarantine
+inside a package still can't be restored (now: comes back untagged, not
+Provider-tagged).
+
+**Outcome (2026-11-04):** ship the exception, no code. Branch
+`118-qtn-user`: the entitlement (debug + release), a `PLATFORM-SPECIAL`
+comment in `Provider.entitlements` and `materialize.go`, README
+"Platform-specific: the quarantine exception" (macOS Developer ID only;
+iOS and a store build need their own handling), design.md Q5. Acceptance:
+"no Provider quarantine" met live; "a stored quarantine with another agent
+still comes back" is **not achievable** inside a package (sandbox refuses
+the write) and is recorded as a limit instead. Remaining: deploy the
+branch build and re-check `Gap113b.nib` once.
 
 ## Going-forward proposal (2026-11-03)
 

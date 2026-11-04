@@ -14,6 +14,20 @@
 	</array>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- PLATFORM-SPECIAL (prompts/118, README "Platform-specific: the
+	     quarantine exception"): macOS Developer ID only. Without it the
+	     sandbox tags every file the Provider creates with
+	     com.apple.quarantine ("0086;…;Provider;") and refuses to remove it;
+	     fileproviderd keeps that tag on a materialized package's files, so a
+	     restored .app would be Gatekeeper-quarantined. Apple's own iCloud
+	     Drive extension carries the same exception. It is a raw sandbox
+	     profile rule, not a public entitlement: an App Store build will
+	     likely be rejected for it, and iOS has no com.apple.quarantine.
+	     Needs its own handling on either. -->
+	<key>com.apple.security.temporary-exception.sbpl</key>
+	<array>
+		<string>(allow qtn-user)</string>
+	</array>
 	<!-- Development convenience: direct access to the P0 test repository
 	     (tools/mkrepo.sh). Remove for distribution builds. -->
 	<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
