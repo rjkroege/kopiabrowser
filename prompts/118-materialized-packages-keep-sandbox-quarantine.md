@@ -1,7 +1,7 @@
 ---
 id: 118
 title: "Materialized package files carry the sandbox's com.apple.quarantine: write them the way plain-file fetches are written"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-10-31
@@ -153,6 +153,11 @@ So both entitlements are needed:
 | `(allow qtn-user)` only | `0082;…;Provider;` |
 | both | none |
 
+**Closed 2026-11-04 06:15:** release build `f876e222` (both
+entitlements, notarized) live on `debugexercise`; after Evict Downloaded
+Files and a re-read, `Gap113b.nib/{classes,info,keyedobjects}.nib` show
+only `com.apple.provenance`, no quarantine; `stream reset: no`.
+
 **Outcome (2026-11-04):** ship both entitlements, no code. Branch
 `118-qtn-user`: the two entitlements (debug + release), a `PLATFORM-SPECIAL`
 comment in `Provider.entitlements` and `materialize.go`, README
@@ -160,8 +165,8 @@ comment in `Provider.entitlements` and `materialize.go`, README
 iOS and a store build need their own handling), design.md Q5. Acceptance:
 "no Provider quarantine" met live; "a stored quarantine with another agent
 still comes back" is **not achievable** inside a package (sandbox refuses
-the write) and is recorded as a limit instead. Remaining: deploy the
-branch build and re-check `Gap113b.nib` once.
+the write) and is recorded as a limit instead. Deployed and
+re-checked live (see "Closed" above).
 
 ## Going-forward proposal (2026-11-03)
 
