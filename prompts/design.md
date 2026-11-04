@@ -308,10 +308,12 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       item it imports but keeps it on a package's descendants, so
       materialized package contents were all quarantined.
       **`Provider.appex` therefore carries the sandbox exception
-      `com.apple.security.temporary-exception.sbpl = (allow qtn-user)`**
-      (the iCloud Drive extension has it too; the app-sandbox profile
-      `application.sb` never grants `qtn-user`). With it, files are created
-      untagged. **macOS Developer ID only:** iOS and a store build need
+      `com.apple.security.temporary-exception.sbpl = (allow qtn-user)`
+      plus `com.apple.security.files.user-selected.executable`** (the
+      iCloud Drive extension has both; the app-sandbox profile
+      `application.sb` never grants `qtn-user`). With both, files are
+      created untagged; `qtn-user` alone leaves `0082;…;Provider;`,
+      `user-selected.executable` alone leaves `0086;…;Provider;`. **macOS Developer ID only:** iOS and a store build need
       their own answer (README "Platform-specific: the quarantine
       exception"). Even with it, writing a quarantine is refused, so one
       stored on a file inside a package doesn't come back (restore logs a

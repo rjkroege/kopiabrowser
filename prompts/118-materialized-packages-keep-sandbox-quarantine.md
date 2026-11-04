@@ -140,8 +140,21 @@ quarantine is still EPERM (probe: remove, `0000;…;Provider;`,
 inside a package still can't be restored (now: comes back untagged, not
 Provider-tagged).
 
-**Outcome (2026-11-04):** ship the exception, no code. Branch
-`118-qtn-user`: the entitlement (debug + release), a `PLATFORM-SPECIAL`
+**Correction (06:10, build `0992c6c1`, branch `118-qtn-user`).** Test 2's
+build still had test 1's `files.user-selected.executable`. The fix branch
+shipped `(allow qtn-user)` alone, and live the package files came back
+`0082;6aeb12bd;Provider;` (hard bit 0x04 gone, sandbox bit 0x02 kept).
+So both entitlements are needed:
+
+| Entitlements | Package files on the mount |
+|---|---|
+| neither | `0086;…;Provider;` |
+| `user-selected.executable` only | `0086;…;Provider;` |
+| `(allow qtn-user)` only | `0082;…;Provider;` |
+| both | none |
+
+**Outcome (2026-11-04):** ship both entitlements, no code. Branch
+`118-qtn-user`: the two entitlements (debug + release), a `PLATFORM-SPECIAL`
 comment in `Provider.entitlements` and `materialize.go`, README
 "Platform-specific: the quarantine exception" (macOS Developer ID only;
 iOS and a store build need their own handling), design.md Q5. Acceptance:

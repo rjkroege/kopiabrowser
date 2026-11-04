@@ -23,11 +23,16 @@
 	     Drive extension carries the same exception. It is a raw sandbox
 	     profile rule, not a public entitlement: an App Store build will
 	     likely be rejected for it, and iOS has no com.apple.quarantine.
-	     Needs its own handling on either. -->
+	     Needs its own handling on either. Both keys below are required:
+	     measured live 2026-11-04, qtn-user alone still leaves
+	     "0082;…;Provider;", user-selected.executable alone leaves
+	     "0086;…;Provider;", together files are created untagged. -->
 	<key>com.apple.security.temporary-exception.sbpl</key>
 	<array>
 		<string>(allow qtn-user)</string>
 	</array>
+	<key>com.apple.security.files.user-selected.executable</key>
+	<true/>
 	<!-- Development convenience: direct access to the P0 test repository
 	     (tools/mkrepo.sh). Remove for distribution builds. -->
 	<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>

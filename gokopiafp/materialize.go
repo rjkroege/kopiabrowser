@@ -43,8 +43,9 @@ func (r *Repo) Materialize(ctx context.Context, st *store.Store, id, destDir str
 	// PLATFORM-SPECIAL (prompts/118, README "Platform-specific: the
 	// quarantine exception"): every file restore just created is free of
 	// the sandbox's com.apple.quarantine only because Provider.appex
-	// carries the "(allow qtn-user)" sandbox exception, which is macOS
-	// Developer ID only. Without it (iOS, a store build) each file here is
+	// carries the "(allow qtn-user)" sandbox exception together with
+	// com.apple.security.files.user-selected.executable (each alone still
+	// leaves a tag), which is macOS Developer ID only. Without it (iOS, a store build) each file here is
 	// tagged "0086;…;Provider;" and the sandbox refuses removal (EPERM), so
 	// stripping it in code doesn't work. Either way the sandbox refuses to
 	// write a quarantine, so a stored one inside a package is only a

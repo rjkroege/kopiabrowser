@@ -90,13 +90,15 @@ you.
 ## Platform-specific: the quarantine exception
 
 The FileProvider extension (`Provider.appex`) carries a sandbox exception,
-`com.apple.security.temporary-exception.sbpl` = `(allow qtn-user)`, in
-`app/Provider/Provider.entitlements`. Without it, the macOS sandbox tags every
+`com.apple.security.temporary-exception.sbpl` = `(allow qtn-user)`, together
+with `com.apple.security.files.user-selected.executable`, in
+`app/Provider/Provider.entitlements`. Both are needed; either alone still
+leaves the tag. Without it, the macOS sandbox tags every
 file the extension creates with `com.apple.quarantine` and won't let it remove
 the tag. Files inside a package (a `.app`, an old-style `.nib`) that come back
 from the repository would then all be quarantined, and Gatekeeper would treat a
-restored app as a download. Apple's iCloud Drive extension uses the same
-exception.
+restored app as a download. Apple's iCloud Drive extension has the same
+pair.
 
 This only works for the macOS Developer ID build, and it needs separate handling
 anywhere else:
