@@ -1,7 +1,7 @@
 ---
 id: 123
 title: "Set up VM test tooling: start/restart/use a macOS VM, deploy the host build and the kopia CLI to it, and run KopiaBrowser tests there against a throwaway repo"
-status: backlog
+status: done
 priority: high
 type: feature
 created: 2026-11-05
@@ -86,7 +86,9 @@ Building happens on the host; the VM only runs what the host built.
    signal (e.g. `defaults read MobileMeAccounts`, the `AppleID` /
    `Accounts` state); document what it reads. If the existing guest is
    signed in (the 095 one was), sign it out, or set up a new guest.
-4. **Build here, deploy the built artifact.** The VM never builds. The host
+4. **Build here, deploy the built artifact.** The VM never builds
+   (decided again 2026-11-05: Xcode was briefly installed on the guest, then
+   removed in favour of the host build described under Implementation). The host
    builds the app (Debug, for the `filesystem` test repo, or Release), and
    `vm-deploy` copies the built `KopiaBrowser.app` to the guest, installs
    it where LaunchServices will register it, and unregisters older copies
@@ -146,3 +148,91 @@ Building happens on the host; the VM only runs what the host built.
   FileProvider extension that uses `keychain-access-groups`.
 - Don't assume the guest's macOS version: kopiaserver moved from 26.6.2 to
   27 in 2026-09; this host is on 27 (`project_macos27_upgrade_reverify_os_issues`).
+
+## Implementation (2026-11-05)
+
+Done on branch `123-vm-test-tooling`. Scripts in `tools/vm/`
+(`tools/vm/README.md`), `make vm-*` targets, runbook §10 "VM-based testing"
+(plus pointers in §0, §3 and §9: live tests run in the VM against the
+synthetic repo, never next to the host's production domains).
+`tools/mkrepo.sh` gained `KOPIA_BIN`, so the guest uses the deployed CLI
+instead of building one.
+
+### Why building on the host is safe for the live Provider
+
+Building on the host doesn't have to interfere with the host's running
+FileProvider. Three things that come with a build can, and `tools/vm/build.sh`
+avoids each:
+
+1. `quit-app` in `make app`/`release`/`test-swift*`: a Makefile rule, not part
+   of building. build.sh doesn't run it.
+2. Replacing the running binary on disk (the cause of the past stream resets):
+   the live Provider runs from `dist/export`; build.sh writes only `build/vm`
+   (SYMROOT and OBJROOT).
+3. Xcode's LaunchServices registration of the product (the `LSRegisterURL`
+   task, `lsregister -f -R -trusted`; there is no setting to turn it off).
+   That gives the host a second `org.liqui.kopiabrowser.provider`. Whether
+   PlugInKit would elect a higher-versioned copy for the live domain is
+   unverified, so the build gets `CURRENT_PROJECT_VERSION=1` (the live Release
+   is 3387) and is unregistered (`pluginkit -r`, `lsregister -u`) right after
+   the build, and on failure too. Rule 10 of the deployment skill doesn't
+   apply: this copy never serves a domain. Plain `build`, not `archive`
+   (an archive also registers its ArchiveIntermediates copy).
+
+build.sh prints the host's Provider processes and PlugInKit registration
+before and after, and fails if a `build/vm` copy stays registered or the
+registrations changed. First run: same pids, same single `dist/export`
+registration, nothing in the host log.
+
+### Findings
+
+- **iCloud signal.** `defaults read MobileMeAccounts` doesn't exist on macOS
+  27, even on the signed-in host, so it reads as "signed out" either way.
+  The accounts database works: the host has `com.apple.account.AppleAccount`,
+  `idms`, `AppleIDAuthentication` and `CloudKit` rows; the guest has none.
+  `guest-icloud-check.sh` checks for them and fails closed. Checked both
+  ways, plus an unreadable database. The guest (macOS 27.2, 26B123) is not
+  signed in.
+- The guest's Provisioning UDID (`72abe764…`) was already in the team
+  profile; no device registration needed.
+- The File Provider was already enabled on the guest (from earlier use), so
+  `--add-test-domain` mounted on the first try.
+- `/tmp` is cleared at boot and the repo must live there (sandbox exception).
+  After a reboot the domain kept serving already-downloaded files with no
+  repo behind it. `vm-start` now rebuilds the fixture and re-attaches;
+  `vm-health` flags it.
+- `utmctl stop --request` only raises a "Shut down?" alert that waits for a
+  click; `vm-stop` powers off.
+- `osascript … to quit` from ssh needs the Automation grant; the scripts quit
+  the guest UI app with SIGTERM instead (never the Provider).
+- kopia couldn't save its password to the guest's login keychain over ssh
+  (exit status 36); `KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false` there.
+- UI scripting needed a one-time Accessibility grant for
+  `/usr/libexec/sshd-keygen-wrapper` on the guest (given by the user).
+
+### Acceptance
+
+- [x] One command starts the VM and reports health, and fails if the guest is
+  signed in (`make vm-start`; verdict `icloud`, exit 4).
+- [x] One command builds on the host and deploys the app and kopia CLI
+  (`make vm-deploy`); guest `KopiaGitRevision` = host build (`987733794e8b-dirty`).
+- [x] Throwaway repo created on the guest, attached, KopiaTest mounted and
+  serving; `vm-kopia` deleted a snapshot and ran `maintenance run --full`.
+- [x] UI smoke test passes (`make vm-ui-smoke`: the window lists KopiaTest).
+- [x] Host untouched by the tooling: build.sh's before/after checks matched.
+  But see the note below.
+- [x] `vm-restart` then healthy without re-deploying (27 s, fixture rebuilt).
+- [x] runbook and `tools/vm/README.md` updated.
+
+Not done: automating the File Provider toggle in System Settings.
+`make vm-enable-extension` detects `user-disabled` and opens System Settings
+on the guest; the extension was never disabled during this work, so the
+toggle script would have been untested. Port kopiaserver's
+`reenable-extension.sh` the first time a guest shows it.
+
+**Host note, 2026-11-05 02:47 EST.** The user removed the host's
+KopiaBrowser domains and quit the host app as a precaution while this
+tooling was being built (UI events 02:47:28–31, the 003 guard's
+`saveAll: clearing a non-empty domains key without intentionalClear` fault
+at 02:47:39, app exit 02:47:41). Not caused by the tooling. The host domains
+are still unmounted; re-adding them is the user's call.

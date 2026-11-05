@@ -21,6 +21,12 @@
 #                       configuration app. See prompts/012-release-build-make-target.md for the
 #                       graceful switch-over procedure from a running Debug
 #                       build.
+#   make vm-*         — VM test tooling (prompts/123, tools/vm/README.md):
+#                       vm-start vm-stop vm-restart vm-health vm-ssh
+#                       vm-build vm-deploy vm-make-repo vm-attach vm-fixture
+#                       vm-ui-smoke vm-enable-extension
+#                       vm-run CMD='...'  vm-kopia ARGS='...'
+#                       None of them runs quit-app or touches the host's live app.
 #   make clean
 
 GOMODCACHE ?= /Users/rjkroege/.go-mod
@@ -41,6 +47,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
+.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-enable-extension vm-run vm-kopia
 .PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
@@ -217,3 +224,36 @@ clean:
 	rm -rf $(BUILD)
 	rm -f gokopiafp/count.out
 	./tools/rmrepo.sh
+
+# VM test tooling (prompts/123; tools/vm/README.md, runbook.md §10). The guest
+# never builds: vm-build builds Debug on the host into build/vm, without
+# quit-app and without leaving it registered with LaunchServices, so the
+# host's live dist/export Provider is never touched.
+vm-start:
+	./tools/vm/vm.sh start
+vm-stop:
+	./tools/vm/vm.sh stop
+vm-restart:
+	./tools/vm/vm.sh restart
+vm-health:
+	./tools/vm/health-check.sh
+vm-ssh:
+	./tools/vm/vm.sh ssh
+vm-build:
+	./tools/vm/build.sh
+vm-deploy:
+	./tools/vm/deploy.sh
+vm-make-repo:
+	./tools/vm/make-repo.sh
+vm-attach:
+	./tools/vm/attach.sh
+vm-fixture:
+	./tools/vm/vm.sh fixture
+vm-ui-smoke:
+	./tools/vm/ui-smoke.sh
+vm-enable-extension:
+	./tools/vm/enable-extension.sh
+vm-run:
+	./tools/vm/vm.sh run $(CMD)
+vm-kopia:
+	./tools/vm/vkopia.sh $(ARGS)

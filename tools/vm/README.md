@@ -1,0 +1,95 @@
+# tools/vm — testing KopiaBrowser in a macOS VM
+
+Live tests that create, delete or garbage-collect snapshots run in a UTM
+guest against a synthetic (throwaway) kopia repository, never on the host.
+On the host, KopiaBrowser holds exactly one repository connection, as one
+iCloud-synced Keychain record, and the host's mounted domains are production.
+Background: `prompts/123-vm-test-tooling.md`; the runbook's §10 "VM-based
+testing" covers the workflow.
+
+## The rules
+
+1. **The guest is never signed in to iCloud.** `guest-icloud-check.sh` runs
+   before anything touches the guest's app, Keychain or test repo, and stops
+   the run if the guest is signed in. It reads `~/Library/Accounts/Accounts4.sqlite`
+   for `com.apple.account.AppleAccount` / `idms` / `AppleIDAuthentication` /
+   `CloudKit` rows and fails closed if it can't read them. `defaults read
+   MobileMeAccounts` doesn't work on macOS 27: the domain is missing even on a
+   signed-in Mac.
+2. **The guest never builds.** `build.sh` builds Debug on the host into
+   `build/vm/`. It never runs `quit-app` and never writes `dist/export` or
+   `app/build`. Xcode always registers what it builds with LaunchServices, so
+   the build gets CFBundleVersion 1, which can't outrank the live Release.
+   build.sh unregisters that copy right after the build, then checks that the
+   host's Provider processes and PlugInKit registrations are unchanged.
+3. **Tests use the synthetic repo only.** The fixture is `tools/mkrepo.sh`'s
+   P0 repo at `/tmp/kopiabrowser-testrepo` on the guest (password
+   `test-password`). It's the only filesystem repo the Debug build's sandbox
+   exception and `--add-test-domain` accept. Never run `--add-test-domain` on
+   the host: it replaces the production repository record on every Mac.
+4. **UI automation runs on the guest only.**
+
+## Commands
+
+| make target | script | what it does |
+|---|---|---|
+| `vm-start` | `vm.sh start` | `utmctl start`, wait for ssh, restore the fixture if a reboot wiped it, health check |
+| `vm-stop` | `vm.sh stop` | power off (`utmctl stop --force`) |
+| `vm-restart` | `vm.sh restart` | in-place reboot + start; the deployed app is kept |
+| `vm-health` | `health-check.sh` | reachable, not iCloud, revision matches the host build, Provider registered, KopiaTest serving |
+| `vm-ssh` | `vm.sh ssh` | shell on the guest |
+| `vm-run CMD='…'` | `vm.sh run` | one command on the guest, after the iCloud check |
+| `vm-build` | `build.sh` | host Debug build into `build/vm` (see rule 2) |
+| `vm-deploy` | `deploy.sh` | build, then rsync the app to `~/Deploy/KopiaBrowser.app`, register it, unregister other copies, copy `/usr/local/bin/kopia` to `~/Deploy/bin/kopia` (`NOBUILD=1` skips the build) |
+| `vm-make-repo` | `make-repo.sh [--fresh]` | `tools/mkrepo.sh` on the guest with the deployed CLI (`KOPIA_BIN`) |
+| `vm-attach` | `attach.sh [--reset]` | `--add-test-domain` on the guest; waits for the KopiaTest mount |
+| `vm-fixture` | `vm.sh fixture` | fresh repo + `attach --reset` |
+| `vm-kopia ARGS='…'` | `vkopia.sh …` | the deployed kopia against the test repo, e.g. `snapshot delete <id> --delete`, `maintenance run --full --safety=none` |
+| `vm-ui-smoke` | `ui-smoke.sh [--dump]` | launch the app, check its window lists KopiaTest |
+| `vm-enable-extension` | `enable-extension.sh` | detect a user-disabled File Provider; open System Settings for it |
+
+Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default
+`goldenmac.local`), both overridable from the environment.
+
+## One-time guest setup
+
+- The guest's **Provisioning UDID** must be in the team's development
+  profile (`keychain-access-groups` is a restricted entitlement).
+  `deploy.sh` checks it. The current guest (UDID `72abe764…`) is.
+- Automatic login and key-based ssh (kopiaserver set both up for this guest).
+- **UI scripting over ssh:** System Settings → Privacy & Security →
+  Accessibility: add `/usr/libexec/sshd-keygen-wrapper`. Allow it to control
+  System Events when the Automation consent dialog appears.
+- **File Provider enabled:** System Settings → General → Login Items &
+  Extensions → Extensions → File Providers → KopiaBrowser. It stays on across
+  redeploys of the same signing identity.
+
+## Gotchas found while building this (2026-11-05)
+
+- `/tmp` is cleared at boot, and the test repo has to live there (sandbox
+  exception). After a reboot the KopiaTest domain still exists and serves
+  files it had already downloaded, but the repo behind it is gone.
+  `vm-start` notices and runs `vm-fixture`; `vm-health` reports it.
+- `utmctl stop --request` only raises loginwindow's "Shut down?" alert, which
+  waits for a click, so `vm-stop` powers off instead.
+- Apple events from ssh (`osascript … to quit`) need the Automation grant and
+  otherwise block on a consent dialog. The scripts quit the guest's UI app
+  with SIGTERM (`GUEST_QUIT_APP`). They never signal the Provider.
+- kopia saving its password to the guest's login keychain fails over ssh
+  (locked keychain, exit status 36). `make-repo.sh` sets
+  `KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false`; every caller passes
+  `KOPIA_PASSWORD`.
+
+## Not ported from ../kopiaserver/tools/vm
+
+- `recover-fskit.sh`, `cleanup-stale-mounts.sh`, `guest_mount_probe`,
+  `guest_stray_extensions`: FSKit-specific (fskitd wedges, mount(8) probes).
+  A File Provider domain is checked through its CloudStorage folder instead.
+- `sample-cache-stats.sh`, `watch-cache-stats.sh`, `timing.sh`,
+  `reboot-restore-test.sh`: kopiaserver's eviction tracker and mount timing.
+- `open-fs-extension-settings.swift`, `reenable-extension.sh` (toggle part):
+  that API covers FSKit modules only. Toggling the File Provider by UI
+  scripting isn't automated: the extension stayed enabled throughout 123,
+  so the script could never have been tested. Port it the first time a
+  guest shows `user-disabled`.
+- `sync_git`: the guest needs no git, because it never builds.

@@ -13,6 +13,8 @@
 #   logs/           kopia CLI logs
 #   source/         the snapshotted fixture tree (see tools/README.md)
 #   bin/kopia       kopia CLI built from the kopia fork module pinned in gokopiafp/go.mod
+#                   (or a copy of $KOPIA_BIN when that is set: the VM, prompts/123,
+#                   has no Go toolchain and uses the deployed CLI instead)
 #   snapshots.json  `kopia snapshot list --json` output (manifest IDs for tests)
 #   .complete       marker: repo fully built
 
@@ -44,10 +46,17 @@ mkdir -p "$TESTREPO/bin" "$TESTREPO/logs" "$TESTREPO/cache"
 # fork version that gokopiafp/go.mod's replace pins (prompts/112). It is built
 # inside that module's cache directory, with the fork's own go.mod, because
 # gokopiafp's go.sum only covers the packages the library imports, not the CLI's.
-KOPIA_MOD=$(cd "$REPOROOT/gokopiafp" && go mod download github.com/kopia/kopia &&
-    go list -m -f '{{.Dir}}' github.com/kopia/kopia)
-echo "mkrepo: building kopia from $KOPIA_MOD..."
-(cd "$KOPIA_MOD" && go build -o "$KOPIA" .)
+if [ -n "${KOPIA_BIN:-}" ]; then
+    # prompts/123: tools/vm/make-repo.sh runs this on the guest, which has no
+    # Go toolchain, with the kopia CLI that tools/vm/deploy.sh copied there.
+    echo "mkrepo: using $KOPIA_BIN ($("$KOPIA_BIN" --version | head -1))"
+    cp "$KOPIA_BIN" "$KOPIA"
+else
+    KOPIA_MOD=$(cd "$REPOROOT/gokopiafp" && go mod download github.com/kopia/kopia &&
+        go list -m -f '{{.Dir}}' github.com/kopia/kopia)
+    echo "mkrepo: building kopia from $KOPIA_MOD..."
+    (cd "$KOPIA_MOD" && go build -o "$KOPIA" .)
+fi
 
 kopia() { "$KOPIA" --config-file="$CONFIG" "$@"; }
 

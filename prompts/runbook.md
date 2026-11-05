@@ -23,7 +23,9 @@ make app          # builds build/libkopiafp.a, then the Xcode project
 open app/build/Debug/KopiaBrowser.app                      # normal launch
 open app/build/Debug/KopiaBrowser.app --args --add-test-domain
                   # scripting hook: registers a "KopiaTest" domain for the
-                  # P0 test repo without UI interaction (used by e2e)
+                  # P0 test repo without UI interaction (used by e2e).
+                  # In the VM only (make vm-attach, §10): on the host it
+                  # replaces the iCloud-synced production repository record.
 ```
 
 **First install on a machine: the extension starts user-disabled.** macOS 26
@@ -776,6 +778,9 @@ understood and not a target for a fix.
 
 ## 3. Test repository
 
+Live tests against a mounted domain belong in the VM (§10), on the guest's
+copy of this repository; on the host, mounted domains are production.
+
 Created by `tools/mkrepo.sh`; removed by `tools/rmrepo.sh`. Fixture contents,
 snapshot history, and how tests consume it: `tools/README.md`.
 
@@ -1421,6 +1426,9 @@ deletes it on other Macs.
 
 ## 9. End-to-end checks
 
+The live phases below mount a KopiaTest domain: run them in the VM against
+the synthetic repo (§10), not on the host next to production domains.
+
 - `tools/e2e.sh` — the gate: Go suites + live history-propagation
   (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), then
   restores the fixture. `--go-only` skips the phases needing an enabled domain.
@@ -1459,3 +1467,63 @@ deletes it on other Macs.
 - Error paths (`errorpath_test.go`): wrong password → `bad-password`, missing
   repo → `repo-not-found`, offline backend classified `repo-unreachable`
   (mapped to `notAuthenticated` / `serverUnreachable` in the extension).
+
+## 10. VM-based testing (prompts/123)
+
+**Run live tests in the VM, against the synthetic kopia repository, never
+against the host's mounted domains or the production repository.** On the
+host, KopiaBrowser holds one repository connection as one iCloud-synced
+Keychain record (§8.1), and its mounted domains are production. A live
+test there either has to repoint that record (`--add-test-domain` replaces
+it on every Mac) or commit, poll and rebase against real data. In the
+guest, the throwaway P0 repo (§3) is the only repository. Snapshots can be
+deleted and full maintenance run there freely. Unit tests that don't mount
+a domain (`make test`) still run on the host.
+
+Scripts: `tools/vm/` (README there: commands, guest setup, gotchas, what
+wasn't ported from kopiaserver). Guest: UTM VM `macOS` (macOS 27.2),
+`goldenmac.local`; override with `VM_NAME` / `SSH_HOST`.
+
+```sh
+make vm-start            # boot, wait for ssh, restore the fixture if needed, health check
+make vm-deploy           # host build into build/vm + deploy app and kopia CLI
+make vm-make-repo        # P0 repo on the guest (/tmp/kopiabrowser-testrepo)
+make vm-attach           # --add-test-domain on the guest; waits for the KopiaTest mount
+make vm-health           # VERDICT: healthy | unhealthy | unreachable | icloud
+make vm-ui-smoke         # the app's window lists KopiaTest
+
+make vm-kopia ARGS='snapshot list --all'
+make vm-kopia ARGS='snapshot delete <manifest-id> --delete'
+make vm-kopia ARGS='maintenance run --full --safety=none'
+make vm-run CMD='"ls ~/Library/CloudStorage/KopiaBrowser-KopiaTest"'
+
+make vm-restart          # in-place reboot; deployed app kept, fixture rebuilt
+make vm-fixture          # fresh repo + re-attached KopiaTest domain
+```
+
+**The iCloud rule.** The guest must never be signed in to an Apple Account.
+`tools/vm/guest-icloud-check.sh` runs before every step that touches the
+guest's app, Keychain or repo, and stops the run when the guest's accounts
+database (`~/Library/Accounts/Accounts4.sqlite`) has an `AppleAccount`,
+`idms`, `AppleIDAuthentication` or `CloudKit` account, or can't be read.
+(`defaults read MobileMeAccounts` is useless on macOS 27: missing even when
+signed in.)
+
+**Building for the guest doesn't touch the host's live Provider.** The guest
+never builds. `make vm-build` (and `vm-deploy`) builds Debug on the host
+with no `quit-app`, into `build/vm` instead of `dist/export` or `app/build`.
+Xcode's unavoidable LaunchServices registration of the result is undone
+right after the build, and the build's CFBundleVersion is 1 so it can't
+outrank the live Release meanwhile. Before and after, the script prints the
+host's Provider processes and PlugInKit registrations and fails if they
+changed (deployment skill rules 1, 4, 6, 10). Debug is required: only it
+allows a filesystem repository and has the `/tmp/kopiabrowser-testrepo`
+sandbox exception.
+
+**Recovery.** `make vm-health` names the problem. Unreachable:
+`make vm-restart`. Revision mismatch or Provider not registered:
+`make vm-deploy`. Test repo gone (every reboot clears `/tmp`):
+`make vm-fixture`. `user-disabled`: `make vm-enable-extension`, then flip the
+toggle it opens. A clone isn't a recovery path: `utmctl clone` doesn't keep
+the Provisioning UDID the profile is checked against (kopiaserver,
+2026-09-06). For a guest that won't boot, restore the manual backup copy.
