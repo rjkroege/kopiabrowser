@@ -222,6 +222,10 @@ func (r *Repo) LoadManifestInfo(ctx context.Context, manifestID string) (Manifes
 	}, nil
 }
 
+// ErrNoSnapshots means a listing succeeded and the source has no snapshots
+// in the repository (prompts/075). A failed listing never returns it.
+var ErrNoSnapshots = errors.New("source has no snapshots in the repository")
+
 // LatestSnapshot returns the most recent manifest for the source.
 func (r *Repo) LatestSnapshot(ctx context.Context, source string) (ManifestInfo, error) {
 	infos, err := r.ListSnapshotManifests(ctx, source)
@@ -230,7 +234,7 @@ func (r *Repo) LatestSnapshot(ctx context.Context, source string) (ManifestInfo,
 	}
 
 	if len(infos) == 0 {
-		return ManifestInfo{}, errors.Errorf("no snapshots for source %q", source)
+		return ManifestInfo{}, errors.Wrapf(ErrNoSnapshots, "source %q", source)
 	}
 
 	return infos[len(infos)-1], nil

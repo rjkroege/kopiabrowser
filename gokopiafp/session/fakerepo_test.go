@@ -262,15 +262,17 @@ func (f *fakeRepo) LoadManifestInfo(_ context.Context, manifestID string) (gokop
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	// Wrapped like gokopiafp.Repo.LoadManifestInfo, which returns kopia's
+	// snapshot.ErrSnapshotNotFound for a deleted manifest (prompts/075).
 	if f.culled[manifestID] {
-		return gokopiafp.ManifestInfo{}, errors.Errorf("manifest %q was culled", manifestID)
+		return gokopiafp.ManifestInfo{}, errors.Wrapf(snapshot.ErrSnapshotNotFound, "manifest %q was culled", manifestID)
 	}
 	for _, s := range f.snaps {
 		if s.ID == manifestID {
 			return s, nil
 		}
 	}
-	return gokopiafp.ManifestInfo{}, errors.Errorf("no such manifest %q", manifestID)
+	return gokopiafp.ManifestInfo{}, errors.Wrapf(snapshot.ErrSnapshotNotFound, "no such manifest %q", manifestID)
 }
 
 func (f *fakeRepo) ListSnapshotManifests(_ context.Context, source string) ([]gokopiafp.ManifestInfo, error) {
@@ -311,7 +313,7 @@ func (f *fakeRepo) LatestSnapshot(ctx context.Context, source string) (gokopiafp
 		return gokopiafp.ManifestInfo{}, err
 	}
 	if len(infos) == 0 {
-		return gokopiafp.ManifestInfo{}, errors.Errorf("no snapshots for %q", source)
+		return gokopiafp.ManifestInfo{}, errors.Wrapf(gokopiafp.ErrNoSnapshots, "source %q", source)
 	}
 	return infos[len(infos)-1], nil
 }

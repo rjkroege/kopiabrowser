@@ -13,6 +13,7 @@
 		AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000000000000000000011D; };
 		AB0000000000000000000B31 /* PutBackView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B01; };
 		AB0000000000000000000B51 /* UnmountCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B41; };
+		AB0000000000000000000B53 /* BackingCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B43; };
 		AB0000000000000000000B34 /* SubpathPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B04; };
 		AB0000000000000000000B33 /* FileRootedPutBack.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B03; };
 		AB0000000000000000000B32 /* PutBackViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000B02; };
@@ -120,6 +121,7 @@
 		AB000000000000000000011D /* SnapshotPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotPickerView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B01 /* PutBackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B41 /* UnmountCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnmountCheck.swift; sourceTree = "<group>"; };
+		AB0000000000000000000B43 /* BackingCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackingCheck.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B03 /* FileRootedPutBack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileRootedPutBack.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B04 /* SubpathPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubpathPickerView.swift; sourceTree = "<group>"; };
 		AB0000000000000000000B02 /* PutBackViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutBackViewTests.swift; sourceTree = "<group>"; };
@@ -226,6 +228,7 @@
 				AB000000000000000000011D /* SnapshotPickerView.swift */,
 				AB0000000000000000000B01 /* PutBackView.swift */,
 				AB0000000000000000000B41 /* UnmountCheck.swift */,
+				AB0000000000000000000B43 /* BackingCheck.swift */,
 				AB0000000000000000000B03 /* FileRootedPutBack.swift */,
 				AB0000000000000000000B04 /* SubpathPickerView.swift */,
 				AB0000000000000000000111 /* Assets.xcassets */,
@@ -473,6 +476,7 @@
 				AB0000000000000000000304 /* SnapshotPickerView.swift in Sources */,
 				AB0000000000000000000B31 /* PutBackView.swift in Sources */,
 				AB0000000000000000000B51 /* UnmountCheck.swift in Sources */,
+				AB0000000000000000000B53 /* BackingCheck.swift in Sources */,
 				AB0000000000000000000B33 /* FileRootedPutBack.swift in Sources */,
 				AB0000000000000000000B34 /* SubpathPickerView.swift in Sources */,
 			);

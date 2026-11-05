@@ -53,6 +53,11 @@ const (
 	CodeBadPassword  = "bad-password"
 	CodeRepoNotFound = "repo-not-found"
 	CodeUnreachable  = "repo-unreachable"
+	// The domain's backing content is gone from the repository: a pinned
+	// manifest was deleted, or a live source has no snapshots left
+	// (prompts/075). Permanent until the user removes the domain, so Swift
+	// must not map it to a retryable error.
+	CodeBackingGone = "backing-gone"
 )
 
 // kfp_read error returns (negative; 0 and positive are byte counts).
@@ -62,6 +67,10 @@ const (
 	ReadErrNotFound  = -3
 	ReadErrNotFile   = -4
 	ReadErrIO        = -5
+	// ReadErrGone: the file's content object is no longer in the repository
+	// (maintenance collected it after its snapshots were deleted,
+	// prompts/075). Permanent, unlike ReadErrIO.
+	ReadErrGone = -6
 )
 
 // repoBackend is the slice of *gokopiafp.Repo the session depends on. It exists
@@ -693,6 +702,11 @@ func (s *Session) readContent(rec *store.Record, offset int64, buf []byte) int64
 
 	n, err := s.repo.ReadFile(context.Background(), rec.Base, offset, buf)
 	if err != nil {
+		if isContentGone(err) {
+			log.Printf("[%s] read: content gone from the repository: item=%s: %v", tag, rec.ID, err)
+			return ReadErrGone
+		}
+
 		return ReadErrIO
 	}
 
@@ -811,6 +825,12 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 		if ierr != nil {
 			s.close(ctx)
+
+			if isBackingGone(ierr) {
+				log.Printf("[%s] repo.open: backing missing: source=%q manifest=%q: %v", tag, a.Source, a.ManifestID, ierr)
+				return errResponse(CodeBackingGone, "no snapshot to hydrate from: %v", ierr)
+			}
+
 			return errResponse(CodeOpFailed, "no snapshot to hydrate from: %v", ierr)
 		}
 
@@ -838,6 +858,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
 		}
+	} else if a.ManifestID != "" {
+		s.checkPinnedBacking(ctx)
 	}
 
 	// Recover a debounce lost to an earlier shutdown: if the store still holds

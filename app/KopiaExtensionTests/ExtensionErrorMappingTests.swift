@@ -109,4 +109,19 @@ final class ExtensionErrorMappingTests: XCTestCase {
         XCTAssertFalse(Extension.isHardLinkEvictionError(NSFileProviderError(.unsyncedEdits)))
         XCTAssertFalse(Extension.isHardLinkEvictionError(NSError(domain: NSFileProviderErrorDomain, code: Int(EMLINK))))
     }
+
+    // prompts/075: backing content gone is permanent, never the retryable
+    // .serverUnreachable default.
+    func testBackingGoneMapsToCannotSynchronize() {
+        for c in ["backing-gone", "read--6"] {
+            let mapped = Extension.mapError(KopiaFFI.FFIError(code: c, message: "x"))
+            XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain, c)
+            XCTAssertEqual(code(mapped), NSFileProviderError.cannotSynchronize.rawValue, c)
+        }
+    }
+
+    func testPlainReadIOErrorStaysRetryable() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "read--5", message: "x"))
+        XCTAssertEqual(code(mapped), NSFileProviderError.serverUnreachable.rawValue)
+    }
 }

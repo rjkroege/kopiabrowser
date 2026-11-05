@@ -62,6 +62,13 @@ struct SnapshotPickerView: View {
     @State private var sourcesLoadError: String?
     @State private var loadingSources = false
 
+    /// prompts/075: true only while `repoSources` comes from a listing that
+    /// succeeded. Nothing is marked unavailable otherwise.
+    @State private var sourcesListed = false
+    /// Manifest IDs of the sources that have pinned domains, from
+    /// `snapshot.list` calls that succeeded (BackingCheck).
+    @State private var pinnedSnapshotIDs: [String: Set<String>] = [:]
+
     /// Snapshot lists fetched lazily per source via DomainModel.listSnapshots,
     /// cached so re-expanding doesn't re-fetch.
     @State private var snapshotsBySource: [String: [ManifestOut]] = [:]
@@ -79,14 +86,30 @@ struct SnapshotPickerView: View {
     /// replaced by the next attempt.
     @State private var putBackStatus: String?
 
+    /// prompts/075: domains whose backing content is gone, by domain ID.
+    private var backingProblems: [String: BackingProblem] {
+        guard sourcesListed else { return [:] }
+        return BackingCheck.classify(domains: model.domains,
+                                     sources: Set(repoSources.map(\.source)),
+                                     snapshotIDs: pinnedSnapshotIDs)
+    }
+
+    private var unavailableDomains: [(config: DomainConfig, problem: BackingProblem)] {
+        let problems = backingProblems
+        return model.domains.compactMap { cfg in problems[cfg.id].map { (cfg, $0) } }
+            .sorted { $0.config.displayName.localizedStandardCompare($1.config.displayName) == .orderedAscending }
+    }
+
     private var pickerSources: [PickerSource] {
         var bySource: [String: PickerSource] = [:]
         var subpathRows: [PickerSource] = []
+        // Shown in the Unavailable section instead (prompts/075).
+        let unavailable = backingProblems
 
         for src in repoSources {
             bySource[src.source] = PickerSource(source: src.source, config: nil, isFile: src.isFile)
         }
-        for cfg in model.domains where cfg.pinnedManifestID == nil {
+        for cfg in model.domains where cfg.pinnedManifestID == nil && unavailable[cfg.id] == nil {
             // A domain can only exist for a source that was mountable in the
             // first place, so isFile is always false here in practice — but
             // preserve repoSources' answer if both exist rather than
@@ -131,6 +154,16 @@ struct SnapshotPickerView: View {
             searchField
 
             List {
+                if !unavailableDomains.isEmpty {
+                    Section {
+                        ForEach(unavailableDomains, id: \.config.id) { item in
+                            unavailableRow(item.config, problem: item.problem)
+                        }
+                    } header: {
+                        Text("Unavailable").font(.caption.weight(.semibold))
+                    }
+                }
+
                 ForEach(filteredSources) { row in
                     if row.subpath != nil {
                         subpathDomainRow(row)
@@ -188,6 +221,12 @@ struct SnapshotPickerView: View {
         .task(id: model.hasRepository) {
             if model.hasRepository { await loadSources() }
         }
+        // prompts/075: retention and maintenance remove snapshots at any
+        // time, so list again whenever the app comes to the front.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard model.hasRepository, !loadingSources else { return }
+            Task { await loadSources() }
+        }
         .confirmationDialog(
             "Unmount “\(unmountConfirming?.displayName ?? "")”?",
             isPresented: Binding(
@@ -231,7 +270,54 @@ struct SnapshotPickerView: View {
             repoSources = try await model.listSources()
         } catch {
             sourcesLoadError = error.localizedDescription
+            sourcesListed = false
+            return
         }
+
+        // Snapshot lists for the pinned domains' sources (prompts/075). A
+        // failed list leaves that source out, so its domains stay unmarked.
+        let listed = Set(repoSources.map(\.source))
+        var ids: [String: Set<String>] = [:]
+        for source in BackingCheck.sourcesNeedingSnapshots(domains: model.domains, sources: listed) {
+            if let manifests = try? await model.listSnapshots(source: source) {
+                ids[source] = Set(manifests.map(\.id))
+            }
+        }
+
+        pinnedSnapshotIDs = ids
+        sourcesListed = true
+    }
+
+    /// prompts/075 Step 2: a domain whose backing content is gone. A pinned
+    /// or read-only one has no local edits, so Remove skips the Loss Check;
+    /// a read-write one goes through it.
+    private func unavailableRow(_ config: DomainConfig, problem: BackingProblem) -> some View {
+        HStack(alignment: .top) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(config.displayName).bold()
+                Text(problem.title).font(.caption)
+                Text(problem.detail(for: config))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(config.source).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Button("Remove", role: .destructive) {
+                if problem.removalNeedsLossCheck(config) {
+                    requestUnmount(config)
+                } else {
+                    model.removeDomain(config)
+                }
+            }
+            .buttonStyle(.bordered)
+            .help(problem.removalNeedsLossCheck(config)
+                  ? "Unmount this domain after the Loss Check"
+                  : "Remove this domain; its files are already gone from the repository")
+        }
+        .padding(.vertical, 2)
     }
 
     private var searchField: some View {

@@ -536,6 +536,15 @@ domain's store, but is not on any request path.
   - **Test framework requirement**: conflict detection and LWW behavior must be
     verified under *asynchronous mutation* — a harness that mutates the repo
     via the kopia CLI concurrently with dirty local state (P8).
+  - **Source gone (prompts/075, decided 2026-11-05)**: when every snapshot of
+    a live read-write domain's source has been deleted, the mount keeps
+    committing, and its next snapshot recreates the source from the mount's
+    tree (the mount is the backup; edits are never held back). The new
+    snapshot's lineage-parent tag names the deleted manifest. The app lists
+    the domain as unavailable until then. Retention and maintenance removing
+    snapshots is a normal event, so a pinned or live domain without its
+    backing content is a state the app shows with a Remove action, not an
+    error.
   - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
 - **Q9 *(resolved)* — feature cut**:
   - **No trash.** `deleteItem` deletes, `capabilities` never advertise

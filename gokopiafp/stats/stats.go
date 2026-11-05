@@ -100,6 +100,21 @@ type RebaseEvent struct {
 
 func (RebaseEvent) Kind() string { return "rebase" }
 
+// BackingEvent records a change in whether a domain's backing content is in
+// the repository (session/backing.go, prompts/075). It is written once per
+// transition, not on every poll. Missing is true when the content went away
+// and false when it came back. What is "source" (a live domain: every
+// snapshot of the source is gone) or "pinned" (a pinned domain: its manifest
+// is gone).
+type BackingEvent struct {
+	What     string `json:"what"`
+	Source   string `json:"source"`
+	Manifest string `json:"manifest,omitempty"`
+	Missing  bool   `json:"missing"`
+}
+
+func (BackingEvent) Kind() string { return "backing" }
+
 // FetchEvent records one kfp_read content fetch (session.go). Err is the
 // negative read error code, or 0 on success.
 type FetchEvent struct {

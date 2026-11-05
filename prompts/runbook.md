@@ -593,6 +593,50 @@ have `enumerateChanges`/`currentSyncAnchor` invoked by
 way was gathered this round; worth confirming before ruling it out entirely
 as a contributor to invalid-anchor-triggered reconciliation.
 
+### Backing content gone from the repository (prompts/075)
+
+Retention and maintenance delete old snapshots, and `kopia snapshot delete`
+can remove every snapshot of a source. A domain left without its backing
+content is reported, once per transition, as:
+
+```
+[session] backing missing: source "<source>" manifest="<base>" is not in the repository
+[session] backing missing: pinned "<source>" manifest="<pinned id>" is not in the repository
+[session] backing restored: source "<source>" ...        # snapshots came back (e.g. our own commit)
+stats backing {"what":"source"|"pinned","source":…,"manifest":…,"missing":true|false}
+BACKING MISSING: …                                        # Swift side (category extension), .error
+```
+
+- **Live domain** (read-write or read-only): set when a *successful*
+  `repo.poll` or working-set rebase lists no snapshots of the source. A
+  failed listing (network, DNS) never sets it. A live read-write mount keeps
+  committing: its next snapshot recreates the source from the mount's tree,
+  and the state clears (decision 2026-11-05, design Q8).
+- **Pinned domain**: checked on every `repo.open` of an already-hydrated
+  store (`checkPinnedBacking`); the open still succeeds, since the content
+  stays readable until maintenance collects it.
+- The state lives in the store's meta bucket (`backingMissing`, the UTC time
+  it was first seen), so the extension's frequent relaunches don't repeat it:
+  `go run ./cmd/kvdump -store … -meta`.
+- When the content itself has been collected, reads fail with
+  `content gone from the repository: item=…` (`kfp_read` −6, or
+  `content.ensure` → `backing-gone`), mapped to `.cannotSynchronize` instead
+  of the retryable `.serverUnreachable`. A first open with nothing to hydrate
+  from returns `backing-gone` too. **How fileproviderd reacts to
+  `.cannotSynchronize` here is not verified live yet.**
+- **In the app**: the picker lists these domains under **Unavailable**, with
+  the reason and a **Remove** button. It re-lists whenever the app comes to
+  the front, and marks a domain only after `repo.sources` (and, for pinned
+  domains, `snapshot.list`) succeeded. Remove skips the Loss Check for a
+  pinned or read-only domain (nothing local to lose) and runs it for a
+  read-write one. This replaces the old manual kvdump → kopia CLI →
+  `--remove-domain-id` steps.
+
+```sh
+/usr/bin/log show --last 1d --info --predicate 'subsystem == "org.liqui.kopiabrowser"' \
+  | grep -E 'backing (missing|restored)|BACKING MISSING|content gone'
+```
+
 ### System FileProvider machinery
 
 ```sh
@@ -1007,6 +1051,7 @@ Current kinds and fields:
 | `fetch` | `item`, `offset`, `bytes`, `ranged`, `ms`, `err` — one per `kfp_read` |
 | `poll` | `count`, `added`, `removed`, `ms`, `time`, `base`, `latest` — one per manifest poll; `base`/`latest` are the store's tracked base manifest and the newest manifest currently visible for the source, for `cmd/actionaudit` (§9) to pair consecutive polls into windows |
 | `conflict` | `manifest`, `trigger` — external snapshot advanced the source while local edits were pending (LWW) |
+| `backing` | `what:"source"\|"pinned"`, `source`, `manifest`, `missing` — the domain's backing content left (or came back to) the repository; once per transition (prompts/075, §2 "Backing content gone") |
 | `rebase` | `prevManifest`, `manifest`, `updated`, `added`, `removed`, `conflicts` — mutable top fast-forwarded onto another client's snapshot on refresh (design Q3); recorded on every successful rebase, not just ones with a nonzero diff |
 | `prefetch` | `item`, `op:"hit"\|"new"\|"extend"\|"invalidate"\|"evict"\|"reconcile-reset"`, `region_start`/`region_end`, `fetched_bytes`, `ms`, `err` — one per `content.ensure` call (`gokopiafp/prefetch/`, `prompts/018-prefetch-cache.md`) |
 | `op` | `op:"item.get"\|"dir.enumerate"`, `source:"cache"\|"repo"` (`dir.enumerate` only) — one per dispatched call; `prompts/005-dir-enumerate-cache.md` Step 0/4. Count `dir.enumerate`/`repo` vs `dir.enumerate`/`cache` lines during a reconciliation replay to confirm the index is actually being hit; compare total `item.get` vs `dir.enumerate` volume to see which op dominates a given storm (Step 0's decision gate) |
@@ -1212,8 +1257,9 @@ make clean
   symbols" ABI stance.
 - `kfp_call` error envelope: `{"error":{"code":…,"message":…}}` with codes
   `invalid-request`, `unknown-op`, `bad-handle`, `not-found`, `read-only`,
-  `unimplemented`, `op-failed`. `kfp_read` negative returns: -1 internal,
-  -2 bad handle, -3 unknown item, -4 not a file, -5 I/O.
+  `unimplemented`, `op-failed`, `backing-gone` (prompts/075). `kfp_read`
+  negative returns: -1 internal, -2 bad handle, -3 unknown item, -4 not a
+  file, -5 I/O, -6 content gone from the repository.
 - `repo.poll` and `changes.since` return `unimplemented` until P6.
 - Linking the archive needs `-framework CoreFoundation -framework Security
   -lresolv` (see the `smoke` Makefile target for the working recipe).

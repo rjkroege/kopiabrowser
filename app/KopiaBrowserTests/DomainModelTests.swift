@@ -630,3 +630,56 @@ final class DomainModelTests: XCTestCase {
         XCTAssertNil(model.fullSourceReadWriteDomain(for: "test@x:/y"))
     }
 }
+
+// prompts/075 Step 1: BackingCheck marks a domain only from listings that
+// succeeded.
+final class BackingCheckTests: XCTestCase {
+    private let live = DomainConfig(id: "live", displayName: "live", source: "u@h:/live")
+    private let liveRO = DomainConfig(id: "liveRO", displayName: "liveRO", source: "u@h:/gone", readOnly: true)
+    private let liveRW = DomainConfig(id: "liveRW", displayName: "liveRW", source: "u@h:/gone")
+    private let pinned = DomainConfig(id: "pinned", displayName: "pinned", source: "u@h:/live",
+                                      readOnly: true, pinnedManifestID: "m1")
+    private let pinnedGoneSource = DomainConfig(id: "pinnedGone", displayName: "pinnedGone", source: "u@h:/gone",
+                                                readOnly: true, pinnedManifestID: "m9")
+
+    func testHealthyDomainsUnmarked() {
+        let out = BackingCheck.classify(domains: [live, pinned], sources: ["u@h:/live"],
+                                        snapshotIDs: ["u@h:/live": ["m1", "m2"]])
+        XCTAssertEqual(out, [:])
+    }
+
+    func testLiveSourceMissingRWAndRO() {
+        let out = BackingCheck.classify(domains: [live, liveRO, liveRW], sources: ["u@h:/live"], snapshotIDs: [:])
+        XCTAssertEqual(out, ["liveRO": .sourceMissing, "liveRW": .sourceMissing])
+    }
+
+    func testPinnedManifestDeleted() {
+        let out = BackingCheck.classify(domains: [pinned], sources: ["u@h:/live"],
+                                        snapshotIDs: ["u@h:/live": ["m2"]])
+        XCTAssertEqual(out, ["pinned": .snapshotDeleted])
+    }
+
+    func testPinnedWhoseSourceIsGone() {
+        let out = BackingCheck.classify(domains: [pinnedGoneSource], sources: ["u@h:/live"], snapshotIDs: [:])
+        XCTAssertEqual(out, ["pinnedGone": .snapshotDeleted])
+    }
+
+    /// The snapshot listing for the pinned domain's source failed: no entry,
+    /// so nothing is marked.
+    func testPinnedWithFailedSnapshotListingUnmarked() {
+        let out = BackingCheck.classify(domains: [pinned], sources: ["u@h:/live"], snapshotIDs: [:])
+        XCTAssertEqual(out, [:])
+    }
+
+    func testSourcesNeedingSnapshots() {
+        let need = BackingCheck.sourcesNeedingSnapshots(domains: [live, pinned, pinnedGoneSource],
+                                                        sources: ["u@h:/live"])
+        XCTAssertEqual(need, ["u@h:/live"])
+    }
+
+    func testRemovalLossCheckOnlyForLiveReadWrite() {
+        XCTAssertTrue(BackingProblem.sourceMissing.removalNeedsLossCheck(liveRW))
+        XCTAssertFalse(BackingProblem.sourceMissing.removalNeedsLossCheck(liveRO))
+        XCTAssertFalse(BackingProblem.snapshotDeleted.removalNeedsLossCheck(pinned))
+    }
+}

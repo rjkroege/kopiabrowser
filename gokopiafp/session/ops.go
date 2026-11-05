@@ -666,6 +666,11 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 
 	path, region, err := s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
 	if err != nil {
+		if isContentGone(err) {
+			log.Printf("[%s] content.ensure: content gone from the repository: item=%s: %v", tag, a.ItemID, err)
+			return errResponse(CodeBackingGone, "content.ensure %q: %v", a.ItemID, err)
+		}
+
 		return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
 	}
 

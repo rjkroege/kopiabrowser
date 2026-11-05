@@ -1,12 +1,13 @@
 ---
 id: 075
 title: "UI keeps showing a domain as mounted after its backing kopia content is gone (deleted snapshot/manifest), with no detection or indication"
-status: backlog
+status: in-progress
 priority: medium
 type: bug
 created: 2026-09-03
-updated: 2026-11-03
-tags: [ui, domainconfig, rebase, pinned-manifest, staleness]
+updated: 2026-11-05
+tags: [ui, domainconfig, rebase, pinned-manifest, staleness, wip]
+blocked_by: [123]
 ---
 
 ## Goal
@@ -130,6 +131,17 @@ separate gaps to close:
   deleted, or every snapshot of a live source deleted, e.g. via the `kopia`
   CLI) looks the same in the app as a healthy domain. Nothing checks for it
   or shows it.
+
+nb: maintenance runs so snapshots can go away
+
+  - **Answer (2026-11-05):** agreed, this is a normal event, not a rare one.
+    Retention (`kopia snapshot expire`, run by maintenance and by any
+    `snapshot create`) deletes old manifests, and a later full maintenance
+    GCs their contents. A pinned mount of an old snapshot is exactly what
+    retention removes first. The design treats "backing content gone" as an
+    expected state with its own UI row and a Remove button, not as an error.
+    It also means the check must run on every app listing, not once.
+
 - **Incident (2026-09-03)**: "Pictures @ Dec 25, 2024 at 10:14" (pinned
   `a00bf139…`). The manifest and every snapshot of
   `user2@host2:/Users/user2/Pictures` were gone. Found only by hand with
@@ -137,6 +149,22 @@ separate gaps to close:
 - **Two gaps**: (1) live domains can't tell "source gone entirely" from an
   ordinary rebase or a transient error; (2) pinned domains are never checked
   again, so the first sign is a failed read.
+
+live domain is r/w? or a r/o mount?
+
+  - **Answer (2026-11-05, from the code):** both. "Live" here means *not
+    pinned* (`pinnedManifest == ""`); read-only is a separate flag.
+    `poll` and `rebaseToLatest` return early only for pinned sessions
+    (`session/snapshots.go`), so a live read-only mount polls and rebases
+    exactly like a live r/w one. Consequences:
+    - Detection (Steps 1 and 3) is the same for live r/o and live r/w.
+    - The "next commit resurrects the source" question (Step 3) applies only
+      to live r/w. A live r/o mount can never commit, so for it "source
+      gone" is final, the same as a pinned mount.
+    - Removal: a live r/o or pinned mount has no local edits, so Remove can
+      skip the 116 loss check. A live r/w mount with dirty edits must go
+      through it.
+
 - **Asked for**: a distinct "backing content unreachable" state in the domain
   list, built on the `conflict.detected` → UI-notice precedent (design Q8); a
   one-step way to remove the domain; a regression test that the error is
@@ -226,8 +254,112 @@ separate gaps to close:
   not; delete a pinned manifest → the open check logs and the session still
   opens. Swift: a `DomainModel` unit test with mocked sources and snapshot
   lists that classifies stale, healthy, and listing-failed (not stale).
+
+create a new local throw-away kopia repo for these tests. do not interfere with the
+production repo.
+
+pre-step: provide a mechanism to tell the kopiabrowser to (temporarily) use the throw-away
+kopia repo instead of the production repo. possibly this already exists.
+
+  - **Pre-step findings (2026-11-05, checked in code): no safe mechanism
+    exists.**
+    - `--add-test-domain` (`KopiaBrowserApp.swift`) calls
+      `DomainModel.connect(storagePath:)` → `attachRepository` →
+      `RepositoryStore.save`. That writes the **one** repository record
+      (service `org.liqui.kopiabrowser.repository`, synchronizable by
+      default). It would replace the production connection on this Mac and,
+      through iCloud Keychain, on the user's other Macs. Every existing
+      domain would then look up its source in the test repo. Do not run it.
+    - In a Release build it does nothing: `RepositoryPolicy` refuses
+      `filesystem`, so the save never happens. The live deploy is Release
+      (`dist/export`, rev `f876e222`).
+    - The test twin service `org.liqui.kopiabrowser.repository.test` exists
+      but is selected only when `Shared.isRunningTests` (XCTest loaded). The
+      extension (`DomainSession.swift:89`) and the app both resolve the
+      repository only through `RepositoryStore.openSpec()`: one record, no
+      per-domain choice.
+    - The sandbox exception for `/tmp/kopiabrowser-testrepo/` is in the
+      Debug `Provider.entitlements` only, not in the release variant.
+    - Domain list: one `domains` key in the App Group defaults, shared by
+      every domain.
+  - **Options** (user to choose; see the session log 2026-11-05):
+    1. **Go + Swift unit tests only, no live mount.** Steps 3/4 are Go code
+       tested against a `tools/mkrepo.sh` repo (private sources, like the
+       existing committing tests). Step 1's classifier is a pure function
+       tested with mocked source/snapshot lists. No app change for
+       isolation. Live check of Steps 1/2 then needs option 2 or 3.
+    2. **The VM** (guest macOS 26.6.2, used for 095). Fully separate
+       Keychain, App Group and fileproviderd. Must confirm the guest isn't
+       signed in to iCloud Keychain with the same Apple ID, or the test
+       record syncs back.
+    3. **A "test profile" in Debug builds.** A launch flag/defaults key that
+       switches the Keychain service to the `.test` twin
+       (non-synchronizable) and the domain list to a separate key; the
+       extension learns the profile from the domain (e.g. an ID prefix),
+       since fileproviderd launches it without arguments. Costs: real code in
+       the repository-resolution path, and the host's live Release deploy
+       would have to be replaced by a Debug build while testing.
+
 - **Fold in 097**: once Step 1 exists, the 097 CLI can report the same
   classification per domain.
 - Before starting, re-check the live `DomainConfig` read-only, using only
   the app's own listing. Don't touch the production repo to set up the bad
   state; set it up in the test repo (runbook §3).
+
+## Implementation (2026-11-05)
+
+> **WIP (2026-11-05).** Committed on branch `075-backing-content-gone-wip`,
+> not merged. The Swift tests have not run, nothing is built or deployed, and
+> the live check has not been done. **Blocked by
+> [[123-vm-test-tooling]]**: the live check needs the VM workflow that issue
+> sets up (start/restart/use the VM, deploy the build and the kopia CLI, a
+> kopia wrapper script, iCloud-sign-in check).
+
+**Decisions (user, 2026-11-05):**
+- Testing: unit tests now (Go against the fake repo, Swift classifier with
+  plain inputs); live check later in the VM. No test-profile code in the app.
+- A live r/w mount whose source has no snapshots left keeps committing; its
+  next snapshot recreates the source (recorded in design.md Q8).
+
+**Done, not yet built into the app or checked live:**
+- Step 3 (Go): `gokopiafp.ErrNoSnapshots`, `session.ErrSourceGone`,
+  `PollResult.sourceMissing`, `session/backing.go`. A successful listing with
+  no snapshots marks the domain; a failed listing never does. The state is a
+  store meta key (`backingMissing`), reported once per transition by log,
+  `stats backing` and a `source.missing`/`source.restored` event. The
+  working-set feed no longer logs "rebase to latest failed" for it every
+  time.
+- Step 4 (Go): `checkPinnedBacking` on every reopen of a hydrated pinned
+  store (never fails the open). A first open with nothing to hydrate from
+  returns `backing-gone`. A read of a collected object returns `kfp_read` −6
+  or `content.ensure` `backing-gone`, not the generic I/O / `op-failed`.
+- Swift extension: `backing-gone` and `read--6` → `.cannotSynchronize`; the
+  events are logged.
+- Steps 1/2 (app): `KopiaBrowser/BackingCheck.swift` (pure classifier, added
+  to the app target) and an **Unavailable** section in `SnapshotPickerView`
+  with Remove. It re-lists whenever the app becomes active. Pinned and
+  read-only domains are removed directly; read-write ones go through the
+  Loss Check.
+- Tests: `session/backing_test.go` (5 tests, fake repo); `go test ./...`
+  green. Swift: `BackingCheckTests` (in `DomainModelTests.swift`) and two
+  cases in `ExtensionErrorMappingTests`. These are **not run yet**: every
+  `make test-swift*` target runs `quit-app`, which stops while the live
+  Provider runs. The classifier logic was compiled and run standalone with
+  `swiftc` (same cases, all pass). The picker and extension edits only had
+  a syntax check (`swiftc -parse`).
+- runbook §2 "Backing content gone", §5 `backing` stats kind, §7 codes.
+
+**Remaining:**
+1. With the user disconnected: `make test-swift`, `make test-swift-app`,
+   `make release` (kopiabrowser-deployment skill; fix the archive
+   intermediate registration after).
+2. VM live check: throwaway repo (`tools/mkrepo.sh`), a pinned mount and a
+   live r/o + r/w mount; delete the pinned manifest and then every snapshot
+   of the live source with the kopia CLI; confirm the Unavailable rows, the
+   log lines, Remove, the r/w recreate, and how fileproviderd treats
+   `.cannotSynchronize` after `kopia maintenance run --full` collects the
+   content. Confirm first that the guest isn't syncing iCloud Keychain.
+3. Not covered: a subpath domain whose subpath was deleted in the latest
+   snapshot (rebase fails in `DescendVia`; not classified as gone).
+4. 097 can reuse `BackingCheck` once it exists.
+

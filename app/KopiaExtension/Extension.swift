@@ -91,6 +91,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
         case "conflict.detected":
             extLog.error("CONFLICT: \(obj["note"] as? String ?? "external snapshot advanced the source", privacy: .public)")
+        case "source.missing":
+            // prompts/075: the app's picker shows it; logged here once per
+            // transition (Go reports each transition once).
+            extLog.error("BACKING MISSING: \(obj["what"] as? String ?? "?", privacy: .public) \(obj["source"] as? String ?? "?", privacy: .public) manifest=\(obj["manifest"] as? String ?? "", privacy: .public) is not in the repository")
+        case "source.restored":
+            extLog.info("backing restored: \(obj["what"] as? String ?? "?", privacy: .public) \(obj["source"] as? String ?? "?", privacy: .public)")
         default:
             break
         }
@@ -922,6 +928,15 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // A create/rename target name is already occupied. Also a
                 // permanent, non-retryable rejection — same reasoning as above.
                 return NSFileProviderError(.filenameCollision)
+            case "backing-gone", "read--6":
+                // prompts/075: the pinned manifest, the source's snapshots, or
+                // the file's content object is gone from the repository
+                // (deleted, then collected by maintenance). Permanent, so
+                // never .serverUnreachable, whose retries are the storm risk
+                // 074 hit. "read--6" is kfp_read's ReadErrGone (-6).
+                // NOT VERIFIED LIVE: how fileproviderd treats .cannotSynchronize
+                // on fetchContents / domain open (check in the VM).
+                return NSFileProviderError(.cannotSynchronize)
             default:
                 return NSError(domain: NSFileProviderErrorDomain,
                                code: NSFileProviderError.serverUnreachable.rawValue,

@@ -89,6 +89,9 @@ type PollResult struct {
 	Removed []string `json:"removed"`
 	Count   int      `json:"count"`
 	Changed bool     `json:"changed"`
+	// SourceMissing: the listing succeeded and the source has no snapshots
+	// left (prompts/075). Never set by a failed listing.
+	SourceMissing bool `json:"sourceMissing"`
 }
 
 func (s *Session) poll(ctx context.Context) (PollResult, error) {
@@ -148,6 +151,9 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 
 	res.Count = len(current)
 	res.Changed = len(res.Added)+len(res.Removed) > 0
+	res.SourceMissing = len(infos) == 0
+
+	s.noteBacking(backingSource, s.st.GetMeta("baseManifest"), res.SourceMissing)
 
 	// Emit arrays, never JSON null: a nil slice marshals to null, which a
 	// non-optional Swift [String] cannot decode ("data couldn't be read because
@@ -215,8 +221,12 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 	}
 
 	if len(infos) == 0 {
-		return errors.Errorf("no snapshots for source %q", s.source)
+		s.noteBacking(backingSource, baseManifest, true)
+
+		return errors.Wrapf(ErrSourceGone, "source %q", s.source)
 	}
+
+	s.noteBacking(backingSource, baseManifest, false)
 
 	latest := infos[len(infos)-1]
 
@@ -381,7 +391,8 @@ type WorkingSetChanges struct {
 // item churn accumulated: upload-state transitions and rebase-driven
 // additions/removals/touched containers.
 func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, error) {
-	if rerr := s.rebaseToLatest(ctx); rerr != nil {
+	// A missing source is logged once, by noteBacking, not on every feed.
+	if rerr := s.rebaseToLatest(ctx); rerr != nil && !errors.Is(rerr, ErrSourceGone) {
 		log.Printf("[%s] rebase to latest failed: %v", tag, rerr)
 	}
 
