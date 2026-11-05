@@ -46,6 +46,7 @@ testing" covers the workflow.
 | `vm-fixture` | `vm.sh fixture` | fresh repo + `attach --reset` |
 | `vm-kopia ARGS='…'` | `vkopia.sh …` | the deployed kopia against the test repo, e.g. `snapshot delete <id> --delete`, `maintenance run --full --safety=none` |
 | `vm-ui-smoke` | `ui-smoke.sh [--dump]` | launch the app, check its window lists KopiaTest |
+| `vm-test-swift` | `test-swift.sh [--fixture] [--no-build] [ext\|app]` | host build-for-testing into `build/vm-tests`, copy Xcode's XCTest runtime and the bundles to the guest, run KopiaExtensionTests (`xctest`) and the app-hosted KopiaBrowserTests there |
 | `vm-enable-extension` | `enable-extension.sh` | detect a user-disabled File Provider; open System Settings for it |
 
 Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default
@@ -75,6 +76,15 @@ Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default
 - Apple events from ssh (`osascript … to quit`) need the Automation grant and
   otherwise block on a consent dialog. The scripts quit the guest's UI app
   with SIGTERM (`GUEST_QUIT_APP`). They never signal the Provider.
+- The guest locks its screen after a few hours idle, and a locked screen
+  hides every window from System Events. `ui-smoke.sh` checks
+  `CGSSessionScreenIsLocked` and stops with "unlock it in the UTM window".
+- The guest's Command Line Tools have Swift Testing but no XCTest;
+  `test-swift.sh` copies the host Xcode's XCTest runtime over. dyld strips
+  `DYLD_*` from a platform binary's environment, so wrapping the test host
+  in `timeout` silently disables the XCTest injection (the app just sits
+  with no window). The Debug build's `get-task-allow` is enough for the
+  injection; no re-signing.
 - kopia saving its password to the guest's login keychain fails over ssh
   (locked keychain, exit status 36). `make-repo.sh` sets
   `KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false`; every caller passes

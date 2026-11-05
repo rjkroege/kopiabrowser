@@ -287,6 +287,11 @@ func (s *Session) doSnapshot(trigger string) {
 		return
 	}
 
+	// prompts/075 E2: no commit can succeed; don't retry on every flush.
+	if s.commitsBlocked() {
+		return
+	}
+
 	// Items whose Finder badge changes across this push: dirty now (→ spinner),
 	// clean when it completes (→ badge clears). Captured before the upload so the
 	// SAME items can be re-reported as clean afterwards, even though they've left
@@ -309,7 +314,7 @@ func (s *Session) doSnapshot(trigger string) {
 
 	conflict := s.detectConflict(ctx)
 
-	res, err := s.repo.CreateSnapshot(ctx, s.st, s.source, trigger, s.rec)
+	res, err := s.createSnapshotChecked(ctx, trigger)
 	if err != nil {
 		s.rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
 		s.emit("snapshot.failed", map[string]any{"trigger": trigger, "error": err.Error()})

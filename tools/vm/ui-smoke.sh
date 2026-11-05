@@ -24,6 +24,12 @@ EXPECT="${EXPECT:-KopiaTest}"
 
 icloud_guard >/dev/null || exit 1
 
+# A locked screen hides every window from System Events ("opened no
+# window"); the guest locks after a few hours idle.
+if guest "ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q true"; then
+  die "the guest's screen is locked: unlock it in the UTM window, then rerun"
+fi
+
 echo "== may this ssh session UI-script the guest? =="
 # Two grants: Automation (sending System Events anything; without it,
 # -1743 or a consent dialog that blocks, which perl's alarm turns into a

@@ -19,11 +19,16 @@ enum BackingProblem: Equatable {
     case sourceMissing
     /// A pinned domain: its manifest is not in the repository any more.
     case snapshotDeleted
+    /// A live read-write domain whose source has no snapshots and whose
+    /// commits the extension blocked: maintenance removed the contents the
+    /// mount's unchanged files point at (E2).
+    case contentsRemoved
 
     var title: String {
         switch self {
         case .sourceMissing: return "Source has no snapshots in the repository"
         case .snapshotDeleted: return "Snapshot deleted from the repository"
+        case .contentsRemoved: return "Source's contents removed from the repository"
         }
     }
 
@@ -36,6 +41,8 @@ enum BackingProblem: Equatable {
             return "This read-only mount can't recreate the source. Nothing is lost by removing it."
         case .sourceMissing:
             return "The next edit saved from this mount recreates the source from its files. Remove runs the Loss Check first."
+        case .contentsRemoved:
+            return "Edits from this mount can't be saved: the repository's maintenance removed the files they build on. Copy out any files you need that are on this Mac. Remove runs the Loss Check first."
         }
     }
 
@@ -54,9 +61,12 @@ enum BackingCheck {
     ///   - snapshotIDs: manifest IDs per source, only for sources whose
     ///     `snapshot.list` succeeded. A pinned domain of a listed source
     ///     with no entry here is left unmarked.
+    ///   - commitsBlocked: domain IDs whose extension blocked commits
+    ///     (`Shared.commitsBlockedDomainIDs`). Only refines `.sourceMissing`.
     /// - Returns: the problem for each affected domain, by domain ID.
     static func classify(domains: [DomainConfig], sources: Set<String>,
-                         snapshotIDs: [String: Set<String>]) -> [String: BackingProblem] {
+                         snapshotIDs: [String: Set<String>],
+                         commitsBlocked: Set<String> = []) -> [String: BackingProblem] {
         var out: [String: BackingProblem] = [:]
 
         for cfg in domains {
@@ -67,7 +77,7 @@ enum BackingCheck {
                     out[cfg.id] = .snapshotDeleted
                 }
             } else if !sources.contains(cfg.source) {
-                out[cfg.id] = .sourceMissing
+                out[cfg.id] = !cfg.readOnly && commitsBlocked.contains(cfg.id) ? .contentsRemoved : .sourceMissing
             }
         }
 

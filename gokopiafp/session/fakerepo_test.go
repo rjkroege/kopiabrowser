@@ -64,6 +64,7 @@ type fakeRepo struct {
 	// (nil) never changes behavior for any existing test.
 	failList           error
 	failCreateSnapshot error
+	createCalls        int // CreateSnapshot calls, including failed ones (prompts/075)
 
 	// blockReadDir, when set, makes ReadDir close it (the "I'm blocked now"
 	// signal) and then wait on ctx.Done() instead of returning immediately.
@@ -368,6 +369,8 @@ func (f *fakeRepo) Materialize(_ context.Context, _ *store.Store, id, _ string) 
 func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, trigger string, _ *stats.Recorder) (gokopiafp.SnapshotResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	f.createCalls++
 
 	if f.failCreateSnapshot != nil {
 		return gokopiafp.SnapshotResult{}, f.failCreateSnapshot

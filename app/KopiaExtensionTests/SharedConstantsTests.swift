@@ -79,7 +79,7 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertFalse(fired, "the known-intentional reset path (--reset-domains) must not be flagged as a mystery clear")
     }
 
-    func testEveryDomainConfigSaveAllCallSiteInProductionCodeIsAccountedFor() {
+    func testEveryDomainConfigSaveAllCallSiteInProductionCodeIsAccountedFor() throws {
         // Regression guard for prompts/003: the original audit found three call
         // sites in DomainModel.swift plus the --reset-domains scripting hook in
         // KopiaBrowserApp.swift; prompts/070 later found a *fourth*, unaudited
@@ -93,6 +93,11 @@ final class SharedConstantsTests: XCTestCase {
             .deletingLastPathComponent() // app
             .deletingLastPathComponent() // repo root
         let appRoot = repoRoot.appendingPathComponent("app")
+
+        // The VM runs the built bundle without the source tree
+        // (tools/vm/test-swift.sh): nothing to scan there.
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: appRoot.path),
+                          "source tree not on this machine (\(appRoot.path))")
 
         let knownCallSites: Set<String> = [
             "app/KopiaBrowser/DomainModel.swift",

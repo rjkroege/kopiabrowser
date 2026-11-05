@@ -612,10 +612,23 @@ BACKING MISSING: …                                        # Swift side (catego
   failed listing (network, DNS) never sets it. A live read-write mount keeps
   committing: its next snapshot recreates the source from the mount's tree,
   and the state clears (decision 2026-11-05, design Q8). **That works only
-  until maintenance collects the source's contents.** After a full
-  maintenance, every commit fails with `uploading: object not found`
-  (`snapshot.failed`, trigger `shutdown`), retried about every 5 s, and the
-  edit stays local (seen in the VM 2026-11-05; open in prompts/075).
+  until maintenance collects the source's contents** (E2): then a commit
+  fails on missing content, a successful listing confirms the source has no
+  snapshots, and commits are **blocked**: logged once, `commit.blocked` sent
+  to Swift, no further attempts (manual Snapshot Now returns
+  `backing-gone`). The app shows "Source's contents removed from the
+  repository". The block lifts when the source has snapshots again. A
+  missing-content commit failure while the source still has snapshots, or
+  with a failed listing, is not blocked.
+
+  ```
+  [session] commits blocked: source "<source>" has no snapshots and its contents were removed from the repository; N unsaved items stay local only: …
+  [session] commits unblocked: source "<source>" has snapshots again
+  COMMITS BLOCKED: <source>: …          # Swift side, .error
+  ```
+
+  State: store meta `commitsBlocked` (Go), and the App Group defaults key
+  `commitsBlocked` (domain IDs; the extension writes it, the app reads it).
 - **Pinned domain**: checked on every `repo.open` of an already-hydrated
   store (`checkPinnedBacking`); the open still succeeds, since the content
   stays readable until maintenance collects it.
@@ -1547,6 +1560,7 @@ make vm-make-repo        # P0 repo on the guest (/tmp/kopiabrowser-testrepo)
 make vm-attach           # --add-test-domain on the guest; waits for the KopiaTest mount
 make vm-health           # VERDICT: healthy | unhealthy | unreachable | icloud
 make vm-ui-smoke         # the app's window lists KopiaTest
+make vm-test-swift       # Swift unit tests (both suites) on the guest; ARGS='--fixture' for a fresh repo first
 
 make vm-kopia ARGS='snapshot list --all'
 make vm-kopia ARGS='snapshot delete <manifest-id> --delete'
@@ -1575,6 +1589,19 @@ host's Provider processes and PlugInKit registrations and fails if they
 changed (deployment skill rules 1, 4, 6, 10). Debug is required: only it
 allows a filesystem repository and has the `/tmp/kopiabrowser-testrepo`
 sandbox exception.
+
+**Swift unit tests run on the guest too** (`make vm-test-swift`, 2026-11-05).
+That keeps `make test-swift`/`test-swift-app` off the host, where they
+quit the app and register `app/build/Debug` above the live Release. The
+host builds both test schemes into `build/vm-tests` (CFBundleVersion 1,
+unregistered after, like `vm-build`). The script copies Xcode's XCTest
+runtime to the guest (`~/Deploy/xctest-runtime`), runs
+KopiaExtensionTests with Apple's `xctest`, and runs the app-hosted
+KopiaBrowserTests by launching a Provider-less copy of the app with
+`libXCTestBundleInject.dylib`. Logs: `build/vm-tests-{ext,app}.run.log`.
+Tests that count the fixture's snapshots fail after live tests deleted
+some: use `ARGS=--fixture`. `tools/vm/test-swift.sh`'s header has the
+details, including why no platform binary (`timeout`) may wrap the app.
 
 **Recovery.** `make vm-health` names the problem. Unreachable:
 `make vm-restart`. Revision mismatch or Provider not registered:

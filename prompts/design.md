@@ -545,6 +545,10 @@ domain's store, but is not on any request path.
     snapshots is a normal event, so a pinned or live domain without its
     backing content is a state the app shows with a Remove action, not an
     error.
+    Once maintenance has collected the deleted snapshots' contents, no
+    commit can succeed (unchanged files point at collected objects), so
+    the domain's commits are blocked instead of retried (decided
+    2026-11-05, prompts/075 E2); only files already on the Mac survive.
   - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
 - **Q9 *(resolved)* — feature cut**:
   - **No trash.** `deleteItem` deletes, `capabilities` never advertise

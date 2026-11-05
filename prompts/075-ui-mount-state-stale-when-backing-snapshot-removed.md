@@ -6,7 +6,7 @@ priority: medium
 type: bug
 created: 2026-09-03
 updated: 2026-11-05
-tags: [ui, domainconfig, rebase, pinned-manifest, staleness, wip]
+tags: [ui, domainconfig, rebase, pinned-manifest, staleness]
 ---
 
 ## Goal
@@ -307,10 +307,11 @@ kopia repo instead of the production repo. possibly this already exists.
 
 ## Implementation (2026-11-05)
 
-> **WIP (2026-11-05).** On branch `075-backing-content-gone-wip` (rebased
-> onto main after 123 and 098 merged), not merged. The live check ran in the
-> VM ([[123-vm-test-tooling]]); results and the open problems it found are
-> in "Live check in the VM" below. Swift unit tests still haven't run.
+> **Merged to main (2026-11-05)** from branch `075-backing-content-gone-wip`.
+> The live check ran in the VM ([[123-vm-test-tooling]]); results are in
+> "Live check in the VM" below. Go and Swift unit tests pass (Swift on the
+> VM guest, `make vm-test-swift`). The issue stays in-progress for
+> Remaining items 3–6.
 
 **Decisions (user, 2026-11-05):**
 - Testing: unit tests now (Go against the fake repo, Swift classifier with
@@ -347,24 +348,20 @@ kopia repo instead of the production repo. possibly this already exists.
 - runbook §2 "Backing content gone", §5 `backing` stats kind, §7 codes.
 
 **Remaining:**
-1. **Decide E2** (below): what a live r/w mount does once maintenance has
-   collected its deleted source's contents. Today every commit fails and is
-   retried about every 5 s forever; the edit never reaches the repository.
-2. Swift unit tests (`BackingCheckTests`, the two
-   `ExtensionErrorMappingTests` cases): `make test-swift`,
-   `make test-swift-app`. The host has no live domain now (the user unmounted
-   them), so `quit-app` would pass. But these targets build and register
-   `app/build/Debug` with a build number above the Release in `dist/export`,
-   so re-adding the host domains afterwards needs a registration check
-   (deployment skill rule 6).
+1. ~~Decide E2~~: done. Commits are blocked once the source's contents are
+   collected (see case E2).
+2. ~~Swift unit tests~~: pass on the VM guest (`make vm-test-swift
+   ARGS=--fixture`, 2026-11-05): KopiaExtensionTests 158 (1 skipped: the
+   source-scan test, no source tree on the guest), KopiaBrowserTests 81,
+   including `testBlockedCommitsRefineSourceMissing`. Nothing ran on the host.
 3. Picker: the snapshot rows of an expanded source keep a deleted snapshot
    (with its switch on) after a re-list (case B).
 4. Not covered: a subpath domain whose subpath was deleted in the latest
    snapshot (rebase fails in `DescendVia`; not classified as gone).
 5. The "failed listing marks nothing" path wasn't exercised live (case G).
 6. 097 can reuse `BackingCheck` once it exists.
-7. Separate issue to file: `addDomain` refuses a second domain of a source
-   unless both are subpaths (case B setup).
+7. ~~Separate issue~~: filed as
+   [[125-restore-domain-refused-beside-live-mount]].
 
 ## Live check in the VM (2026-11-05)
 
@@ -452,15 +449,46 @@ Cases (✅ as designed; ⚠️ found a problem):
   within ~15 s: a new snapshot of the whole tree (65 files), `backing
   restored`, `source.restored`, and the row went back to normal. ✅
 - **E2. Same, but after full maintenance collected the deleted source's
-  contents.** ⚠️ **Open.** Every commit fails: `snapshot.failed` with
-  "uploading: object not found" (trigger `shutdown`), about every 5.5 s
-  (30 failures in the first 3 minutes, still going). The unchanged files'
-  object IDs point at collected contents, so no snapshot can be written and
-  `after-gc.txt` exists only locally. The design.md Q8 decision ("keeps
-  committing and recreates the source") holds only until maintenance runs.
-  Needs a decision (Remaining 1): e.g. classify the upload error as
-  backing-gone, stop retrying, and tell the user that only the locally
-  present files can be saved.
+  contents.** First run: every commit failed with "uploading: object not
+  found" (`snapshot.failed`, trigger `shutdown`), about every 5.5 s
+  indefinitely. The unchanged files' object IDs point at collected
+  contents, so no snapshot can be written. Under normal maintenance
+  (full safety) this needs every snapshot of the source deleted explicitly
+  (retention always keeps the latest) and no commit for about two
+  full-maintenance cycles. The test used `--safety=none`, so the
+  in-between state (contents marked deleted, packs still present) wasn't
+  tried. **Decided (user, 2026-11-05):** treat it as backing gone and stop
+  retrying. **Fixed:** `createSnapshotChecked` (session/backing.go) blocks
+  commits when a commit fails on missing content (after one index refresh
+  for a missing pack blob) and a successful listing shows the source has no
+  snapshots. It logs once, emits `commit.blocked`, and stores
+  `commitsBlocked` in the store meta; `doSnapshot` skips while it's set and
+  `snapshot.create` returns `backing-gone`. The extension records the
+  domain in the App Group key `commitsBlocked`; the picker then shows
+  "Source's contents removed from the repository" with a Copy-out note.
+  `source.restored` clears both. Go tests:
+  `TestCollectedSourceBlocksCommits`,
+  `TestMissingContentWithSourcePresentStaysRetryable`,
+  `TestMissingContentWithFailedListingStaysRetryable`,
+  `TestCommitMissingBlobRefreshesAndRetries`. **Re-checked live** on the
+  same domain (build 9461b8ca-dirty): an edit's debounce commit failed once
+  at 03:09:09, was logged as `commits blocked` with 2 unsaved items, the
+  Swift side logged `COMMITS BLOCKED` and wrote the App Group key, and no
+  commit was tried afterwards (the failure count stayed at 127). The picker
+  showed `KopiaTest` under Unavailable as "Source's contents removed from
+  the repository" with the copy-out note.
+  **Unblock, live (03:35–03:39):** recreated the source from another client
+  (`kopia snapshot create /tmp/kopiabrowser-testrepo/source
+  --override-source=test@kopiabrowser:/tmp/kopiabrowser-testrepo/source`).
+  The extension's next poll (03:38:39, after listing the mount woke it)
+  logged `commits unblocked` and `backing restored`, and the App Group key
+  emptied. The rebase onto the new snapshot kept both unsaved edits
+  (`after-gc.txt`, `e2-edit.txt`) and removed the clean `recreate.txt`,
+  which the external snapshot doesn't have (last-writer-wins). A new edit
+  (`after-unblock.txt`) committed on the debounce at 03:39:34 (`kb2c891e…`,
+  6 reused, 3 hashed). `kopia show` of all three files in that snapshot
+  matches the mount. The picker lists `KopiaTest` as a normal read/write
+  mount again.
 - **G. Repository unreachable while the app lists.** Made the repo
   unreadable (`chmod 000`) and brought the app to the front. ⚠️ The whole app
   froze (no UI elements visible to Accessibility; `sample` showed the main

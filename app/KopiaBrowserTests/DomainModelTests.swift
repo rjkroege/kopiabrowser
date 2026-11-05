@@ -653,6 +653,15 @@ final class BackingCheckTests: XCTestCase {
         XCTAssertEqual(out, ["liveRO": .sourceMissing, "liveRW": .sourceMissing])
     }
 
+    /// E2: the extension blocked a live r/w domain's commits. Only refines a
+    /// missing source; a read-only or listed one is unaffected.
+    func testBlockedCommitsRefineSourceMissing() {
+        let out = BackingCheck.classify(domains: [live, liveRO, liveRW], sources: ["u@h:/live"], snapshotIDs: [:],
+                                        commitsBlocked: ["live", "liveRO", "liveRW"])
+        XCTAssertEqual(out, ["liveRO": .sourceMissing, "liveRW": .contentsRemoved])
+        XCTAssertTrue(BackingProblem.contentsRemoved.removalNeedsLossCheck(liveRW))
+    }
+
     func testPinnedManifestDeleted() {
         let out = BackingCheck.classify(domains: [pinned], sources: ["u@h:/live"],
                                         snapshotIDs: ["u@h:/live": ["m2"]])

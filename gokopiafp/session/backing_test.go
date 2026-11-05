@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kopia/kopia/repo/blob"
+	"github.com/kopia/kopia/repo/object"
 	"github.com/pkg/errors"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/prefetch"
@@ -326,5 +327,152 @@ func TestTransientReadErrorIsNotBackingGone(t *testing.T) {
 
 	if fake.refreshes != 0 {
 		t.Errorf("a transient error triggered %d index refreshes", fake.refreshes)
+	}
+}
+
+// collected is what a commit returns once maintenance collected the contents
+// its unchanged files point at (seen live, prompts/075 E2).
+var collected = errors.Wrap(object.ErrObjectNotFound, "uploading")
+
+func (f *fakeRepo) setCreateErr(err error) {
+	f.mu.Lock()
+	f.failCreateSnapshot = err
+	f.mu.Unlock()
+}
+
+func (f *fakeRepo) creates() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.createCalls
+}
+
+func editFile(t *testing.T, m *Manager, handle uint64, name string) {
+	t.Helper()
+
+	call(t, m, map[string]any{"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": name, "type": "f",
+			"contentPath": writeTemp(t, "edit")}})
+}
+
+// prompts/075 E2: every snapshot of the source deleted, then maintenance
+// collected its contents. The commit fails on missing content, a listing
+// confirms the source is gone, and commits are blocked: reported once, not
+// retried by later flushes, lifted when the source has snapshots again.
+func TestCollectedSourceBlocksCommits(t *testing.T) {
+	m := NewManager()
+	events := captureEvents(m)
+	handle, fake := newFakeSession(t, m)
+	s, _ := m.session(handle)
+
+	committedFile(t, m, handle, "old.txt", "old")
+	fake.cull(0)
+	fake.setCreateErr(collected)
+	editFile(t, m, handle, "after-gc.txt")
+
+	callExpectError(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}}, CodeBackingGone)
+
+	if !s.commitsBlocked() || !s.backingMissing() {
+		t.Fatalf("want commits blocked and the source missing, got blocked=%v missing=%v",
+			s.commitsBlocked(), s.backingMissing())
+	}
+
+	tried := fake.creates()
+
+	// Neither a manual commit nor a debounce/shutdown flush tries again.
+	callExpectError(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}}, CodeBackingGone)
+	s.doSnapshot("shutdown")
+
+	if n := fake.creates(); n != tried {
+		t.Errorf("blocked commits still called CreateSnapshot: %d calls, want %d", n, tried)
+	}
+
+	if n := events.count("commit.blocked"); n != 1 {
+		t.Errorf("commit.blocked emitted %d times, want 1", n)
+	}
+
+	if n := events.count("snapshot.failed"); n != 0 {
+		t.Errorf("a blocked flush emitted snapshot.failed %d times", n)
+	}
+
+	// Another client snapshots the source again: the block lifts.
+	fake.mu.Lock()
+	fake.culled = map[string]bool{}
+	fake.mu.Unlock()
+	fake.setCreateErr(nil)
+
+	if res := pollResult(t, m, handle); res.SourceMissing {
+		t.Fatalf("source still missing after it came back: %+v", res)
+	}
+
+	if s.commitsBlocked() {
+		t.Fatal("commits still blocked after the source came back")
+	}
+
+	call(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}})
+}
+
+// Missing content while the source still has snapshots isn't E2: the commit
+// fails as usual and the next one tries again.
+func TestMissingContentWithSourcePresentStaysRetryable(t *testing.T) {
+	m := NewManager()
+	events := captureEvents(m)
+	handle, fake := newFakeSession(t, m)
+	s, _ := m.session(handle)
+
+	committedFile(t, m, handle, "old.txt", "old")
+	fake.setCreateErr(collected)
+	editFile(t, m, handle, "new.txt")
+
+	callExpectError(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}}, CodeOpFailed)
+
+	if s.commitsBlocked() || events.count("commit.blocked") != 0 {
+		t.Fatal("commits blocked while the source still has snapshots")
+	}
+}
+
+// A failed listing can't confirm the source is gone: nothing is blocked.
+func TestMissingContentWithFailedListingStaysRetryable(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+	s, _ := m.session(handle)
+
+	committedFile(t, m, handle, "old.txt", "old")
+	fake.setCreateErr(collected)
+	fake.mu.Lock()
+	fake.failList = errors.New("dial tcp: i/o timeout")
+	fake.mu.Unlock()
+	editFile(t, m, handle, "new.txt")
+
+	callExpectError(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}}, CodeOpFailed)
+
+	if s.commitsBlocked() || s.backingMissing() {
+		t.Fatal("a failed listing blocked commits or marked the source missing")
+	}
+}
+
+// A commit that fails on a missing pack blob refreshes the indexes and
+// retries once, like a read (maintenance moved the content).
+func TestCommitMissingBlobRefreshesAndRetries(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+
+	committedFile(t, m, handle, "old.txt", "old")
+	fake.setCreateErr(blobGone)
+	fake.mu.Lock()
+	fake.onRefresh = func(f *fakeRepo) { f.failCreateSnapshot = nil }
+	fake.mu.Unlock()
+	editFile(t, m, handle, "new.txt")
+
+	call(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}})
+
+	if fake.refreshes != 1 {
+		t.Errorf("want one index refresh, got %d", fake.refreshes)
 	}
 }

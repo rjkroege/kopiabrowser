@@ -18,6 +18,13 @@ package session
 // A live r/w domain keeps committing while its source is missing: the next
 // snapshot recreates the source from the mount's tree (the user's decision,
 // 2026-11-05). Once that snapshot is listed, the state clears.
+//
+// That holds only until maintenance collects the deleted snapshots' contents.
+// A commit reuses unchanged files by object ID, so after that every commit
+// fails with "object not found", and no retry can succeed (prompts/075 E2).
+// createSnapshotChecked then blocks commits for the domain: it stops trying
+// and emits commit.blocked once. Only files already on the Mac survive. The
+// block lifts when the source has snapshots again (another client wrote one).
 
 import (
 	"context"
@@ -38,6 +45,13 @@ import (
 // ErrSourceGone: a live domain's source has no snapshots left in the
 // repository. Returned by rebaseToLatest in place of a plain error.
 var ErrSourceGone = errors.New("source has no snapshots in the repository")
+
+// ErrCommitsBlocked: the domain's commits are blocked because its source has
+// no snapshots and the contents its unchanged files point at were collected.
+var ErrCommitsBlocked = errors.New("commits blocked: the source's contents were removed from the repository")
+
+// metaCommitsBlocked holds the UTC time commits were blocked, or "".
+const metaCommitsBlocked = "commitsBlocked"
 
 // metaBackingMissing holds the UTC time the backing content was first seen
 // missing, or "" while it is present.
@@ -76,6 +90,10 @@ func (s *Session) noteBacking(what, manifest string, missing bool) {
 		log.Printf("[%s] backing missing: %s %q manifest=%q is not in the repository", tag, what, s.source, manifest)
 	} else {
 		s.st.SetMeta(metaBackingMissing, "")
+		if s.commitsBlocked() {
+			s.st.SetMeta(metaCommitsBlocked, "")
+			log.Printf("[%s] commits unblocked: source %q has snapshots again", tag, s.source)
+		}
 		log.Printf("[%s] backing restored: %s %q manifest=%q is in the repository again", tag, what, s.source, manifest)
 	}
 
@@ -152,4 +170,60 @@ func (s *Session) checkPinnedBacking(ctx context.Context) {
 	default:
 		log.Printf("[%s] repo.open: pinned manifest %q check failed (state unchanged): %v", tag, s.pinnedManifest, err)
 	}
+}
+
+// commitsBlocked reports whether the store records this domain's commits as
+// blocked (see the package comment).
+func (s *Session) commitsBlocked() bool {
+	return s.st.GetMeta(metaCommitsBlocked) != ""
+}
+
+// createSnapshotChecked is CreateSnapshot for a live domain, with the E2 rule:
+//
+//   - while commits are blocked it returns ErrCommitsBlocked without trying;
+//   - a missing pack blob refreshes the indexes and retries once, as reads do;
+//   - a commit that fails on missing content while a successful listing shows
+//     the source has no snapshots blocks commits and emits commit.blocked.
+//
+// Any other failure, including a failed listing, is returned as is, so the
+// next commit tries again. The caller holds the actor slot.
+func (s *Session) createSnapshotChecked(ctx context.Context, trigger string) (gokopiafp.SnapshotResult, error) {
+	if s.commitsBlocked() {
+		return gokopiafp.SnapshotResult{}, errors.Wrapf(ErrCommitsBlocked, "source %q", s.source)
+	}
+
+	var res gokopiafp.SnapshotResult
+
+	err := s.readRetryingMissingBlob(ctx, "snapshot", trigger, func() error {
+		var cerr error
+		res, cerr = s.repo.CreateSnapshot(ctx, s.st, s.source, trigger, s.rec)
+
+		return cerr
+	})
+	if err == nil || !isContentGone(err) {
+		return res, err
+	}
+
+	infos, lerr := s.repo.ListSnapshotManifests(ctx, s.source)
+	if lerr != nil {
+		log.Printf("[%s] snapshot: content missing, and listing source %q failed (commits not blocked): %v", tag, s.source, lerr)
+		return res, err
+	}
+
+	if len(infos) > 0 {
+		// The source is there, so this isn't E2. Leave it retryable.
+		return res, err
+	}
+
+	s.noteBacking(backingSource, s.st.GetMeta("baseManifest"), true)
+	s.st.SetMeta(metaCommitsBlocked, time.Now().UTC().Format(time.RFC3339))
+	log.Printf("[%s] commits blocked: source %q has no snapshots and its contents were removed from the repository; %d unsaved items stay local only: %v",
+		tag, s.source, s.st.DirtyCount(), err)
+	s.rec.Record(stats.BackingEvent{What: "commits", Source: s.source, Missing: true})
+
+	if s.emit != nil {
+		s.emit("commit.blocked", map[string]any{"source": s.source, "error": err.Error()})
+	}
+
+	return res, errors.Wrapf(ErrCommitsBlocked, "source %q: %v", s.source, err)
 }

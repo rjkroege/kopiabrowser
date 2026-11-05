@@ -96,7 +96,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // transition (Go reports each transition once).
             extLog.error("BACKING MISSING: \(obj["what"] as? String ?? "?", privacy: .public) \(obj["source"] as? String ?? "?", privacy: .public) manifest=\(obj["manifest"] as? String ?? "", privacy: .public) is not in the repository")
         case "source.restored":
+            Shared.setCommitsBlocked(domain.identifier.rawValue, false)
             extLog.info("backing restored: \(obj["what"] as? String ?? "?", privacy: .public) \(obj["source"] as? String ?? "?", privacy: .public)")
+        case "commit.blocked":
+            // prompts/075 E2: Go stopped committing; the picker says why.
+            Shared.setCommitsBlocked(domain.identifier.rawValue, true)
+            extLog.error("COMMITS BLOCKED: \(obj["source"] as? String ?? "?", privacy: .public): \(obj["error"] as? String ?? "", privacy: .public)")
         default:
             break
         }

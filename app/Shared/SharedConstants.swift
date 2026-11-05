@@ -82,8 +82,27 @@ public enum Shared {
     /// less — many more domains get created and removed over a project's
     /// lifetime than whole-source mounting ever did.
     public static func removeStateDir(for domainID: String) {
+        setCommitsBlocked(domainID, false)
         guard let dir = stateDir(for: domainID) else { return }
         try? FileManager.default.removeItem(at: dir)
+    }
+
+    static let commitsBlockedKey = "commitsBlocked"
+
+    /// Domain IDs whose commits the extension has blocked (prompts/075 E2):
+    /// the source has no snapshots and maintenance removed the contents its
+    /// unchanged files point at, so no snapshot can be written. The extension
+    /// sets it on the Go `commit.blocked` event and clears it on
+    /// `source.restored`; the app's picker reads it.
+    public static var commitsBlockedDomainIDs: Set<String> {
+        Set(defaults.stringArray(forKey: commitsBlockedKey) ?? [])
+    }
+
+    public static func setCommitsBlocked(_ domainID: String, _ blocked: Bool) {
+        var ids = commitsBlockedDomainIDs
+        guard blocked != ids.contains(domainID) else { return }
+        if blocked { ids.insert(domainID) } else { ids.remove(domainID) }
+        defaults.set(ids.sorted(), forKey: commitsBlockedKey)
     }
 
     /// Durable log directory inside the group container: <container>/logs/.
