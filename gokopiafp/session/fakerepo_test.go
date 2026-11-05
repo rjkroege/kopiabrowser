@@ -85,6 +85,14 @@ type fakeRepo struct {
 	// (prompts/034-rebase-resurrects-deleted-item-after-upload-commit.md).
 	// -1 (default) exposes everything.
 	readCeiling int
+
+	// readErr, when set, is returned by ReadFile instead of the bytes
+	// (prompts/075: a pack blob or content gone after maintenance). refreshes
+	// counts Refresh calls; onRefresh, when set, runs on each one, so a test can
+	// model an index refresh that finds moved contents.
+	readErr   error
+	refreshes int
+	onRefresh func(f *fakeRepo)
 }
 
 func newFakeRepo() *fakeRepo {
@@ -210,6 +218,10 @@ func (f *fakeRepo) ReadFile(_ context.Context, deJSON []byte, offset int64, buf 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if f.readErr != nil {
+		return 0, f.readErr
+	}
+
 	content, ok := f.files[de.ObjectID.String()]
 	if !ok {
 		return 0, errors.Errorf("file object %q not in repo (culled?)", de.ObjectID.String())
@@ -326,7 +338,19 @@ func (f *fakeRepo) readDirCallCount(objID string) int {
 	return f.readDirCalls[objID]
 }
 
-func (f *fakeRepo) Refresh(context.Context) error { return nil } // no cached manifest set
+// Refresh has no cached manifest set to reload; it counts calls and runs
+// onRefresh (prompts/075).
+func (f *fakeRepo) Refresh(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.refreshes++
+	if f.onRefresh != nil {
+		f.onRefresh(f)
+	}
+
+	return nil
+}
 func (f *fakeRepo) Close(context.Context) error   { return nil }
 
 // --- repoBackend: the one modeled write -----------------------------------

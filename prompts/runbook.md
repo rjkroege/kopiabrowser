@@ -611,7 +611,11 @@ BACKING MISSING: …                                        # Swift side (catego
   `repo.poll` or working-set rebase lists no snapshots of the source. A
   failed listing (network, DNS) never sets it. A live read-write mount keeps
   committing: its next snapshot recreates the source from the mount's tree,
-  and the state clears (decision 2026-11-05, design Q8).
+  and the state clears (decision 2026-11-05, design Q8). **That works only
+  until maintenance collects the source's contents.** After a full
+  maintenance, every commit fails with `uploading: object not found`
+  (`snapshot.failed`, trigger `shutdown`), retried about every 5 s, and the
+  edit stays local (seen in the VM 2026-11-05; open in prompts/075).
 - **Pinned domain**: checked on every `repo.open` of an already-hydrated
   store (`checkPinnedBacking`); the open still succeeds, since the content
   stays readable until maintenance collects it.
@@ -622,8 +626,14 @@ BACKING MISSING: …                                        # Swift side (catego
   `content gone from the repository: item=…` (`kfp_read` −6, or
   `content.ensure` → `backing-gone`), mapped to `.cannotSynchronize` instead
   of the retryable `.serverUnreachable`. A first open with nothing to hydrate
-  from returns `backing-gone` too. **How fileproviderd reacts to
-  `.cannotSynchronize` here is not verified live yet.**
+  from returns `backing-gone` too. A process whose index still lists the
+  collected content fails on the pack instead (`BLOB not found`): it logs
+  `<op>: item=…: pack blob missing, refreshing the index and retrying`,
+  refreshes, and retries once. Contents that maintenance only moved to a new
+  pack read fine on the retry; collected ones then fail as gone.
+  Live in the VM (2026-11-05): fileproviderd made one fetch attempt per read
+  and didn't retry in the next 2–3 minutes. A POSIX reader (`cat`) sees
+  `Operation timed out` (ETIMEDOUT) either way; Finder wasn't checked.
 - **In the app**: the picker lists these domains under **Unavailable**, with
   the reason and a **Remove** button. It re-lists whenever the app comes to
   the front, and marks a domain only after `repo.sources` (and, for pinned
@@ -634,7 +644,7 @@ BACKING MISSING: …                                        # Swift side (catego
 
 ```sh
 /usr/bin/log show --last 1d --info --predicate 'subsystem == "org.liqui.kopiabrowser"' \
-  | grep -E 'backing (missing|restored)|BACKING MISSING|content gone'
+  | grep -E 'backing (missing|restored)|BACKING MISSING|content gone|pack blob missing'
 ```
 
 ### System FileProvider machinery

@@ -17,6 +17,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/prefetch"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
@@ -664,7 +665,17 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		return errResponse(CodeOpFailed, "decoding base DirEntry for %q: %v", a.ItemID, err)
 	}
 
-	path, region, err := s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
+	var (
+		path   string
+		region prefetch.Region
+	)
+
+	err = s.readRetryingMissingBlob(ctx, "content.ensure", a.ItemID, func() error {
+		var rerr error
+		path, region, rerr = s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
+
+		return rerr
+	})
 	if err != nil {
 		if isContentGone(err) {
 			log.Printf("[%s] content.ensure: content gone from the repository: item=%s: %v", tag, a.ItemID, err)

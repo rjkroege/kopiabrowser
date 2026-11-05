@@ -700,7 +700,14 @@ func (s *Session) readContent(rec *store.Record, offset int64, buf []byte) int64
 		return ReadErrInternal
 	}
 
-	n, err := s.repo.ReadFile(context.Background(), rec.Base, offset, buf)
+	var n int
+
+	err := s.readRetryingMissingBlob(context.Background(), "read", rec.ID, func() error {
+		var rerr error
+		n, rerr = s.repo.ReadFile(context.Background(), rec.Base, offset, buf)
+
+		return rerr
+	})
 	if err != nil {
 		if isContentGone(err) {
 			log.Printf("[%s] read: content gone from the repository: item=%s: %v", tag, rec.ID, err)

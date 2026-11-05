@@ -7,7 +7,6 @@ type: bug
 created: 2026-09-03
 updated: 2026-11-05
 tags: [ui, domainconfig, rebase, pinned-manifest, staleness, wip]
-blocked_by: [123]
 ---
 
 ## Goal
@@ -308,12 +307,10 @@ kopia repo instead of the production repo. possibly this already exists.
 
 ## Implementation (2026-11-05)
 
-> **WIP (2026-11-05).** Committed on branch `075-backing-content-gone-wip`,
-> not merged. The Swift tests have not run, nothing is built or deployed, and
-> the live check has not been done. **Blocked by
-> [[123-vm-test-tooling]]**: the live check needs the VM workflow that issue
-> sets up (start/restart/use the VM, deploy the build and the kopia CLI, a
-> kopia wrapper script, iCloud-sign-in check).
+> **WIP (2026-11-05).** On branch `075-backing-content-gone-wip` (rebased
+> onto main after 123 and 098 merged), not merged. The live check ran in the
+> VM ([[123-vm-test-tooling]]); results and the open problems it found are
+> in "Live check in the VM" below. Swift unit tests still haven't run.
 
 **Decisions (user, 2026-11-05):**
 - Testing: unit tests now (Go against the fake repo, Swift classifier with
@@ -350,16 +347,143 @@ kopia repo instead of the production repo. possibly this already exists.
 - runbook §2 "Backing content gone", §5 `backing` stats kind, §7 codes.
 
 **Remaining:**
-1. With the user disconnected: `make test-swift`, `make test-swift-app`,
-   `make release` (kopiabrowser-deployment skill; fix the archive
-   intermediate registration after).
-2. VM live check: throwaway repo (`tools/mkrepo.sh`), a pinned mount and a
-   live r/o + r/w mount; delete the pinned manifest and then every snapshot
-   of the live source with the kopia CLI; confirm the Unavailable rows, the
-   log lines, Remove, the r/w recreate, and how fileproviderd treats
-   `.cannotSynchronize` after `kopia maintenance run --full` collects the
-   content. Confirm first that the guest isn't syncing iCloud Keychain.
-3. Not covered: a subpath domain whose subpath was deleted in the latest
+1. **Decide E2** (below): what a live r/w mount does once maintenance has
+   collected its deleted source's contents. Today every commit fails and is
+   retried about every 5 s forever; the edit never reaches the repository.
+2. Swift unit tests (`BackingCheckTests`, the two
+   `ExtensionErrorMappingTests` cases): `make test-swift`,
+   `make test-swift-app`. The host has no live domain now (the user unmounted
+   them), so `quit-app` would pass. But these targets build and register
+   `app/build/Debug` with a build number above the Release in `dist/export`,
+   so re-adding the host domains afterwards needs a registration check
+   (deployment skill rule 6).
+3. Picker: the snapshot rows of an expanded source keep a deleted snapshot
+   (with its switch on) after a re-list (case B).
+4. Not covered: a subpath domain whose subpath was deleted in the latest
    snapshot (rebase fails in `DescendVia`; not classified as gone).
-4. 097 can reuse `BackingCheck` once it exists.
+5. The "failed listing marks nothing" path wasn't exercised live (case G).
+6. 097 can reuse `BackingCheck` once it exists.
+7. Separate issue to file: `addDomain` refuses a second domain of a source
+   unless both are subpaths (case B setup).
 
+## Live check in the VM (2026-11-05)
+
+Setup: guest `goldenmac.local` (macOS 27.2, not signed in to iCloud,
+checked by `guest-icloud-check.sh` before every step). Debug build of this
+branch, built on the host into `build/vm` and deployed with `make
+vm-deploy`. Repository: the synthetic P0 repo on the guest
+(`/tmp/kopiabrowser-testrepo`, `make vm-fixture`), never the production repo;
+the host's domains were unmounted by the user throughout. Repo changes went
+through `make vm-kopia` (the deployed kopia CLI, v0.23.2 fork build
+3e8ecf24). UI actions and checks used AppleScript on the guest (a row helper
+that reads each picker row's texts and clicks its button or switch).
+
+Sources and domains:
+
+| Source (under `test@kopiabrowser:/tmp/kopiabrowser-testrepo/`) | Snapshots | Domain |
+|---|---|---|
+| `source` (the P0 fixture) | 3, plus the mount's own commits | `KopiaTest`, live read-write (`--add-test-domain`) |
+| `src-ro` | 2 (`ac6ea50d`, `7eccf3bf`) | `LiveRO`, live read-only (`--add-domain … --read-only`) |
+| `src-pin` | 2 (`f08a25b7` old, `4862207e` new) | pinned to `f08a25b7`, via the picker's "Mount read-only" switch |
+| `src-gc` | 2 (`9042cb05` old has `never-read.bin`) | pinned to `9042cb05`, via the picker |
+| `src-gc2` | 2 (`92ac1f05` old has `stale-index.bin`) | pinned to `92ac1f05`, via the picker |
+
+Each older pinned snapshot held a file of random bytes that no other
+snapshot references, so full maintenance really collects it.
+
+Cases (✅ as designed; ⚠️ found a problem):
+
+- **A. Baseline.** All domains mounted and serving files; no Unavailable
+  section in the picker. ✅
+- **B. Pinned manifest deleted, source still has snapshots**
+  (`snapshot delete f08a25b7`, then the app brought to the front). The
+  picker shows an Unavailable section with "src-pin @ …: Snapshot deleted
+  from the repository", the "files may still open until maintenance" text
+  and one Remove button. ✅ The mount kept serving the already-downloaded
+  `shared.txt`. ⚠️ The expanded `src-pin` source row still listed the
+  deleted snapshot, switch on (cached snapshot rows; Remaining 3).
+- **Step 4. Reopen check on a hydrated pinned store**
+  (`--reload-domains`, then `--poll-now` to restart the Providers). Logged
+  `backing missing: pinned … manifest="f08a25b7…"`, `stats backing
+  {"what":"pinned",…,"missing":true}`, the `source.missing` event and the
+  Swift `BACKING MISSING` line; the session still opened (graceful=true). ✅
+- **C. Read of content that maintenance collected.**
+  - First try (`src-pin`): `maintenance run --full --safety=none` only
+    marked the contents deleted, and the read still worked. After more
+    passes it still read fine: the extension's prefetch cache already had
+    the bytes from an earlier read (`stats prefetch … "op":"hit"`). Not a
+    bug, but such a file stays readable after GC.
+  - `src-gc`, a never-read file: ⚠️ the read failed as
+    `op-failed: … error getting cached content from blob …: BLOB not found`,
+    not `backing-gone`. The extension's index still listed the collected
+    content, so the read failed on the pack blob, which `isContentGone`
+    didn't cover. **Fixed** (`readRetryingMissingBlob`, session/backing.go):
+    on a missing pack blob, refresh the index and retry once; a blob that
+    maintenance only moved reads fine, a collected one then fails as gone.
+    Covered by `TestMissingBlobRefreshesIndexAndRetries`,
+    `TestMissingBlobAfterRefreshIsBackingGone` and
+    `TestTransientReadErrorIsNotBackingGone`.
+  - After the fix, `src-gc` (fresh Provider, current index):
+    `backing-gone: … content 5013ac87… not found`. ✅
+  - After the fix, `src-gc2`, the stale-index path in one running Provider
+    (session opened, then the snapshot was deleted and collected, then the
+    read): `pack blob missing, refreshing the index and retrying`, then
+    `content gone from the repository`, then `backing-gone`. ✅
+  - fileproviderd: one fetch attempt per read with `.cannotSynchronize` (two
+    with the old `.serverUnreachable`), and no retry in the next 2–3
+    minutes. No storm. `cat` sees "Operation timed out" (ETIMEDOUT) in both
+    cases. Finder's presentation wasn't checked.
+- **B2. Pinned domain whose source has no snapshots left** (also deleted
+  `4862207e`). Still listed as "Snapshot deleted"; Remove removed the domain
+  at once (no dialog), the CloudStorage folder went away, and the `src-pin`
+  source row disappeared. ✅
+- **D. Live read-only source gone** (deleted both `src-ro` snapshots,
+  `--poll-now`). Logged `backing missing: source …src-ro`, `stats backing`,
+  the `source.missing` event. Picker: "LiveRO: Source has no snapshots in the
+  repository" with the read-only text ("can't recreate the source. Nothing is
+  lost"). Remove removed it at once, with no sheet; gone from the domain list
+  and CloudStorage. ✅
+- **E. Live read-write source gone** (deleted every `source` snapshot,
+  `--poll-now`). Logged `backing missing: source …source`. Picker:
+  "KopiaTest: Source has no snapshots…" with the read-write text ("the next
+  edit … recreates the source. Remove runs the Loss Check first"). Remove
+  opened the Unmount sheet (Loss Check and Unmount / Force Unmount / Cancel);
+  Cancel kept the domain. ✅ Writing `recreate.txt` into the mount committed
+  within ~15 s: a new snapshot of the whole tree (65 files), `backing
+  restored`, `source.restored`, and the row went back to normal. ✅
+- **E2. Same, but after full maintenance collected the deleted source's
+  contents.** ⚠️ **Open.** Every commit fails: `snapshot.failed` with
+  "uploading: object not found" (trigger `shutdown`), about every 5.5 s
+  (30 failures in the first 3 minutes, still going). The unchanged files'
+  object IDs point at collected contents, so no snapshot can be written and
+  `after-gc.txt` exists only locally. The design.md Q8 decision ("keeps
+  committing and recreates the source") holds only until maintenance runs.
+  Needs a decision (Remaining 1): e.g. classify the upload error as
+  backing-gone, stop retrying, and tell the user that only the locally
+  present files can be saved.
+- **G. Repository unreachable while the app lists.** Made the repo
+  unreadable (`chmod 000`) and brought the app to the front. ⚠️ The whole app
+  froze (no UI elements visible to Accessibility; `sample` showed the main
+  thread blocked in the Go FFI) until the repo was readable again.
+  `DomainModel` is `@MainActor`, and `listSources`/`listSnapshots` called the
+  FFI synchronously on it (since 747fab89); 075's re-list on every activation
+  made it hit far more often. **Fixed:** both are `nonisolated` (they run on
+  the global executor). Re-checked: the window stays responsive and shows
+  "Loading sources…" with the previous results. Against an unreadable
+  filesystem repo the listing never returned an error in 3 minutes, so the
+  "a failed listing marks nothing" path itself was not exercised live
+  (Remaining 5; covered by the classifier tests).
+
+Other findings:
+- A second pinned mount of the same source is refused: `addDomain` runs
+  `canMountSubpath` (091) whenever the source already has a domain, and that
+  rejects any pair that isn't two non-overlapping subpaths ("a full-source
+  domain and a subpath domain of the same source can't coexist"). So two
+  snapshots of one source, or a pinned plus a live mount, can't both be
+  mounted (Remaining 7). Hit while setting up B.
+- A pinned domain's CloudStorage folder name contains U+202F (narrow
+  no-break space) from the date formatter, e.g.
+  `KopiaBrowser-src-pin@Nov5,2026at12:20 AM`; shell scripts need a glob.
+- Not done in the VM: UI notices while the app is closed (deferred by
+  design), Finder's view of a failed read, a real network outage (only an
+  unreadable filesystem repo).

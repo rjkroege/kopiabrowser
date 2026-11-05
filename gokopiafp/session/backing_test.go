@@ -10,7 +10,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/kopia/kopia/repo/blob"
 	"github.com/pkg/errors"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/prefetch"
 )
 
 // eventLog collects the Go→Swift events a Manager emits.
@@ -207,5 +210,121 @@ func TestIsBackingGoneSentinels(t *testing.T) {
 
 	if !isBackingGone(errors.Wrap(ErrSourceGone, "x")) {
 		t.Error("wrapped ErrSourceGone not classified")
+	}
+}
+
+// committedFile creates name in the session's root and commits it, so its
+// record is clean and every read of it goes to the (fake) repository.
+func committedFile(t *testing.T, m *Manager, handle uint64, name, content string) string {
+	t.Helper()
+
+	call(t, m, map[string]any{"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": name, "type": "f",
+			"contentPath": writeTemp(t, content)}})
+	call(t, m, map[string]any{"op": "snapshot.create", "handle": handle,
+		"args": map[string]any{"trigger": "manual"}})
+
+	// Fake sessions are built without the prefetch cache repo.open opens;
+	// content.ensure needs one.
+	if sess, _ := m.session(handle); sess.prefetch == nil {
+		pf, err := prefetch.Open(t.TempDir(), prefetch.DefaultWindow, prefetch.DefaultMaxFiles,
+			prefetch.DefaultMaxConcurrentGrowth, sess.rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { pf.Close() }) //nolint:errcheck
+		sess.prefetch = pf
+	}
+
+	return enumerate(t, m, handle, "root")[name].ID
+}
+
+// blobGone is what kopia returns when an index still lists a content whose
+// pack blob maintenance deleted (seen live, prompts/075 2026-11-05).
+var blobGone = errors.Wrap(errors.Wrap(blob.ErrBlobNotFound,
+	"failed to get blob with ID pb01"), "unexpected content error")
+
+// prompts/075: maintenance moved the content to a new pack, so the read
+// fails on the old blob, the index refresh finds the new one, and the
+// retry succeeds. Neither read path may report the content gone.
+func TestMissingBlobRefreshesIndexAndRetries(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+	id := committedFile(t, m, handle, "moved.txt", "still here")
+
+	for _, path := range []string{"read", "content.ensure"} {
+		fake.mu.Lock()
+		fake.readErr = blobGone
+		fake.refreshes = 0
+		fake.onRefresh = func(f *fakeRepo) { f.readErr = nil }
+		fake.mu.Unlock()
+
+		switch path {
+		case "read":
+			buf := make([]byte, 64)
+			if n := m.Read(handle, id, 0, buf); string(buf[:max(n, 0)]) != "still here" {
+				t.Errorf("read after a moved pack: n=%d %q", n, buf[:max(n, 0)])
+			}
+		case "content.ensure":
+			if res := contentEnsure(t, m, handle, id, 0, 10); res.RegionEnd < 10 {
+				t.Errorf("content.ensure after a moved pack: %+v", res)
+			}
+		}
+
+		if fake.refreshes != 1 {
+			t.Errorf("%s: want 1 index refresh, got %d", path, fake.refreshes)
+		}
+	}
+}
+
+// prompts/075: maintenance collected the content. The refresh doesn't bring
+// it back, so the read is classified gone (read -6, content.ensure
+// backing-gone), not as a transient I/O failure.
+func TestMissingBlobAfterRefreshIsBackingGone(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+	id := committedFile(t, m, handle, "collected.txt", "gone soon")
+
+	fake.mu.Lock()
+	fake.readErr = blobGone
+	fake.mu.Unlock()
+
+	if n := m.Read(handle, id, 0, make([]byte, 64)); n != ReadErrGone {
+		t.Errorf("read: want ReadErrGone (%d), got %d", ReadErrGone, n)
+	}
+
+	callExpectError(t, m, map[string]any{
+		"op": "content.ensure", "handle": handle,
+		"args": map[string]any{"itemID": id, "offset": 0, "length": 9},
+	}, CodeBackingGone)
+
+	if fake.refreshes != 2 {
+		t.Errorf("want one refresh per read path (2), got %d", fake.refreshes)
+	}
+}
+
+// A read error that isn't a missing blob gets no refresh and stays a plain
+// I/O failure: no guessing that content is gone.
+func TestTransientReadErrorIsNotBackingGone(t *testing.T) {
+	m := NewManager()
+	handle, fake := newFakeSession(t, m)
+	id := committedFile(t, m, handle, "flaky.txt", "flaky")
+
+	fake.mu.Lock()
+	fake.readErr = errors.New("dial tcp: i/o timeout")
+	fake.mu.Unlock()
+
+	if n := m.Read(handle, id, 0, make([]byte, 64)); n != ReadErrIO {
+		t.Errorf("read: want ReadErrIO (%d), got %d", ReadErrIO, n)
+	}
+
+	callExpectError(t, m, map[string]any{
+		"op": "content.ensure", "handle": handle,
+		"args": map[string]any{"itemID": id, "offset": 0, "length": 5},
+	}, CodeOpFailed)
+
+	if fake.refreshes != 0 {
+		t.Errorf("a transient error triggered %d index refreshes", fake.refreshes)
 	}
 }

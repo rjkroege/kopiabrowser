@@ -668,7 +668,13 @@ final class DomainModel: ObservableObject {
     /// source for browsing a source's history before deciding whether to
     /// mount anything (prompts/054), so it works whether or not `source`
     /// already has a domain.
-    func listSnapshots(source: String) async throws -> [ManifestOut] {
+    // nonisolated (prompts/075): DomainModel is @MainActor, and these block in
+    // the Go FFI for as long as the repository takes to answer. On the main
+    // actor that froze the whole app while the repository was unreachable
+    // (seen in the VM with the repo unreadable), and since 075 the picker
+    // lists on every activation. A nonisolated async func runs on the global
+    // executor (SE-0338).
+    nonisolated func listSnapshots(source: String) async throws -> [ManifestOut] {
         guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }
@@ -692,7 +698,7 @@ final class DomainModel: ObservableObject {
     /// Lists every distinct source that exists anywhere in the attached
     /// repository, mounted or not — the picker's discovery mechanism
     /// (prompts/054), so sources without a domain yet are still browsable.
-    func listSources() async throws -> [SourceOut] {
+    nonisolated func listSources() async throws -> [SourceOut] {
         guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }

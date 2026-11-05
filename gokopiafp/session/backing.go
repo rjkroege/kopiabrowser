@@ -26,6 +26,7 @@ import (
 
 	"github.com/pkg/errors"
 
+	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/content"
 	"github.com/kopia/kopia/repo/object"
 	"github.com/kopia/kopia/snapshot"
@@ -92,10 +93,42 @@ func (s *Session) noteBacking(what, manifest string, missing bool) {
 	s.emit(kind, map[string]any{"what": what, "source": s.source, "manifest": manifest})
 }
 
-// isContentGone reports whether a read failed because the object or one of
-// its contents is not in the repository, as opposed to a transient I/O error.
+// isContentGone reports whether a read failed because the object, one of its
+// contents, or the pack blob holding them is not in the repository, as opposed
+// to a transient I/O error. Callers reach it through readRetryingMissingBlob,
+// so a missing blob counts only after an index refresh confirmed it.
 func isContentGone(err error) bool {
-	return errors.Is(err, object.ErrObjectNotFound) || errors.Is(err, content.ErrContentNotFound)
+	return errors.Is(err, object.ErrObjectNotFound) ||
+		errors.Is(err, content.ErrContentNotFound) ||
+		errors.Is(err, blob.ErrBlobNotFound)
+}
+
+// readRetryingMissingBlob runs read, and once more after refreshing the
+// repository's indexes if it failed on a missing pack blob.
+//
+// Seen live in the VM (prompts/075, 2026-11-05): after `kopia maintenance run
+// --full` collected a deleted pinned snapshot's contents, the extension's
+// index still listed them, so the read got past the index and failed with
+// "BLOB not found", not ErrContentNotFound. Maintenance also rewrites live
+// contents into new packs and deletes the old ones, which a stale index sees
+// the same way. The refresh tells the two apart: moved contents read fine on
+// the retry, collected ones fail again (ErrContentNotFound, or the blob still
+// missing) and are then classified gone. A failed refresh leaves the original
+// error, which isContentGone would misclassify, so it is wrapped as transient.
+func (s *Session) readRetryingMissingBlob(ctx context.Context, what, itemID string, read func() error) error {
+	err := read()
+	if err == nil || !errors.Is(err, blob.ErrBlobNotFound) {
+		return err
+	}
+
+	log.Printf("[%s] %s: item=%s: pack blob missing, refreshing the index and retrying: %v", tag, what, itemID, err)
+
+	if rerr := s.repo.Refresh(ctx); rerr != nil {
+		log.Printf("[%s] %s: item=%s: index refresh failed: %v", tag, what, itemID, rerr)
+		return errors.Errorf("pack blob missing and the index refresh failed (%v): %v", rerr, err)
+	}
+
+	return read()
 }
 
 // checkPinnedBacking runs when an already-hydrated pinned store reopens. Such a
