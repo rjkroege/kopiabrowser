@@ -9,6 +9,98 @@ updated: 2026-11-05
 tags: [subpath, lineage, snapshot, concurrency, data-loss]
 ---
 
+## Resumption notes (2026-11-05)
+
+Nothing is implemented yet. This branch holds only this doc
+(`1d032064`), branched from `main` at `2966860f`. Start at Task 1.
+
+**Before starting, rebase onto `main`.** It has moved on since this
+branch was cut: 123 (VM test tooling), 098 (Dark Mode) and 075 (backing
+content gone) are merged, all on 2026-11-05. 075 changed the commit path
+this issue will lock:
+- `session/debounce.go` `doSnapshot` and `session/ops.go`
+  `opSnapshotCreate` now call `Session.createSnapshotChecked`
+  (`session/backing.go`) instead of `repo.CreateSnapshot`. That wrapper
+  blocks commits once a deleted source's contents are collected (075 case
+  E2), and retries once after an index refresh on a missing pack blob.
+- `session/fakerepo_test.go` gained `createCalls`, `readErr`, `refreshes`
+  and `onRefresh`.
+- Where the lock goes: the race is between `LatestSnapshot` and
+  `SaveSnapshot`, both inside `gokopiafp.Repo.CreateSnapshot`'s
+  `subpath != ""` branch (`createsnapshot.go`). So a per-source lock
+  (Task 2) belongs there, or wraps the `repo.CreateSnapshot` call inside
+  `createSnapshotChecked`. It must not sit around the 075 block check and
+  listing.
+  - One case to handle: 075's retry after a missing blob calls
+    `CreateSnapshot` a second time. A lock taken inside `CreateSnapshot`
+    is taken twice, which is fine; a lock taken outside must not deadlock
+    on the retry.
+
+**Test seams for Task 1:**
+- `fakeRepo` (`session/fakerepo_test.go`) has no subpath support:
+  - its `CreateSnapshot` doesn't splice;
+  - it holds `f.mu` for the whole call, so it can't model two
+    overlapping commits.
+- Write the reproduction at the `gokopiafp` level against the real P0
+  fixture, like `TestSubpathSlicesShareOneLineage`
+  (`subpath_splice_test.go`, helpers `openTestRepo` and the slice-store
+  builder above it). The fixture is `tools/mkrepo.sh`, at
+  `/tmp/kopiabrowser-testrepo`.
+- Open **two** repos (`openTestRepo` twice), one per slice. Each Provider
+  process has its own handles and index cache. One shared `r` would hide
+  the stale-latest read.
+- `afterOverlayHook` (`createsnapshot.go:32`) runs after the overlay is
+  built. That's before the splice's `LatestSnapshot` read, not between
+  the splice and `SaveSnapshot`. It's also a package global, shared by
+  both slices in one test process.
+  - The interleaving needed is: A reads X, B reads X, A saves, B saves.
+    That needs a hook after `LatestSnapshot` (or after `buildSpliceRoot`)
+    and before `repo.WriteSession`.
+  - Add a second test-only hook there, keyed so it parks only slice B,
+    for example by subpath.
+- Part (b), A's mount reverting its own edit after a rebase, needs a
+  session-level check: `session.rebaseToLatest` onto the final latest.
+  It's simplest to drive it from the same test, through
+  `gokopiafp.Rebase` on A's store.
+
+**Live check (in the VM only, never on the host; runbook §10):**
+- `make vm-start`, then `make vm-deploy`, then `make vm-fixture`.
+- Mount two disjoint slices of the fixture source (`source`, for example
+  `docs` and `code`) from the Subpath picker in the guest's app. There's
+  no scripting hook for subpath domains; `--add-test-domain` mounts the
+  whole source only. Either click it on the guest's screen, or drive the
+  picker over ssh. `~/Deploy/bin/rowclick.applescript` on the guest lists
+  picker rows and clicks a row's button or switch. The guest's screen
+  locks after a few hours idle, which hides every window from scripting.
+- To overlap the commits:
+  - Write into both mounts within one debounce window (30 s quiet,
+    5 min cap).
+  - Make one slice's upload slow with a large file, for example `mkfile
+    200m`, so the other slice saves during it.
+  - Then: `make vm-kopia ARGS='snapshot list
+    test@kopiabrowser:/tmp/kopiabrowser-testrepo/source'`, and
+    `make vm-kopia ARGS='ls -l <manifest>'` on each subpath. To read a
+    file's contents, `vm-kopia ARGS='show <object-id>'`; a
+    `<manifest>/<path>` argument doesn't work.
+- `cmd/actionaudit` is mandatory for this write-path change (runbook §9).
+  Run it against a copy of the guest store, never the live
+  `store.bbolt`.
+- Swift tests: `make vm-test-swift ARGS=--fixture`. Don't run
+  `make test-swift*` on the host.
+
+**Host state:** the "several subpath slices mounted on the host" note
+under Notes is stale. The user unmounted every host domain on 2026-11-05
+as a precaution during 123/075, so the live risk is paused until they're
+re-added.
+
+**Related:**
+- [[125-restore-domain-refused-beside-live-mount]] (on main with 075).
+  091's `canMountSubpath` wrongly refuses pinned domains beside
+  a live mount of the same source. It touches the same subpath rules, but
+  not the commit path. If 124 changes which domains of a source can
+  coexist, keep 125's rule in mind: only domains that commit share the
+  lineage.
+
 ## Goal
 
 When several disjoint subpath domains of one source are mounted (the live
