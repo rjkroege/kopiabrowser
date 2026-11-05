@@ -144,7 +144,7 @@ struct SnapshotPickerView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(Color.white)
+            .background(Color(nsColor: .controlBackgroundColor))
 
             if let putBackProgress {
                 HStack(spacing: 10) {
@@ -184,7 +184,7 @@ struct SnapshotPickerView: View {
                     .padding()
             }
         }
-        .background(Color.white)
+        .background(Color(nsColor: .controlBackgroundColor))
         .task(id: model.hasRepository) {
             if model.hasRepository { await loadSources() }
         }

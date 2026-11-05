@@ -1,11 +1,11 @@
 ---
 id: 098
 title: "Main window is unreadable in Dark Mode: hardcoded Color.white backgrounds fight system text colors"
-status: backlog
+status: done
 priority: high
 type: bug
 created: 2026-09-22
-updated: 2026-09-22
+updated: 2026-11-05
 tags: [ui, darkmode, swiftui]
 ---
 
@@ -73,3 +73,18 @@ the fix, ideally with a screenshot of each.
 
 Screenshot evidence is in this session's transcript only, not saved to the
 repo; take a fresh one when verifying the fix.
+
+## Resolution (2026-11-05)
+
+The three `.background(Color.white)` calls (`SnapshotPickerView.swift`: the
+list and the outer VStack; `SubpathPickerView.swift`: the sheet's list) now
+use `Color(nsColor: .controlBackgroundColor)`: white in Light Mode, as
+before, and the system's dark list background in Dark Mode. A grep under
+`app/` for other literal colors found none.
+
+Verified in the VM (prompts/123, `make vm-deploy`): the user checked the
+main window on the Dark Mode guest and found it legible. Light Mode keeps
+the original white. The subpath sheet uses the same semantic color but
+wasn't looked at separately. No screenshots: capturing over ssh needs a
+Screen Recording grant on the guest, which wasn't needed once the user had
+looked.

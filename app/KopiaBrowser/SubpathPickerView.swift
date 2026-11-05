@@ -49,7 +49,7 @@ struct SubpathPickerView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(Color.white)
+            .background(Color(nsColor: .controlBackgroundColor))
 
             Divider()
 
