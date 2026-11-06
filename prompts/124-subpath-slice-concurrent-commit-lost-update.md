@@ -1,22 +1,38 @@
 ---
 id: 124
 title: "Two r/w subdomains of one kTLD that commit at overlapping times can lose one subdomain's edits: read-latest → splice → save is not atomic across Provider processes"
-status: backlog
+status: in-progress
 priority: high
 type: bug
 created: 2026-11-05
 updated: 2026-11-06
 tags: [subdomain, subpath, lineage, snapshot, concurrency, data-loss, one-writer]
-blocked_by: [127]
 ---
 
 Terms as in design.md §0: repo, kTLD, snapshot, mutable top, commit,
 mount, subdomain (the subtree one Provider.appex process provides),
 r/w and r/o subdomain.
 
-## Restart notes (2026-11-06)
+## Restart notes (2026-11-06, second pass)
 
-- Nothing is implemented. Branch `124-subpath-slice-concurrent-commit-lost-update`,
+- **Action A is done:** the bug is reproduced both ways. A1
+  (`gokopiafp/subpath_race_test.go`) fails on (a) and (b) as predicted;
+  A2 on the VM lost 15 of 20 subdomain-rounds from the latest snapshot and
+  every one of the 4 mounts reverted rounds it had written. Results under
+  A1 and A2 below. Nothing is fixed yet.
+- A1 is gated: it skips unless `KFP_TEST_124=1`, because it fails until
+  the fix lands. Drop the gate in the fix's commit.
+- A2 tooling: `tools/vm/race124.sh` (setup / slow / mutate / analyze /
+  status) and `gokopiafp/cmd/race124` (mutate + analyze). The app's
+  `--import-descriptor` hook takes `"subpaths": [...]`, which mounts one
+  r/w subdomain per subpath (Debug and Release; it's a scripting hook).
+- The guest is left with the A2 run in place: 4 subdomains `R124-*`
+  mounted from the gofakes3 repo, gofakes3 running shaped.
+- Next: action B, the one-writer prototype (`tools/proto124/`).
+
+## Restart notes (2026-11-06, first pass)
+
+- Nothing was implemented then. Branch `124-subpath-slice-concurrent-commit-lost-update`,
   rebased onto `main` at `ae55d1de` (075 merged).
 - The user reviewed the 2026-11-05 draft. Their decisions, all folded in
   below:
@@ -129,6 +145,25 @@ after".
   A's edit. Expect both to fail today; record the actual result here.
 - Run under `go test -race`.
 
+**Result (2026-11-06): both fail, as predicted, with no data race.**
+`TestSubpathConcurrentCommitsKeepBothEdits` in
+`gokopiafp/subpath_race_test.go`, with the new `afterLatestHook(subpath)`
+in `createsnapshot.go` (nil in production). Subdomain A = `docs`
+(edits `notes/meeting-01.md`), B = `code` (edits `src/file01.go`):
+
+```
+(a) latest snapshot lost A's edit: docs/notes/meeting-01.md is
+    "f a11dd116… 63", A committed "f 4861ff64… 22"
+(b) A's store reverted A's own edit after rebase: docs/notes/meeting-01.md
+    object a11dd116…, A committed "f 4861ff64… 22"
+```
+
+So the inference from `rebase.go` holds: A's next poll treats X+B as an
+external change and moves A's clean record back to X's content. The
+mount then shows A's edit undone. Run it with
+`KFP_TEST_124=1 go test -race -run TestSubpathConcurrentCommitsKeepBothEdits .`
+in `gokopiafp`; it skips otherwise until the fix lands.
+
 ### A2. Live test in the VM (blocked by 127)
 
 > **User (2026-11-06):** you are being imprecise. clarify. my opinion:
@@ -178,8 +213,67 @@ A1 fixes both.
 7. Repeat for M rounds and report counts. Before the fix, expect losses.
    After it, zero losses over M rounds.
 
+**How to run it (built 2026-11-06):**
+
+```sh
+make vm-deploy && make vm-make-repo     # app + kopia CLI, fixture tree
+tools/vm/race124.sh setup               # S3 repo on gofakes3, 1 snapshot, 4 r/w subdomains
+tools/vm/race124.sh slow -latency 1s -latency.jitter 300ms \
+    -bandwidth.up 256Kbit -bandwidth.down 4Mbit -bandwidth.shared
+tools/vm/race124.sh mutate -rounds 5 -gap 90s
+# wait a few minutes for the last round's debounce + commits
+tools/vm/race124.sh analyze             # exit 1 on losses or reverts
+```
+
+- `setup` builds the repo with `kopia repository create s3 --disable-tls`
+  against gofakes3 on `127.0.0.1:9000`, sets `--keep-latest=10000` so the
+  analyzer sees every snapshot, takes one snapshot of the fixture tree,
+  and attaches the guest app with `--import-descriptor` and
+  `"subpaths": ["docs","code","media","meta"]`. The mounts are
+  `~/Library/CloudStorage/KopiaBrowser-R124-<subpath>`.
+- RepositoryPolicy accepts S3 with `doNotUseTLS`, and Provider.appex's
+  `network.client` reaches `127.0.0.1`. Both confirmed by the run.
+- gofakes3 has no runtime control endpoint, so `slow` restarts it; kopia
+  rides that out with retries.
+- 1 s per request is enough: every commit makes dozens of requests, so the
+  four subdomains' commits, whose debounce windows end together, always
+  overlap.
+
+**Result before the fix (2026-11-06, 5 rounds, 90 s apart):** 21 snapshots
+(1 seed + 4 per round, 0.05–0.5 s apart in start time).
+
+```
+   0 10:34:16.407 83a72796  docs={}  code={}      media={}    meta={}
+   1 10:35:07.689 f65309a3  docs={}  code={}      media={1}   meta={}
+   2 10:35:07.942 f20762cf  docs={}  code={}      media={}    meta={1}
+   3 10:35:08.218 b0e2754b  docs={1} code={}      media={}    meta={}
+   4 10:35:08.631 97e4d322  docs={}  code={1}     media={}    meta={}
+   …
+  17 10:41:08.480 eeffba0a  docs={5} code={1,2}   media={4}   meta={3}
+  18 10:41:08.564 cc8b0a1f  docs={}  code={1,2}   media={4,5} meta={3}
+  19 10:41:08.566 97a1838b  docs={}  code={1,2,5} media={4}   meta={3}
+  20 10:41:08.795 7a793a85  docs={}  code={1,2}   media={4}   meta={3,5}
+summary: lost=15 never-committed=0 reverted-in-mount=4 (subdomains)
+REVERTED IN MOUNT: docs  rounds [1 2 3 4 5] written but no longer in the mount (mount={})
+REVERTED IN MOUNT: code  rounds [3 4 5]     written but no longer in the mount (mount={1,2})
+REVERTED IN MOUNT: media rounds [1 2 3 5]   written but no longer in the mount (mount={4})
+REVERTED IN MOUNT: meta  rounds [1 2 4]     written but no longer in the mount (mount={3,5})
+```
+
+- Each snapshot carries only its own subdomain's newest round plus
+  whatever survived from older ones: every commit in a round spliced onto
+  the same stale X. Only a round that happened to commit last in its group
+  survives (code 1 and 2, meta 3, media 4).
+- The mounts don't diverge from the latest; they follow it. Each mount
+  rebased onto a sibling's snapshot and dropped its own rounds, so the
+  user sees their files vanish. docs lost its whole `m124` folder.
+- The edits are still in the earlier snapshots (each round is in the
+  snapshot its own subdomain saved), so nothing is gone from the repo
+  until retention removes those snapshots.
+
 Afterwards, `cmd/actionaudit` against a copy of each guest store, never a
-live `store.bbolt` (runbook §9). Swift tests: `make vm-test-swift
+live `store.bbolt` (runbook §9). Not run yet: the losses are already
+explained by the snapshots themselves. Swift tests: `make vm-test-swift
 ARGS=--fixture`, never `make test-swift*` on the host.
 
 ## Action B: one writer process (prototype after A)
@@ -236,6 +330,26 @@ usable as the central broker 064 assumed (action C).
   `keychain-access-groups`. With the same team ID it reads the repo
   credential from iCloud Keychain itself (095), so the secret never
   crosses the IPC channel.
+
+> **User (2026-11-06):** confirm: this would require cgo for the code to
+> read the keychain?
+
+For a pure-Go writer, yes. Today Swift reads the record
+(`KeychainBackend.swift`, `SecItemCopyMatching` with
+`kSecUseDataProtectionKeychain`) and hands Go the config JSON; Go never
+touches the keychain. A Go binary would have to call Security.framework
+through cgo for the same query. The writer also has to be signed with the
+`keychain-access-groups` entitlement either way; a plain `go build` binary
+isn't, so it needs a codesign step with an entitlements file.
+
+The way around it: make the writer a small **Swift** executable that links
+the existing `libkopiafp.a` c-archive, exactly as Provider.appex does now.
+Then the keychain read is the existing `RepositoryStore` code, the Mach XPC
+listener is `NSXPCListener(machServiceName:)` or libxpc called from Swift,
+and there is no new cgo at all: the cgo boundary stays where it is
+(`gokopiafp/ffi`). This changes the recommendation in "Pure-Go writer"
+below; B's prototype tries the Swift host first.
+
 - It isn't bound by the extension lifecycle or extension memory limits.
   Uploads, maintenance and the 047 actor can outlive any one appex.
 - Unsandboxed (Developer ID only) it could reach files outside its
@@ -258,6 +372,7 @@ already works:
   `<group container>/domains/<id>/store/delta/<item>.<gen>`
   (`store.writeContent`, `io.Copy` + fsync), before acknowledging. The
   temp file isn't needed after that.
+
 - **At commit:** `BuildOverlay` hard-links each dirty item's delta file
   into a staging dir (`overlay.freezeContent`). The overlay presents the
   tree to kopia through kopia's own `fs.Entry` / `fs.Directory`
@@ -297,6 +412,17 @@ so a later change to FileProvider's temp file can't affect it.
 - It needs source and destination on the same APFS volume. Check where
   fileproviderd puts the temp file, and fall back to a copy when the
   clone fails (`EXDEV`, `ENOTSUP`).
+
+> **User (2026-11-06):** I think that FileProvider *requires* this.
+
+Probably true in practice, not confirmed. fileproviderd stages the temp
+file it passes to `createItem` / `modifyItem` on the volume that holds the
+FP domain's folder (`~/Library/CloudStorage`, the Data volume), and the
+App Group container is on the same volume, so `clonefile` should succeed.
+Apple's documentation doesn't promise it. The B1 prototype checks
+`st_dev` of both paths and the `clonefile` result on a real `modifyItem`,
+and the copy fallback stays for the case where it fails.
+
 - It's worth doing even without the writer: today's `io.Copy` in
   `writeContent` could be a clone with copy fallback. That would be a
   separate small issue; it isn't filed.
@@ -355,6 +481,17 @@ cgo, with the same JSON messages:
 
 The unix socket stays the fallback. It's pure Go, and 064 verified
 cross-process unix sockets with mangos (unsandboxed).
+
+> **User (2026-11-06):** what is mangos
+
+mangos (`go.nanomsg.org/mangos/v3`) is a pure-Go implementation of the
+nanomsg "scalability protocols": REQ/REP, PUB/SUB, BUS, PAIR and so on,
+over transports including `ipc://` (unix domain sockets) and `tcp://`.
+064 tried it (v3.4.2) as a PUB/SUB bus between per-domain appex processes
+(064 direction 5) and verified the cross-process unix-socket part
+unsandboxed. For the writer it would only be framing over a socket; a
+plain `net.Listen("unix", …)` with length-prefixed JSON does the same
+without the dependency.
 
 ### Pure-Go writer
 

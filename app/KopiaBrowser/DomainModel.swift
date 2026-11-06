@@ -258,6 +258,27 @@ final class DomainModel: ObservableObject {
         }
     }
 
+    /// Test hook (prompts/124 A2, `--import-descriptor` with "subpaths"): attach
+    /// the repository from a CLI-made kopia config, then mount one r/w subdomain
+    /// per subpath of `source`, named "<displayName>-<subpath>".
+    @discardableResult
+    func importConfigSubpaths(fromPath userConfigPath: String, source: String, password: String,
+                              displayName: String, subpaths: [String]) -> Bool {
+        guard let raw = FileManager.default.contents(atPath: userConfigPath),
+              let cfg = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let storage = cfg["storage"] as? [String: Any] else {
+            statusMessage = "bad config: \(userConfigPath)"
+            return false
+        }
+
+        guard attachRepository(storage: storage, password: password) else { return false }
+
+        for sp in subpaths {
+            addDomain(displayName: "\(displayName)-\(sp)", source: source, readOnly: false, subpath: sp)
+        }
+        return true
+    }
+
     /// Import a repository from a kopia connection token (the output of
     /// `kopia repository status -st`). The token base64url-encodes a JSON blob
     /// containing the storage connection info AND the repository password, so it

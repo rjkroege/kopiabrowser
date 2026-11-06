@@ -47,6 +47,7 @@ testing" covers the workflow.
 | `vm-kopia ARGS='…'` | `vkopia.sh …` | the deployed kopia against the test repo, e.g. `snapshot delete <id> --delete`, `maintenance run --full --safety=none` |
 | `vm-ui-smoke` | `ui-smoke.sh [--dump]` | launch the app, check its window lists KopiaTest |
 | `vm-test-swift` | `test-swift.sh [--fixture] [--no-build] [ext\|app]` | host build-for-testing into `build/vm-tests`, copy Xcode's XCTest runtime and the bundles to the guest, run KopiaExtensionTests (`xctest`) and the app-hosted KopiaBrowserTests there |
+| (none) | `race124.sh setup\|slow\|mutate\|analyze\|status` | prompts/124 A2: S3 repo on gofakes3 (127) with configurable latency/bandwidth, one r/w subdomain per fixture directory, deterministic mutator, snapshot analyzer |
 | `vm-enable-extension` | `enable-extension.sh` | detect a user-disabled File Provider; open System Settings for it |
 
 Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default

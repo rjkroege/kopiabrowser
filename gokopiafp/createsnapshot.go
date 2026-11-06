@@ -31,6 +31,13 @@ type SnapshotResult struct {
 // production.
 var afterOverlayHook func()
 
+// afterLatestHook, if non-nil, runs in a subpath commit right after the
+// kTLD's current latest snapshot has been read and before the splice is
+// built on it, with the committing store's subpath. Tests use it to park one
+// subdomain's commit on a stale latest while a sibling subdomain commits
+// (prompts/124 A1). Always nil in production.
+var afterLatestHook func(subpath string)
+
 // CreateSnapshot uploads the store's current state (base snapshot merged
 // with local deltas) as a new snapshot of source, then commits the result
 // back into the store: modified items get their fresh DirEntries, dirty
@@ -97,6 +104,10 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		current, cerr := r.LatestSnapshot(ctx, source)
 		if cerr != nil {
 			return SnapshotResult{}, errors.Wrap(cerr, "resolving current source root for subpath splice")
+		}
+
+		if afterLatestHook != nil {
+			afterLatestHook(subpath)
 		}
 
 		// Invariant (prompts/092): refuse — before uploading anything — a slice

@@ -112,8 +112,18 @@ struct KopiaBrowserApp: App {
                     return
                 }
 
+                let name = (d["name"] as? String) ?? "MyRepo"
+
+                // prompts/124 A2: "subpaths": [...] mounts one r/w subdomain per
+                // subpath (named "<name>-<subpath>") instead of the whole kTLD.
+                if let subpaths = d["subpaths"] as? [String], !subpaths.isEmpty {
+                    model.importConfigSubpaths(fromPath: configPath, source: source, password: password,
+                                               displayName: name, subpaths: subpaths)
+                    return
+                }
+
                 model.importConfig(fromPath: configPath, source: source, password: password,
-                                   displayName: (d["name"] as? String) ?? "MyRepo",
+                                   displayName: name,
                                    readOnly: (d["readOnly"] as? Bool) ?? false)
             }
         }
