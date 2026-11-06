@@ -87,16 +87,24 @@ stated:
    picture.
 
 Comparing 1 and 3 gives the real network-path gap; 2 and 4 give our
-per-byte overhead (XPC, the 4 MB read loop, writing the file).
+per-byte overhead (the sequential 4 MB fill of the prefetch cache file, then the clone).
 
 ## Hypotheses (not yet tested)
 
-- **Each file is one sequential stream with no read-ahead.**
-  `DomainSession.read` loops over 4 MB `kfp_read` calls. Each call does
-  `repo.ReadFile(offset, 4 MB)`, a synchronous round trip into kopia, and
-  over XPC one more hop. The next 4 MB isn't requested until the last one
-  has been written. `kopia restore` also runs 8 files in parallel, but
-  its per-file reader may keep more fetches in flight. Per-stream rate:
+- **Each file is one sequential stream with no read-ahead.** A clean
+  file's `fetchContents` calls `content.ensure(0, size)`
+  (`Extension.swift`, the `else` branch), and Go fills the item's
+  prefetch cache file in `prefetch.Cache.growTo`: a loop of 4 MB
+  (`growChunk`) `repo.ReadFile` calls, each waiting for the last. The
+  Provider then clones the cache file. This all runs in Go inside the
+  writer, with one XPC call per file, not per chunk. The 4 MB
+  `kfp_read` loop over XPC (`DomainSession.read`) is used only for dirty
+  items. `kopia restore` also runs 8 files in parallel, but its per-file
+  reader may keep more fetches in flight.
+- **Every downloaded file is written twice locally:** once into the
+  prefetch cache, then cloned for fileproviderd (cheap on APFS). It also
+  stays in the prefetch cache, which is capped at 64 files, not bytes, so
+  a 13 GB folder also adds 13 GB to `store/prefetch`. Per-stream rate:
   app 16–30 MB/s; CLI warm ~125 MB/s per file, cold ~8 MB/s per file if
   the 3.5-minute fill was one run.
 - **fileproviderd's concurrency of 8.** The same as `--parallelism=8`, so

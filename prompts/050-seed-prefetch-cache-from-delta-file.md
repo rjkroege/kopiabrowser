@@ -9,6 +9,77 @@ updated: 2026-11-03
 tags: [prefetch, delta, spotlight, performance]
 ---
 
+## Restart notes (2026-11-06): start here
+
+Nothing for 050 is implemented yet. The user asked for it to be fixed next.
+Main is at `755ebb91`; it includes 124 (KopiaWriter). Read this section,
+then "Going-forward proposal (2026-11-03)" at the end, which is still the
+plan. What 124 changed for it:
+
+- **r/w sessions run in KopiaWriter, not the Provider.** The commit, the
+  delta release and the prefetch cache are all in that one process, so
+  the adopt hook stays in Go with no cross-process step. Design and
+  operation: design.md Q1, runbook §0.1, 124 "B2: the build".
+- **The commit call site moved.** It is now `session/backing.go:199`
+  (`s.repo.CreateSnapshot`), not `session/debounce.go:312` /
+  `session/ops.go:575` as the proposal says. `store.CommitSnapshot`
+  (`store/store.go:2012`, `released` at ~2066, unlink at ~2107) and
+  `freezeContent` (`overlay.go:195`) are unchanged.
+- **Logs.** Go logs for r/w mounts go to
+  `$CONTAINER/logs/writer-stderr.log` (Debug builds), not
+  `extension-stderr.log`. Release builds turn Go logging off in the
+  writer. The unified log (`/usr/bin/log`, subsystem
+  `org.liqui.kopiabrowser`) still has the Provider's `fetchContents
+  start/done` lines and the writer's `category == "writer"` lines.
+- **Read path (rechecked 2026-11-06):** a clean item's `fetchContents` is
+  `content.ensure(0, size)` → `prefetch.Cache.Ensure` → `growTo` (4 MB
+  sequential `ReadFile`s) → the Provider clones the cache file. A
+  seeded cache file makes this a local clone, as the proposal says.
+- **Imported content:** `createItem`/`modifyItem` now hand Go a clone in
+  `$CONTAINER/writer-incoming/`, which Go copies into `store/delta`. So the
+  delta file 050 wants to adopt is still Go's own file.
+- **The disk-use guard is no longer optional.** Two new data points:
+  - 124 B4: the prefetch cap counts files (`DefaultMaxFiles = 64`), not
+    bytes. Benchmark files filled the VM guest's disk: 8.5 GB in one
+    domain's `store/prefetch`.
+  - 128: "Download Now" on a 13 GB folder puts the whole 13 GB into the
+    prefetch cache.
+
+  Seeding would add every uploaded file to the same cache. **Ask the user
+  before implementing:** a byte cap on `prefetch.Cache` (recommended; it
+  fixes the existing problem too), or seed only files under a size
+  threshold.
+- **Related:** [[128-download-now-much-slower-than-kopia-restore]] also
+  works in `prefetch.Cache` (`growTo`). Don't change `growTo`'s read
+  pattern as part of 050.
+
+**Where to run things:**
+- Go: `cd gokopiafp && go test -race ./...` on the host is fine.
+- Live: **VM only**, never the host's production repo.
+  `tools/vm/race124.sh setup` gives four r/w subdomains (R124-docs, -code,
+  -media, -meta) on a local fake S3 (gofakes3, 127); `race124.sh slow
+  [flags]` shapes it. `tools/vm/readbench.sh` has helpers for large files
+  in R124-media (`prep`, `--poll-now`). Build and deploy with `make
+  vm-build` and `tools/vm/deploy.sh`; Swift tests with `make
+  vm-test-swift`. Watch the guest's disk (`df -h /tmp`); `race124.sh
+  setup` rebuilds the repo and domains from scratch.
+- After the change: `actionaudit` (runbook §9) against a copy of the
+  store, never the live `store.bbolt`.
+
+**Order of work:**
+1. The cheap diagnostic from the proposal, in the VM. Write a large file
+   into R124-media, let it commit, and check the log order. Does the item
+   come back with a new `contentVersion` (`local:<gen>` → ObjectID), and
+   does fileproviderd drop its copy and call `fetchContents` again?
+   Spotlight may not run on the guest; reading the file from the shell
+   after the commit also shows whether a refetch happens. Record the
+   result here.
+2. Get the user's answer on the byte cap versus a size threshold.
+3. Implement steps 1–5 of the proposal, plus the cap the user chose, with
+   the tests listed there.
+4. A live re-check in the VM, then report. Don't deploy to the host
+   unless asked.
+
 ## Goal
 
 When a locally-written item's delta content is captured into a snapshot,
