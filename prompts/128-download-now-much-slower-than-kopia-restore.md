@@ -1,0 +1,115 @@
+---
+id: 128
+title: "\"Download Now\" of a 13 GB folder takes 102 s in the mount; `kopia restore` of the same folder takes 13 s"
+status: open
+priority: high
+type: bug
+created: 2026-11-06
+updated: 2026-11-06
+tags: [performance, download, fetchContents, writer, prefetch]
+related: [124]
+---
+
+Terms as in design.md §0.
+
+## Restart notes (2026-11-06)
+
+- Filed from the user's report. Nothing has been changed for it yet.
+- **First check whether the 13 s was a warm cache** (see "Is the comparison
+  fair?"). If it was, the gap is smaller than 8x, and the first job is a
+  fair measurement, not a fix.
+- The host runs the notarized release with KopiaWriter (124, `f07ae4b4`
+  plus a `-dirty` stamp). Every download goes through the writer.
+
+## The report
+
+> **User (2026-11-06):** right-clicking on moviez/R, "download now":
+> 1 minute, 42 seconds. [`kopia restore` below] that's clearly a
+> discrepency. file an issue.
+
+```
+; time kopia restore kaa0a868ce3992d58920b4937ef252530/moviez/R test
+Restoring to local filesystem (/Users/rjkroege/tools/kopiabrowser/test) with parallelism=8...
+Processed 13 (13 GB) of 12 (13 GB) 1 GB/s (100.0%) remaining 0s.
+Restored 12 files, 1 directories and 0 symbolic links (13 GB).
+
+       13.36 real        10.57 user         5.70 sys
+```
+
+So 13 GB in the mount ran at about 128 MB/s, and `kopia restore` reported
+about 1 GB/s.
+
+## What the app did (host unified log, 17:50:48 to 17:52:29)
+
+`fetchContents start/done` lines from the Provider (pid 74872); writer pid
+74876:
+
+- fileproviderd started **8 fetches at once** (i99–i104, i107, i108). It
+  started the next one as each finished, so at most 8 ran at a time.
+- Each file ran at **16–30 MB/s**. Examples: i99 655 MB in 22.4 s
+  (29 MB/s); i107 1569 MB in 74.9 s (21 MB/s); i110 1235 MB in 76.5 s
+  (16 MB/s).
+- i105 (1159 MB) finished in 0.0 s: it was already downloaded from an
+  earlier attempt.
+- Total: about 13 GB in 101 s, about 128 MB/s.
+- After the priority fix (124 B4) the writer runs at priority 31, the same
+  as the Provider.
+- An earlier attempt (about 17:47–17:49) ran slower: i96 697 MB in 137 s,
+  i98 1199 MB in 138.5 s.
+
+## Is the comparison fair?
+
+Probably not, as measured. The CLI's cache for this repo
+(`~/Library/Caches/kopia/<repo-id>/contents`, 12 GB) received
+**13.0 GB of content files between 17:46:13 and 17:49:40**, before the
+app's download. A restore of 13 GB that writes its content to the cache
+over 3.5 minutes, followed by a 13 s restore, looks like one cold CLI run
+(about 63 MB/s) and then a warm one (1 GB/s, from local disk). Not
+confirmed: ask the user whether they ran the restore more than once.
+
+The app has its own kopia cache in the App Group container, separate from
+the CLI's, so the app's download was cold for the app.
+
+## Measurements to make first
+
+All on the host, with the production repo read-only (no commits). A
+different subfolder each time, or caches cleared, so each run is as
+stated:
+
+1. **CLI cold:** `kopia restore` with `--cache-directory=<new empty dir>`
+   (or check that `kopia restore` takes a cache flag; if not, a fresh
+   `--config-file` with its own cache). Same folder size.
+2. **CLI warm:** the same restore again.
+3. **App cold:** "Download Now" on a folder neither cache has seen. Record
+   the `fetchContents` lines.
+4. **App warm:** Remove Download, then Download Now again. This measures
+   the app reading from its own kopia cache, with the network out of the
+   picture.
+
+Comparing 1 and 3 gives the real network-path gap; 2 and 4 give our
+per-byte overhead (XPC, the 4 MB read loop, writing the file).
+
+## Hypotheses (not yet tested)
+
+- **Each file is one sequential stream with no read-ahead.**
+  `DomainSession.read` loops over 4 MB `kfp_read` calls. Each call does
+  `repo.ReadFile(offset, 4 MB)`, a synchronous round trip into kopia, and
+  over XPC one more hop. The next 4 MB isn't requested until the last one
+  has been written. `kopia restore` also runs 8 files in parallel, but
+  its per-file reader may keep more fetches in flight. Per-stream rate:
+  app 16–30 MB/s; CLI warm ~125 MB/s per file, cold ~8 MB/s per file if
+  the 3.5-minute fill was one run.
+- **fileproviderd's concurrency of 8.** The same as `--parallelism=8`, so
+  probably not the gap on its own.
+- **The writer.** The VM benchmark (124 B4, `tools/vm/readbench.sh`)
+  found reads through the writer as fast as in-process. That was against
+  a local fake S3, not a remote backend with real latency.
+- **Writing to the FileProvider temp file and the prefetch cache.** A
+  warm-cache app run (measurement 4) separates this from the network.
+
+## Related
+
+- [[124-subpath-slice-concurrent-commit-lost-update]] B4: writer priority,
+  the VM download benchmark.
+- The prefetch cache is bounded by file count, not bytes
+  (`prefetch.DefaultMaxFiles = 64`); found in 124 B4, not filed.
