@@ -7,6 +7,9 @@
 import FileProvider
 import Foundation
 import UniformTypeIdentifiers
+#if DEBUG
+import XPC
+#endif
 
 /// Poll cadence for externally-created/thinned snapshots (design Q4).
 private let pollInterval: TimeInterval = 15 * 60
@@ -66,6 +69,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()
+
+        #if DEBUG
+        WriterProbe.atInit(domain: domain.identifier.rawValue)
+        #endif
     }
 
     /// Go→Swift events (design §3-Q2 callback): a completed debounced snapshot
@@ -476,6 +483,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
 
+                #if DEBUG
+                if let url { WriterProbe.clone(url, op: "createItem") }
+                #endif
+
                 var args = DomainSession.CreateArgs(
                     parentID: parentID,
                     name: itemTemplate.filename,
@@ -536,6 +547,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 if let newParentID {
                     args.newParentID = newParentID
                 }
+                #if DEBUG
+                if changedFields.contains(.contents), let u = newContents { WriterProbe.clone(u, op: "modifyItem") }
+                #endif
                 if changedFields.contains(.contents), let path = newContents?.path {
                     args.contentPath = path
                     args.modTime = item.contentModificationDate ?? nil
@@ -952,3 +966,93 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         return error
     }
 }
+
+#if DEBUG
+/// prompts/124 B1 prototype (throwaway): the Provider side of the one-writer
+/// checks. Does nothing unless /tmp/kopiabrowser-testrepo/writerprobe exists
+/// (Debug builds only). Talks to tools/proto124/kbwriter over Mach XPC and
+/// the unix-socket fallback; logs every result as "writerprobe …".
+enum WriterProbe {
+    static let flag = "/tmp/kopiabrowser-testrepo/writerprobe"
+    static let service = "L3UL39T9CD.org.liqui.kopiabrowser.writer"
+    static let requirement = "anchor apple generic and certificate leaf[subject.OU] = \"L3UL39T9CD\""
+    static let queue = DispatchQueue(label: "writerprobe")
+
+    static var enabled: Bool { FileManager.default.fileExists(atPath: flag) }
+
+    static func atInit(domain: String) {
+        guard enabled else { return }
+        queue.async {
+            extLog.info("writerprobe xpc ping: \(xpc(["op": "ping", "from": "provider \(domain)"]), privacy: .public)")
+            extLog.info("writerprobe socket ping: \(socketCall(["op": "ping", "from": "provider \(domain)"]), privacy: .public)")
+            extLog.info("writerprobe xpc signal: \(xpc(["op": "signal"]), privacy: .public)")
+        }
+    }
+
+    /// clonefile FileProvider's temp file into the App Group container, then
+    /// have the writer read and remove the clone.
+    static func clone(_ url: URL, op: String) {
+        guard enabled, let c = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Shared.appGroupID) else { return }
+        var sa = stat(), sb = stat()
+        let ra = stat(url.path, &sa), rb = stat(c.path, &sb)
+        let dir = c.appendingPathComponent("proto124-clones")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dst = dir.appendingPathComponent(UUID().uuidString)
+        let rc = clonefile(url.path, dst.path, 0)
+        let err = rc == 0 ? 0 : errno
+        extLog.info("writerprobe \(op, privacy: .public) clonefile src=\(url.path, privacy: .public) dev=\(ra == 0 ? Int(sa.st_dev) : -1) container dev=\(rb == 0 ? Int(sb.st_dev) : -1) rc=\(rc) errno=\(err)")
+        guard rc == 0 else { return }
+        queue.async {
+            extLog.info("writerprobe xpc clone: \(xpc(["op": "clone", "path": dst.path]), privacy: .public)")
+        }
+    }
+
+    static func encode(_ o: [String: Any]) -> String {
+        let d = (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data()
+        return String(decoding: d, as: UTF8.self)
+    }
+
+    static func xpc(_ req: [String: Any]) -> String {
+        let conn = xpc_connection_create_mach_service(service, queue, 0)
+        xpc_connection_set_event_handler(conn) { ev in
+            if xpc_get_type(ev) == XPC_TYPE_ERROR {
+                extLog.info("writerprobe xpc conn event: \(String(cString: xpc_copy_description(ev)), privacy: .public)")
+            }
+        }
+        let rc = xpc_connection_set_peer_code_signing_requirement(conn, requirement)
+        xpc_connection_resume(conn)
+        defer { xpc_connection_cancel(conn) }
+        let msg = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(msg, "json", encode(req))
+        let reply = xpc_connection_send_message_with_reply_sync(conn, msg)
+        if xpc_get_type(reply) == XPC_TYPE_ERROR {
+            return "ERROR (peer-req rc=\(rc)): \(String(cString: xpc_copy_description(reply)))"
+        }
+        return xpc_dictionary_get_string(reply, "json").map { String(cString: $0) } ?? "no json"
+    }
+
+    static func socketCall(_ req: [String: Any]) -> String {
+        guard let c = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Shared.appGroupID) else { return "no container" }
+        let path = c.appendingPathComponent("w.sock").path
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        // The full container path is longer than sun_path's 104 bytes, so
+        // connect by a relative name from inside the container. chdir is
+        // process-wide; acceptable in a throwaway probe.
+        guard path.utf8.count < 104 || FileManager.default.changeCurrentDirectoryPath(c.path) else { return "chdir failed" }
+        let name = path.utf8.count < 104 ? path : "w.sock"
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        _ = withUnsafeMutableBytes(of: &addr.sun_path) { p in name.utf8CString.withUnsafeBytes { p.copyMemory(from: $0) } }
+        let r = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard r == 0 else { return "connect errno \(errno) (\(String(cString: strerror(errno))))" }
+        let line = encode(req) + "\n"
+        _ = line.withCString { write(fd, $0, strlen($0)) }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = read(fd, &buf, buf.count)
+        return n > 0 ? String(decoding: buf[0..<n], as: UTF8.self) : "read \(n) errno \(errno)"
+    }
+}
+#endif

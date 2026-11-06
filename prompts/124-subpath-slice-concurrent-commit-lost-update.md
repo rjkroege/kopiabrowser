@@ -28,7 +28,18 @@ r/w and r/o subdomain.
   r/w subdomain per subpath (Debug and Release; it's a scripting hook).
 - The guest is left with the A2 run in place: 4 subdomains `R124-*`
   mounted from the gofakes3 repo, gofakes3 running shaped.
-- Next: action B, the one-writer prototype (`tools/proto124/`).
+- **Action B1 (prototype) is done too:** every check passed except the
+  expected one (the unix socket has no peer check). Results under
+  "B1 results". Waiting on the user's build/no-build decision (B2).
+- The prototype is throwaway: `tools/proto124/` (kbwriter agent, build
+  script, ad-hoc test client), a Debug-only `--writer-register /
+  --writer-unregister / --writer-status` app hook, and a Debug-only
+  `WriterProbe` in `Extension.swift` that does nothing unless
+  `/tmp/kopiabrowser-testrepo/writerprobe` exists. Remove all of it when
+  the real writer is built, or if the decision is no.
+- Guest state: kbwriter is registered (`SMAppService` status `enabled`);
+  the probe flag is removed. Unregister with
+  `open -n ~/Deploy/KopiaBrowser.app --args --writer-unregister`.
 
 ## Restart notes (2026-11-06, first pass)
 
@@ -540,6 +551,60 @@ in-process (cgo, iOS) and XPC (macOS writer), sharing the JSON protocol.
    - fallback: a unix socket in the group container from both sandboxes.
 2. Record the results here, then decide with the user whether to build
    it. Building it is its own issue, with a design.md Q1 revision.
+
+### B1 results (2026-11-06, VM guest, macOS 27, Debug build)
+
+**Setup.** `kbwriter` is a Swift command-line program
+(`tools/proto124/kbwriter/main.swift`) compiled with `swiftc`, linked
+with the existing `libkopiafp.a`, given an embedded Info.plist
+(`org.liqui.kopiabrowser.writer`), and signed with the Apple Development
+identity, hardened runtime, and its own entitlements: `app-sandbox`, the
+App Group, `network.client`. `tools/proto124/build.sh` copies it to
+`KopiaBrowser.app/Contents/MacOS/kbwriter` and its launchd plist to
+`Contents/Library/LaunchAgents/org.liqui.kopiabrowser.writer.plist`
+(`BundleProgram`, `MachServices` =
+`L3UL39T9CD.org.liqui.kopiabrowser.writer`), then re-signs the app with
+`--preserve-metadata`. Run after `make vm-build`, then
+`NOBUILD=1 make vm-deploy`. The Provider side is `WriterProbe` in
+`Extension.swift`.
+
+| check | result |
+|---|---|
+| `SMAppService.agent(plistName:).register()` from the sandboxed app | ok, status `enabled` at once: no approval prompt on the guest. launchd lists it as `managed_by = com.apple.xpc.ServiceManagement`, `state = not running` until used. |
+| launched on demand by a sandboxed Provider.appex's Mach lookup of a name in the App Group prefix | **yes.** The first `xpc_connection_create_mach_service` from a Provider started it. **One** kbwriter (pid 10892) served all four Provider processes (pids 10889, 10894, 10895, 10896), one per subdomain. This is the property 124 needs. |
+| peer code-signing requirement, our appex | accepted. Requirement `anchor apple generic and certificate leaf[subject.OU] = "L3UL39T9CD"`, set on both ends with `xpc_connection_set_peer_code_signing_requirement` (rc 0). |
+| peer code-signing requirement, an ad-hoc-signed client (`tools/proto124/badpeer.swift`) | **refused.** The writer logs `Peer Forbidden` and libxpc logs "Received message forbidden due to code signing requirement"; the client gets `Connection interrupted` and no reply. |
+| Go c-archive in the writer | works. `kfp_call` from Swift in kbwriter returns `session.Manager`'s JSON (`unknown op "proto124.ping"`). So the writer can be Swift + the existing archive, with no cgo libxpc in Go; see the keychain answer above. |
+| `clonefile` of FileProvider's temp file into the App Group container | works. On `createItem`, the temp file is `~/Library/Application Support/FileProvider/<uuid>/wharf/wharf/propagate/<n>`, same `st_dev` as the group container (both `/System/Volumes/Data`), `clonefile` rc 0. |
+| writer reads and removes the appex's clone | ok (17 bytes read, file removed). |
+| `NSFileProviderManager(for:).signalEnumerator(for: .workingSet)` from the writer | ok for all four FP domains (`getDomains` returned 4). This is what action C needs. |
+| unix socket `w.sock` in the group container (fallback) | works from the sandboxed Provider and the sandboxed writer (bound and connected by relative name after `chdir`). As expected, also open to any unsandboxed process of the user: `nc -U w.sock` got a reply. A socket writer would need its own peer check (`LOCAL_PEERTOKEN` + `SecCode`). |
+
+Noise in the logs: every probe call ends with `Connection invalid` on
+both sides. That's the probe's own `xpc_connection_cancel` after each
+call, not a failure.
+
+Not covered by B1:
+- **Keychain.** kbwriter has no `keychain-access-groups`: that
+  entitlement is restricted and needs the writer's own App ID in the
+  provisioning profile. Reading the repo credential from the writer is
+  untested.
+- Writer death and reconnect, idle exit, and memory under a real commit.
+- **Release / Developer ID signing**, and whether a notarized build shows
+  the "Background Items Added" notification or needs approval
+  (`.requiresApproval`).
+- B3 (re-running A1 and A2 through the writer) needs the writer to do the
+  commits; that's the build step, not the prototype.
+
+**Recommendation:** build it, as Swift kbwriter + `libkopiafp.a`, with
+Mach XPC and the peer requirement. Drop the unix socket fallback, since
+XPC worked everywhere it has to. First steps of the build issue:
+1. A real Xcode target with its own App ID and profile (for
+   `keychain-access-groups`).
+2. Move `session.Manager` into the writer, and turn `CKopiaFP` in the
+   appex into an XPC client with the same Swift API.
+3. Re-run A1/A2 (B3).
+4. Revise design.md Q1.
 3. Re-run A1 and A2 against it.
 
 ## Action C: cross-subdomain copies without materializing (updates 064)

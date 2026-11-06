@@ -1,5 +1,8 @@
 import FileProvider
 import KopiaExtension
+#if DEBUG
+import ServiceManagement
+#endif
 import SwiftUI
 
 extension Notification.Name {
@@ -28,6 +31,30 @@ struct KopiaBrowserApp: App {
     /// (see prompts/026-swift-test-coverage-70-percent.md Q1). Each matching hook constructs its own
     /// throwaway DomainModel, exactly as the inline version did.
     static func applyScriptingHooks(_ args: [String]) {
+        #if DEBUG
+        // prompts/124 B1 prototype (throwaway): register / unregister the
+        // kbwriter launch agent that tools/proto124/build.sh embeds in the VM
+        // build, and report SMAppService's status to
+        // /tmp/kopiabrowser-testrepo/writer-status.txt.
+        if args.contains("--writer-register") || args.contains("--writer-unregister")
+            || args.contains("--writer-status") {
+            let svc = SMAppService.agent(plistName: "org.liqui.kopiabrowser.writer.plist")
+            var lines: [String] = []
+            do {
+                if args.contains("--writer-register") { try svc.register(); lines.append("register: ok") }
+                if args.contains("--writer-unregister") { try svc.unregister(); lines.append("unregister: ok") }
+            } catch {
+                lines.append("error: \(error)")
+            }
+            let names: [SMAppService.Status: String] = [.notRegistered: "notRegistered", .enabled: "enabled",
+                                                       .requiresApproval: "requiresApproval", .notFound: "notFound"]
+            lines.append("status: \(names[svc.status] ?? "\(svc.status.rawValue)")")
+            let text = lines.joined(separator: "\n") + "\n"
+            appLog.info("writer hook: \(text, privacy: .public)")
+            try? text.write(toFile: "/tmp/kopiabrowser-testrepo/writer-status.txt", atomically: true, encoding: .utf8)
+        }
+        #endif
+
         // Scripting hook: remove every registered domain and forget its
         // config — used by acceptance/e2e to start from a clean slate.
         if args.contains("--reset-domains") {
