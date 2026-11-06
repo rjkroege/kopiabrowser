@@ -245,11 +245,33 @@ enum WriterAgent {
         }
     }
 
+    /// The launchd plist this build ships.
+    static var bundledPlist: Data? {
+        try? Data(contentsOf: Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Library/LaunchAgents")
+            .appendingPathComponent(WriterXPC.plistName))
+    }
+
+    /// The plist launchd was last given. launchd keeps the job definition
+    /// from registration time, so an app update that changes the plist
+    /// (e.g. ProcessType) only takes effect after unregister + register.
+    private static let registeredPlistKey = "writerRegisteredPlist"
+
     static func ensureRegistered() {
         let before = service.status
-        guard before != .enabled else { return }
+        let plist = bundledPlist
+        let defaults = UserDefaults.standard
+        if before == .enabled {
+            if plist == nil || defaults.data(forKey: registeredPlistKey) == plist { return }
+            // Stale definition: re-register. Unregistering stops the writer
+            // (SIGTERM closes its sessions, flushing pending edits); the
+            // Providers reconnect on their next call.
+            appLog.info("writer: plist changed since registration; re-registering")
+            unregister()
+        }
         do {
             try service.register()
+            defaults.set(plist, forKey: registeredPlistKey)
         } catch {
             appLog.error("writer: register failed (was \(describe(before), privacy: .public)): \(error.localizedDescription, privacy: .public)")
         }

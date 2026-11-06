@@ -171,7 +171,11 @@ func serve(_ msg: xpc_object_t, from peer: xpc_connection_t) {
 }
 
 let listenerQueue = DispatchQueue(label: "org.liqui.kopiabrowser.writer.listener")
-let work = DispatchQueue(label: "org.liqui.kopiabrowser.writer.work", attributes: .concurrent)
+// User-initiated: a Provider is waiting on every call (a download, a
+// listing). Concurrent: one blocked thread per call in flight, so separate
+// downloads (from one Provider or several) run side by side.
+let work = DispatchQueue(label: "org.liqui.kopiabrowser.writer.work", qos: .userInitiated,
+                         attributes: .concurrent)
 
 let listener = xpc_connection_create_mach_service(WriterXPC.serviceName, listenerQueue,
                                                   UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))

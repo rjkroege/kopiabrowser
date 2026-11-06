@@ -1,7 +1,7 @@
 ---
 id: 124
 title: "Two r/w subdomains of one kTLD that commit at overlapping times can lose one subdomain's edits: read-latest → splice → save is not atomic across Provider processes"
-status: in-progress  # fixed and verified on the VM; Release signing + host install remain
+status: in-progress  # fixed; notarized release on the host; download-speed re-test pending
 priority: high
 type: bug
 created: 2026-11-05
@@ -717,12 +717,51 @@ of the previous one, and every snapshot carries every earlier round.
 - Writer back on (app launch): `enabled`, and the next write went through
   KopiaWriter again.
 
+### B4: Release, host install, writer priority (2026-11-06)
+
+- **Notarized release works.** `make release` needed the new Program
+  License Agreement accepted (the user did); Xcode then created the
+  Developer ID profile for `org.liqui.kopiabrowser.writer` itself. App and
+  nested `KopiaWriter.app` both `accepted, source=Notarized Developer ID`.
+  Registration on the host went `notFound → enabled`: no approval prompt.
+  The dmg signing still fails on the duplicate Developer ID identities in
+  the login keychain (old problem); the installed app is unaffected.
+- **Host install** (`dist/export`, `--reload-domains`): the debugexercise
+  upload committed via KopiaWriter (`createItem`, then
+  `snapshot.completed`), `writer-incoming/` empty after, `stream reset: no`.
+- **User: downloads ~1/3 of before.** The writer ran at priority 20 vs the
+  Providers' 31-37: the plist had no `ProcessType`, so launchd ran it as a
+  `daemon` with "light resource limits" (throttled CPU and I/O). Fix:
+  `ProcessType Interactive`, and the writer's work queue at
+  `userInitiated`. **launchd keeps the plist from registration time**, so
+  the app now stores the plist it registered and re-registers when the
+  bundled one differs (`WriterAgent.ensureRegistered`). VM: writer at
+  priority 37, `spawn type = interactive (4)`.
+- **VM benchmark** (`tools/vm/readbench.sh cold N MB`, fresh random files,
+  unshaped gofakes3, so CPU and disk bound):
+
+  | parallel files | writer, before | writer, after | in-process (`WRITER=off`) |
+  |---|---|---|---|
+  | 1 x 512 MB | 58 MB/s | 56 | 54-56 |
+  | 4 x 256 MB | 198 (aggregate) | 195 | 181 |
+  | 8 x 128 MB | 206 | 202 | (disk full, discarded) |
+  | 16 x 64 MB | | 202 | |
+
+  The XPC read path costs nothing measurable, and separate downloads run
+  side by side (16 at once: 27 writer threads, no crash). The idle VM
+  can't show the priority throttling; the host re-test with the fixed
+  release decides whether that was the user's slowdown.
+- **Open:** launchd still sets `jetsam thread limit = 32` on the writer;
+  not tested past ~27 threads (several domains downloading at once).
+- **Found, not 124:** the prefetch cache is bounded by file count
+  (`prefetch.DefaultMaxFiles = 64`), not bytes; benchmark files filled
+  the guest disk (8.5 GB in one domain's `store/prefetch`). Not filed yet.
+- **Scope bug, not fixed:** r/o domains also go through the writer
+  whenever it's up (`connectWriterIfNeeded` runs for every session). The
+  design only needs r/w subdomains there.
+
 **Not done yet:**
-- Release / Developer ID signing and notarization of the nested app,
-  including whether a notarized build shows the Background Items
-  notification or needs approval.
-- The host: it still runs the old release. Installing a build with the
-  writer registers it on first launch.
+- Host re-test of download speed with the priority fix.
 - Reads still copy bytes over XPC. 124 "Reads" proposed having the writer
   fill a file instead; that's an optimization, not needed for correctness.
 - iOS keeps in-process, unchanged.

@@ -17,6 +17,11 @@
 	</array>
 	<!-- SIGTERM closes every session, which flushes pending edits; give it
 	     time for an upload in flight. -->
+	<!-- Without ProcessType launchd applies "light resource limits"
+	     (throttled CPU and I/O) and runs the writer below the Providers it
+	     serves; every r/w mount's reads and commits run here (prompts/124). -->
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>ExitTimeOut</key>
 	<integer>120</integer>
 </dict>
