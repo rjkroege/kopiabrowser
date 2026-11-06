@@ -159,10 +159,24 @@ commits overlap in time.
    harness in `session/fakerepo_test.go`, or the real fixture as in
    `subpath_splice_test.go`) with two slice sessions of one source, each
    with a dirty edit, where both read the same latest X before either
+
+you are being imprecise. clarify. my opinion:
+
+- one kopia repo created on the vm
+- this vm needs one domain
+- this domain needs (to start) 1 snapshot
+- the domain contains multiple directories
+- each directory is mounted in kopiabrowser as a separate sub-domain
+- mutate each sub-domain independently. this mutation pattern will be known (deterministically) from the code comprising the mutator.
+- analyze (programatically) each resulting snapshot added to the domain
+- perhaps we are saying similar things.
+
    saves (a hook between the splice and `SaveSnapshot`, like the existing
    `afterOverlayHook`). Assert: (a) the latest manifest contains both
    edits; (b) after A rebases onto the latest, A's mount still shows A's
    edit. Expect both to fail today; record the actual result here.
+
+what is the hook and splice?
 
    > **User (2026-11-05):** create a real backing repo on the vm. run
    > multiple trials against it until the race manifests?
@@ -239,6 +253,8 @@ one-writer-process discussion.
 
 ## Alternative: one writer process (user idea, 2026-11-05)
 
+prototype this one after the test completion
+
 The idea: one process owns the write queue for every domain, and every
 Provider.appex sends its writes to it. Answers to each question below.
 Statements marked *unverified* come from what I know of Apple's platform
@@ -264,6 +280,10 @@ every kind of helper works:
   disabled". With the writer off, either nothing mounts r/w or the
   appex falls back to the lock from Task 2.
 
+without the writer, everything mounts r/o. this will also (conveniently) address
+complaints from alpha tester that he wants a way to make sure that there are
+never any writes.
+
 **What are the sandboxing constraints on the helper?**
 - For a Mac App Store build the helper must be sandboxed. Developer ID
   (today's release, see design.md §8 / 118's sbpl exception) doesn't
@@ -282,9 +302,25 @@ every kind of helper works:
   (`syscall.UnixRights` in Go), or a `FileHandle` over XPC. Copying into
   the App Group container also works but doubles the disk I/O for
   large files.
+
+confirm please:
+- the appex opens the file that needs to be included in the snapshot
+- the appex sends the fd for that file to the helper
+- the writer provides the fd to kopia
+- the snapshot builder will discover some set of virtual shallow records and
+open fd
+- the problem is how many fd macos permits to be open?
+- it requires modifying the kopia api surface?
+
 - `kfp_read` (content fetch) becomes a socket read into the appex's
   buffer, one extra copy per chunk. Likely fine. Check the throughput
   against a large `fetchContents`.
+
+explain why is there an extra copy?
+
+why not have the appex clone(2) the files into a directory that the sandbox-ed 
+helper can read from? and the helper can simply remove the clone(2) files when
+they are in the snapshotted
 
 **Can the writer put a unix domain socket in the App Group container?**
 Probably yes (*unverified*). Every process with the group entitlement can
@@ -295,6 +331,7 @@ pairs.
   `~/Library/Group Containers/L3UL39T9CD.org.liqui.kopiabrowser/` is about
   75 bytes with a short home directory, so keep the socket name short
   (`w.sock`) and check the length at startup.
+
 - The other option is a Mach service named with the App Group prefix.
   Sandboxed processes in the same group may look up Mach names that
   start with the group ID. That gives `NSXPCConnection` and
@@ -303,6 +340,10 @@ pairs.
   when someone connects to a socket (`Sockets` key in the plist). Whether
   `SMAppService.agent` accepts a `Sockets` key pointing into the group
   container is *unverified*.
+
+if there is a compelling advantage to using Mach XPC, cgo would be acceptable.
+
+why is sun_path limited to 104 bytes? why is this not the standard unix maximum path value?
 
 **A pure-Go helper, with the FFI replaced by the socket?** This fits the
 current ABI well:
@@ -324,6 +365,8 @@ current ABI well:
   appex needs reconnect logic and a timeout. The 047 actor moves into
   the helper, which now orders commits across domains, per source.
 
+yes. these are all good benefits.
+
 **Does the helper have different sandboxing constraints?**
 - Sandboxed, it has the same kinds of entitlements as the appex. It
   isn't bound by the extension lifecycle and memory limits, and that's
@@ -339,6 +382,11 @@ current ABI well:
   signal. That matters for the next point.
 
 **Does it let Put Back cross slice boundaries without materializing?**
+
+I think you are using "slice" to mean "subdomain".  If you are, don't. rewrite
+this document to use subdomain when you mean "a subtree of the global filetree
+provided by a single appex"
+
 Mostly yes:
 - One process holds every slice's store for a source. A Put Back from a
   snapshot that lands in another slice can then be a `Store.Graft` into
@@ -346,7 +394,15 @@ Mostly yes:
   copied through Finder.
 - It still has to make the target domain's fileproviderd re-enumerate
   (the signal question above).
+
+confirm: there is 1 fileprovidered per kopia repo?
+so helper can forward requests from finder extension to the target appex process
+make a note to 064 which already captures the need for this and presupposes the
+implementation of a central broker. the helper process can do this.
+
 - 061's file-rooted Put Back rules still apply.
+
+don't understand.
 
 **macOS and iOS diverge.**
 - iOS has no login items or launch agents. A third-party extension
@@ -366,6 +422,19 @@ Mostly yes:
   (b) helper and called the helper "awkward under appex
   sandbox/lifecycle rules".
 - It fixes the one-Mac race by construction. It doesn't fix multi-Mac.
+
+why do you bring up multiple clients when rebase already has to do this? argument:
+
+- client 1 writes a snapshot to the domain. this takes the domain's topmost snapshot from s1 to s2.
+- client 2 has a r/w top against s1 with deltas
+- client 2 needs to ask repo if domain's topmost snapshot has changed before writing its s2' against s1?
+
+isn't this 034? confirm this.
+
+also create another issue to simplify rebase. our implementation can better
+leverage the write-once property of kopia to simplify how we address multiple
+clients.
+
 - Suggested split:
   - **124 keeps Task 1** (the hook test plus the VM trial), which is
     needed either way.
@@ -407,3 +476,28 @@ Mostly yes:
   ([[123-vm-test-tooling]]).
 - Related but separate: [[075-ui-mount-state-stale-when-backing-snapshot-removed]]
   item 3 (a slice whose subpath was deleted in the latest snapshot).
+
+
+Rewrite this to adjust for:
+
+1. standardize nomenclature for domains, subdomains etc. update design.md based on nomenclature section below
+2. let me review the updated design.md
+3. update the language in this document to use the agreed upon words
+4. divide this into actions:
+	- testing
+	- one writer prototype
+	- on writer leveraging for cross (sub)domain non-materializing copies. (i.e. update 064)
+
+And create issue for simplifying rebase
+
+# Nomenclature
+
+- There is a single kopia repository aka repo
+- Inside the repo, there are many kopia top level domains. abbreviated this *kTLD*
+- Example from `kopia snapshot list`: `rjkroege@adaskin:/a` and `rjkroege@adaskin:/Users/rjkroege/wrks/bahhumbug' are both kTLD
+- in each kTLD, there can be many r/o snapshots
+- each kTLD has a *mutable top* which becomes a snapshot when a commit happens
+- each KopiaBrowser UI mount action creates either mount of the whole kTLD or many kTLD/subpaths.
+- the mutable mounted kTLD and kTLD/subpaths must be disjoint. 
+- when a kTLD/subpath is mounted, this receives its own appex process and is a *subdomain*
+- there can be any number of r/o mounts. there is no need to enforce the disjoint property on r/o mounts.
