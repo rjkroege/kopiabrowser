@@ -836,3 +836,15 @@ Whichever direction is chosen, update:
   throttled `itemNotFound` growth). **The user then confirmed Put Back
   itself works, live, cross-domain, exactly as this issue set out to
   fix.**
+- **2026-11-06 note, from [[124-subpath-slice-concurrent-commit-lost-update]]
+  action C.** 124 proposes a single **writer** process, a launch agent
+  that owns every r/w subdomain's store and does every commit (prototype
+  pending, 124 action B). If it's built, it is the central broker this
+  issue's directions 5 and 6 had to invent. A Put Back from any snapshot
+  into any r/w subdomain, across kTLDs too, becomes a `Store.Graft` inside
+  one process plus one commit. That replaces direction 7's
+  extension-to-extension `getService` hop. The writer would still have to
+  signal the target FP domain so fileproviderd re-enumerates it. A Finder
+  drag between subdomains still materializes; a non-materializing copy
+  stays an explicit action. Direction 7 remains the shipped mechanism
+  until then. Terms: design.md §0.

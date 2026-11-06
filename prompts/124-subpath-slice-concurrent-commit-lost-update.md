@@ -1,503 +1,484 @@
 ---
 id: 124
-title: "Two subpath slices of one source that commit at overlapping times can lose one slice's edits: the read-latest → splice → save sequence is not atomic across Provider processes"
+title: "Two r/w subdomains of one kTLD that commit at overlapping times can lose one subdomain's edits: read-latest → splice → save is not atomic across Provider processes"
 status: backlog
 priority: high
 type: bug
 created: 2026-11-05
-updated: 2026-11-05
-tags: [subpath, lineage, snapshot, concurrency, data-loss]
+updated: 2026-11-06
+tags: [subdomain, subpath, lineage, snapshot, concurrency, data-loss, one-writer]
+blocked_by: [127]
 ---
 
-## Resumption notes (2026-11-05)
+Terms as in design.md §0: repo, kTLD, snapshot, mutable top, commit,
+mount, subdomain (the subtree one Provider.appex process provides),
+r/w and r/o subdomain.
 
-Nothing is implemented yet. This branch holds only this doc, rebased
-onto `main` at `ae55d1de` (075 merged) on 2026-11-05. The user's review
-comments are inline as quoted **User** blocks with responses; the
-open decisions are at the end of "Alternative: one writer process".
-Settle those before Task 2. Task 1 can start now.
+## Restart notes (2026-11-06)
 
-`main` has moved on since this branch was cut: 123 (VM test tooling), 098
-(Dark Mode) and 075 (backing content gone) are merged, all on 2026-11-05.
-075 changed the commit path this issue will lock:
-- `session/debounce.go` `doSnapshot` and `session/ops.go`
-  `opSnapshotCreate` now call `Session.createSnapshotChecked`
-  (`session/backing.go`) instead of `repo.CreateSnapshot`. That wrapper
-  blocks commits once a deleted source's contents are collected (075 case
-  E2), and retries once after an index refresh on a missing pack blob.
-- `session/fakerepo_test.go` gained `createCalls`, `readErr`, `refreshes`
-  and `onRefresh`.
-- Where the lock goes: the race is between `LatestSnapshot` and
-  `SaveSnapshot`, both inside `gokopiafp.Repo.CreateSnapshot`'s
-  `subpath != ""` branch (`createsnapshot.go`). So a per-source lock
-  (Task 2) belongs there, or wraps the `repo.CreateSnapshot` call inside
-  `createSnapshotChecked`. It must not sit around the 075 block check and
-  listing.
-  - One case to handle: 075's retry after a missing blob calls
-    `CreateSnapshot` a second time. A lock taken inside `CreateSnapshot`
-    is taken twice, which is fine; a lock taken outside must not deadlock
-    on the retry.
-
-**Test seams for Task 1:**
-- `fakeRepo` (`session/fakerepo_test.go`) has no subpath support:
-  - its `CreateSnapshot` doesn't splice;
-  - it holds `f.mu` for the whole call, so it can't model two
-    overlapping commits.
-- Write the reproduction at the `gokopiafp` level against the real P0
-  fixture, like `TestSubpathSlicesShareOneLineage`
-  (`subpath_splice_test.go`, helpers `openTestRepo` and the slice-store
-  builder above it). The fixture is `tools/mkrepo.sh`, at
-  `/tmp/kopiabrowser-testrepo`.
-- Open **two** repos (`openTestRepo` twice), one per slice. Each Provider
-  process has its own handles and index cache. One shared `r` would hide
-  the stale-latest read.
-- `afterOverlayHook` (`createsnapshot.go:32`) runs after the overlay is
-  built. That's before the splice's `LatestSnapshot` read, not between
-  the splice and `SaveSnapshot`. It's also a package global, shared by
-  both slices in one test process.
-  - The interleaving needed is: A reads X, B reads X, A saves, B saves.
-    That needs a hook after `LatestSnapshot` (or after `buildSpliceRoot`)
-    and before `repo.WriteSession`.
-  - Add a second test-only hook there, keyed so it parks only slice B,
-    for example by subpath.
-- Part (b), A's mount reverting its own edit after a rebase, needs a
-  session-level check: `session.rebaseToLatest` onto the final latest.
-  It's simplest to drive it from the same test, through
-  `gokopiafp.Rebase` on A's store.
-
-**Live check (in the VM only, never on the host; runbook §10):**
-- `make vm-start`, then `make vm-deploy`, then `make vm-fixture`.
-- Mount two disjoint slices of the fixture source (`source`, for example
-  `docs` and `code`) from the Subpath picker in the guest's app. There's
-  no scripting hook for subpath domains; `--add-test-domain` mounts the
-  whole source only. Either click it on the guest's screen, or drive the
-  picker over ssh. `~/Deploy/bin/rowclick.applescript` on the guest lists
-  picker rows and clicks a row's button or switch. The guest's screen
-  locks after a few hours idle, which hides every window from scripting.
-- To overlap the commits:
-  - Write into both mounts within one debounce window (30 s quiet,
-    5 min cap).
-  - Make one slice's upload slow with a large file, for example `mkfile
-    200m`, so the other slice saves during it.
-  - Then: `make vm-kopia ARGS='snapshot list
-    test@kopiabrowser:/tmp/kopiabrowser-testrepo/source'`, and
-    `make vm-kopia ARGS='ls -l <manifest>'` on each subpath. To read a
-    file's contents, `vm-kopia ARGS='show <object-id>'`; a
-    `<manifest>/<path>` argument doesn't work.
-- `cmd/actionaudit` is mandatory for this write-path change (runbook §9).
-  Run it against a copy of the guest store, never the live
-  `store.bbolt`.
-- Swift tests: `make vm-test-swift ARGS=--fixture`. Don't run
-  `make test-swift*` on the host.
-
-**Host state:** the "several subpath slices mounted on the host" note
-under Notes is stale. The user unmounted every host domain on 2026-11-05
-as a precaution during 123/075, so the live risk is paused until they're
-re-added.
-
-**Related:**
-- [[125-restore-domain-refused-beside-live-mount]] (on main with 075).
-  091's `canMountSubpath` wrongly refuses pinned domains beside
-  a live mount of the same source. It touches the same subpath rules, but
-  not the commit path. If 124 changes which domains of a source can
-  coexist, keep 125's rule in mind: only domains that commit share the
-  lineage.
+- Nothing is implemented. Branch `124-subpath-slice-concurrent-commit-lost-update`,
+  rebased onto `main` at `ae55d1de` (075 merged).
+- The user reviewed the 2026-11-05 draft. Their decisions, all folded in
+  below:
+  - Commits from other repo clients are a rebase problem, out of scope:
+    filed as [[126-rebase-before-commit-simplify-rebase]].
+  - The live test runs against a local storage server with configurable
+    slowness: filed as [[127-slow-storage-test-server]], which blocks
+    action A2.
+  - The one writer process gets prototyped after the tests (action A)
+    are done.
+  - Without the writer, everything mounts r/o.
+- The user's comments, verbatim, and the earlier draft are in git
+  history (`fa7c0c83`). Each comment is
+  answered in place below.
+- Work is split into three actions: **A** testing, **B** one-writer
+  prototype, **C** cross-subdomain copies without materializing, which
+  updates 064.
+- 075's changes to the commit path that A1 must work around:
+  - `session/debounce.go` `doSnapshot` and `session/ops.go`
+    `opSnapshotCreate` call `Session.createSnapshotChecked`
+    (`session/backing.go`), not `repo.CreateSnapshot`. That wrapper blocks
+    commits once a deleted kTLD's contents are collected (075 E2), and
+    retries `CreateSnapshot` once after an index refresh on a missing pack
+    blob.
+  - `session/fakerepo_test.go` gained `createCalls`, `readErr`,
+    `refreshes` and `onRefresh`.
+- Host: the user unmounted every host subdomain on 2026-11-05, so the
+  live risk is paused until they re-add them.
 
 ## Goal
 
-When several disjoint subpath domains of one source are mounted (the live
-setup today), a snapshot committed by one slice must never drop another
-slice's committed edits from the source's latest tree, however their
-commits overlap in time.
+When several disjoint r/w subdomains of one kTLD are mounted on one Mac,
+a commit from one of them must never drop another's committed edits
+from the kTLD's latest snapshot, however their commits overlap in time.
+
+Out of scope: other repo clients (another Mac, the kopia CLI) committing
+the same kTLD. That's [[126-rebase-before-commit-simplify-rebase]].
 
 ## Context
 
-- Subpath slices share one snapshot lineage per source
-  ([[091-subpath-domain-mounts-disjoint-slices-shallow-placeholder]],
-  memory `project_091_subpath_mounts_shared_lineage`); 091's "Why
-  disjointness matters more sharply now" and its Task 4 writeup describe
-  the carry-forward splice. 092 added the refresh before the splice and
-  the `CheckSliceRootNotWholeSource` guard
-  ([[092-improve-subpath-mounting-ui]]).
-- design.md §7 (write path, asynchronous upload), §8 (two repository
-  handles per domain), Q8 (LWW), and the 047 single-writer actor
+- The r/w subdomains of one kTLD share one mutable top and one snapshot
+  lineage ([[091-subpath-domain-mounts-disjoint-slices-shallow-placeholder]],
+  memory `project_091_subpath_mounts_shared_lineage`). 092 added the
+  refresh before the splice and the `CheckSliceRootNotWholeSource` guard
+  ([[092-improve-subpath-mounting-ui]]). See design.md §0, §4, §7, §8, Q8,
+  and the 047 actor
   ([[047-single-writer-actor-and-poll-confirmed-tombstone-purge]]).
-- **How a slice commits today** (`gokopiafp/createsnapshot.go`,
-  `CreateSnapshot`, the `subpath != ""` branch):
-  1. refresh both handles, `current := LatestSnapshot(source)` → X;
-  2. `buildSpliceRoot` (`overlay.go:827`) rebuilds only the chain of
-     directories from X's root down to the subpath and inserts this
-     slice's overlay there; every sibling subtree is X's, untouched;
-  3. upload, `SaveSnapshot` of the whole source tree, lineage-parent tag =
-     this store's `baseManifest`.
+- **The splice.** A subdomain's store holds only its own subtree, but a
+  commit has to save a snapshot of the whole kTLD. `CreateSnapshot`
+  (`gokopiafp/createsnapshot.go`, the `subpath != ""` branch) does this:
+  1. Refresh both repo handles, then read the kTLD's current latest
+     snapshot, X (`LatestSnapshot`).
+  2. **Splice:** `buildSpliceRoot` (`overlay.go:827`) builds a new tree
+     that is X's tree except along one path. It rebuilds each directory
+     from X's root down to the subdomain's subpath and puts this
+     subdomain's overlay (its subtree with local edits) at the subpath.
+     Every other subtree is X's, referenced by ObjectID, not copied.
+  3. Upload that tree and `SaveSnapshot` it as the kTLD's next snapshot,
+     with lineage-parent tag = this store's `baseManifest`.
+- **The hook.** `afterOverlayHook` (`createsnapshot.go:32`) is a
+  package-level `func()` variable, nil in production. When a test sets
+  it, `CreateSnapshot` calls it at one fixed point, so the test can pause
+  or interfere there (today: inject an edit after the overlay is frozen).
+  It runs after the splice, just before the upload. A1 needs a second
+  hook of this kind; see A1.
 - Sequential commits are correct (`TestSubpathSlicesShareOneLineage`,
-  `subpath_splice_test.go`): the second slice's step 1 sees the first
-  slice's snapshot.
+  `subpath_splice_test.go`): the second subdomain's step 1 sees the first
+  one's snapshot.
 - **The gap (found by reading the code, 2026-11-05; not reproduced).**
-  Each mounted domain runs in its own `Provider.appex` process. The 047
-  actor orders commits only within one session, so nothing orders slice
-  A's commit against slice B's. The step 1 → step 3 window includes the
-  whole upload, which can take minutes.
-  - A and B both read X; A saves X+A; B saves X+B.
-  - The latest is X+B, whose copy of A's subpath is X's old version. A's
-    edit survives only in snapshot X+A, until retention expires it.
-  - Probably worse: A's store base is now X+A. On A's next working-set
-    rebase (`session.rebaseToLatest` → `gokopiafp.Rebase`), X+B is newer
-    by StartTime, so it looks like an external change; A's clean records
-    under the slice would move to X's old content. A's own mount would
-    then show the edit undone. (Inferred from `rebase.go`; to be
-    confirmed by the test in Task 1.)
+  Each subdomain runs in its own Provider.appex process. The 047 actor
+  orders commits only within one process, so nothing orders subdomain
+  A's commit against subdomain B's. The window from step 1 to step 3
+  includes the whole upload, which can take minutes.
+  - A and B both read X; A saves X+A; then B saves X+B.
+  - The latest is X+B. Its copy of A's subpath is X's old one. A's edit
+    survives only in snapshot X+A, until retention expires it.
+  - Probably worse: A's store base is now X+A. On A's next poll-time
+    rebase (`session.rebaseToLatest` → `gokopiafp.Rebase`), X+B is newer,
+    so it looks like an external change. A's clean records under its
+    subpath would move to X's old content, and A's own mount would show
+    the edit undone. (Inferred from `rebase.go`; A1 confirms or refutes
+    it.)
   - Nothing detects it: the 047 lineage check covers deleted names, and
     nothing after `SaveSnapshot` compares the new latest against X.
-- The same race applies across Macs: two Macs mounting different slices of
-  one source each run their own commits, and an in-container lock can't
-  reach the other Mac.
 
-## Task
+## Action A: testing (first)
 
-1. **Reproduce first, before any fix.** A fake-repo test (fake-repo
-   harness in `session/fakerepo_test.go`, or the real fixture as in
-   `subpath_splice_test.go`) with two slice sessions of one source, each
-   with a dirty edit, where both read the same latest X before either
+### A1. Deterministic Go test
 
-you are being imprecise. clarify. my opinion:
+The goal is to force the bad interleaving (A reads X, B reads X, A saves,
+B saves) on every run, so the test shows "fails before the fix, passes
+after".
+- Real P0 fixture (`tools/mkrepo.sh`, `/tmp/kopiabrowser-testrepo`), at the
+  `gokopiafp` level, like `TestSubpathSlicesShareOneLineage`.
+  `fakeRepo` can't do it: it doesn't splice, and it holds `f.mu` across
+  the whole `CreateSnapshot`, so two commits can't overlap.
+- **Two** repo handles (`openTestRepo` twice), one per subdomain. Each
+  Provider process has its own handles and index cache, and one shared
+  handle would hide the stale read.
+- A store per subdomain on two disjoint subpaths of the fixture kTLD
+  (`docs`, `code`), each with a known edit.
+- A second test hook, `afterLatestHook`, called right after step 1's
+  `LatestSnapshot` and before the splice. Unlike `afterOverlayHook`, it
+  takes the subpath as an argument, so the test parks only subdomain B:
+  1. Start B's commit. It reads X and blocks in the hook.
+  2. Run A's commit to completion (X+A).
+  3. Release B. It splices onto its stale X and saves X+B.
+- Assert: (a) the kTLD's latest contains both edits; (b) after
+  `gokopiafp.Rebase` of A's store onto the latest, A's store still has
+  A's edit. Expect both to fail today; record the actual result here.
+- Run under `go test -race`.
 
-- one kopia repo created on the vm
-- this vm needs one domain
-- this domain needs (to start) 1 snapshot
-- the domain contains multiple directories
-- each directory is mounted in kopiabrowser as a separate sub-domain
-- mutate each sub-domain independently. this mutation pattern will be known (deterministically) from the code comprising the mutator.
-- analyze (programatically) each resulting snapshot added to the domain
-- perhaps we are saying similar things.
+### A2. Live test in the VM (blocked by 127)
 
-   saves (a hook between the splice and `SaveSnapshot`, like the existing
-   `afterOverlayHook`). Assert: (a) the latest manifest contains both
-   edits; (b) after A rebases onto the latest, A's mount still shows A's
-   edit. Expect both to fail today; record the actual result here.
+> **User (2026-11-06):** you are being imprecise. clarify. my opinion:
+> one kopia repo created on the vm; this vm needs one domain; this domain
+> needs (to start) 1 snapshot; the domain contains multiple directories;
+> each directory is mounted in kopiabrowser as a separate sub-domain;
+> mutate each sub-domain independently. this mutation pattern will be
+> known (deterministically) from the code comprising the mutator.
+> analyze (programatically) each resulting snapshot added to the domain.
+> perhaps we are saying similar things.
 
-what is the hook and splice?
+Yes, the same plan, restated precisely in the agreed terms. The
+difference from A1: here the code fixes *what* is mutated, but *when*
+commits overlap comes from real timing, slowed down by the 127 server.
+A1 fixes both.
 
-   > **User (2026-11-05):** create a real backing repo on the vm. run
-   > multiple trials against it until the race manifests?
+1. **Repo:** one kopia repo on the guest, stored on the 127 slow storage
+   server (`make vm-fixture` with 127's option).
+2. **kTLD:** one kTLD with exactly one snapshot to start. The fixture
+   kTLD already has several top-level directories: `docs`, `code`,
+   `media`, `meta`.
+3. **Mounts:** each directory mounted r/w as its own subdomain from the
+   Subpath picker. That gives N subdomains, N Provider processes, and N
+   independent commit pipelines. There's no scripting hook for subpath
+   mounts (`--add-test-domain` mounts the whole kTLD only). Click them,
+   or drive the picker over ssh with `~/Deploy/bin/rowclick.applescript`.
+   The guest's screen locks after a few hours idle, which hides every
+   window from scripting.
+4. **Mutator:** a program (`tools/vm/mutate124`) that writes into each
+   mount through the file system, as Finder would. Its pattern is a
+   deterministic function of (subdomain, round): e.g. round r in
+   subdomain d creates `d/m124/r.txt` containing "d r" and modifies one
+   fixed file. Each round writes into all subdomains at once, so their
+   debounce windows (30 s quiet, 5 min cap) end together.
+5. **Slowness:** 127's knobs set so one commit takes minutes, longer than
+   the gap between subdomains' debounce timers. Overlap is then the
+   normal case, not luck.
+6. **Analyzer:** a program (`tools/vm/analyze124`, Go, read-only on the
+   repo) that lists every snapshot of the kTLD added since the start.
+   For each, it computes the set of mutator rounds visible in each
+   subdomain's subtree and compares that against what the mutator's log
+   says was written before that snapshot's start time. It reports:
+   - **lost in latest:** a round present in an earlier snapshot but
+     missing from a later one, in the same subdomain. That's the bug.
+   - **reverted in mount:** after the run settles, each mount's files
+     differ from the latest snapshot's. That's part (b).
+7. Repeat for M rounds and report counts. Before the fix, expect losses.
+   After it, zero losses over M rounds.
 
-   **Response:** yes, as a second, live reproduction; it doesn't replace the
-   hook-based test.
-   - The hook test runs in `go test -race`, gives the same interleaving on
-     every run, and is the only one that can show "failed before, passes
-     after" (acceptance criterion 1). A race found by repeated trials can
-     still pass by luck after a fix.
-   - The VM trial shows the loss end to end: Finder, fileproviderd, two
-     real Provider processes, the 30 s debounce. That's also what checks
-     part (b): whether A's own mount reverts.
-   - The window is the whole upload of the slower slice, so trials don't
-     need luck. Write a large file in slice A (`mkfile 200m`), then a small
-     edit in slice B while A is still uploading. That should lose on the
-     first trial. A loop just measures how reliable it is.
-   - "Real backing repo": `make vm-fixture` already builds a real kopia
-     repository on filesystem storage (`/tmp/kopiabrowser-testrepo`), which
-     uploads fast. To get minute-long uploads like production, either use a
-     bigger file, or point the guest at a disposable cloud bucket (B2/S3),
-     never the production repository. **Decide:** is the filesystem
-     fixture with a big file enough, or do you want a disposable remote
-     bucket?
-   - Shape: `tools/vm/race124.sh N` runs N trials over ssh. Each trial:
-     reset the fixture, mount the `docs` and `code` slices, write A (big)
-     and B (small) at once, wait until both are quiet, run `kopia snapshot
-     list` and `ls` on both subpaths in the latest, record lost / kept.
-     Mounting slices still needs the picker (`rowclick.applescript`), so
-     the script mounts once and reuses the mounts across trials.
+Afterwards, `cmd/actionaudit` against a copy of each guest store, never a
+live `store.bbolt` (runbook §9). Swift tests: `make vm-test-swift
+ARGS=--fixture`, never `make test-swift*` on the host.
 
-2. **Per-source lock on one Mac.** A lock file per source in the App Group
-   container (every Provider process shares it), held from "read latest"
-   through `SaveSnapshot`. Decide: blocking with a timeout vs. try-lock and
-   re-arm the debounce; behaviour when a holder dies (flock releases on
-   process exit); the interaction with `snapshotCloseGrace` and the
-   close-time flush. Cost: slices of one source commit one at a time.
+## Action B: one writer process (prototype after A)
 
-   > **User (2026-11-05):** idea: one process owns the write queue for
-   > everybody and all writes go through the single write queue. (Questions
-   > below, answered in "Alternative: one writer process" after the task
-   > list.)
+> **User (2026-11-05):** idea: one process owns the write queue for
+> everybody and all writes go through the single write queue.
+> **(2026-11-06):** prototype this one after the test completion.
 
-3. **Check and re-splice before saving.** After the upload, re-read the
-   latest; if it is no longer X, splice onto the new latest and repeat
-   (bounded). Re-uploading is cheap: the slice's tree is already in the
-   repository and only the ancestor chain is rebuilt. kopia has no
-   compare-and-swap on manifests, so this narrows the window but cannot
-   close it alone.
+The design: one long-running helper process (the **writer**) owns every
+r/w subdomain's store and does every commit. Provider.appex processes
+send it their mutations and reads. Commits of one kTLD are ordered
+inside one process, so on one Mac the race above can't happen. The old
+lock and re-check tasks are dropped: with one writer, nothing else on
+this Mac can save between a commit's read and its save.
 
-   > **User (2026-11-05):** single writer solves much of the below.
+**Without the writer, everything mounts r/o.** (User, 2026-11-06.) If
+the writer isn't running or approved, every subdomain advertises r/o
+capabilities. That also answers an alpha tester's request for a way to
+be sure nothing is ever written: turn the writer off.
 
-   **Response:** on one Mac, yes. With one writer, Task 3 isn't needed
-   there: nothing else on the Mac can save between the read and the save.
-   Tasks 4 and 5 are about another Mac, and one writer per Mac doesn't
-   cover that. Two Macs are two writers again. So 4/5 still depend on the
-   multi-Mac decision. If multi-Mac is in scope, Task 3's re-check is the
-   cheap first half of Task 4 and is worth keeping either way.
+### What kind of helper
 
-4. **Repair after saving (multi-Mac).** After `SaveSnapshot`, list the
-   source's snapshots; if one landed after X that ours didn't include,
-   write a follow-up snapshot splicing our slice onto it. Converges
-   rather than prevents. Decide with the user whether multi-Mac slices of
-   one source are in scope; if not, document that they aren't supported.
-5. Check whether a full-source domain's commit path needs the same
-   treatment against an external writer (another Mac's slice). 091 forbids
-   full-source + subpath coexistence on one Mac only.
-6. Update design.md (§7 or Q8: the shared-lineage commit protocol) and the
-   runbook (any new log line, lock file location).
+- An XPC service bundled in the appex (`Contents/XPCServices`) doesn't
+  work. launchd starts one instance per client process, so every
+  subdomain would get its own "single" writer.
+- **A launch agent registered with `SMAppService.agent`** (plist in
+  `Contents/Library/LaunchAgents`) gives one instance per user session.
+  With a `MachServices` entry, launchd starts it when the first appex
+  connects. A login item (`SMAppService.loginItem`) also works, but runs
+  from login on, whether or not anything is mounted.
+- Both appear in System Settings → Login Items. The user can turn them
+  off, and `SMAppService.status` can be `.requiresApproval`. The app shows
+  "writer off: all mounts r/o" in that state.
 
-Recommendation (2026-11-05, first draft): 2 + 3 together for one Mac; add
-4 if multi-Mac slices are in scope. Revised below, after the
-one-writer-process discussion.
+### Is there one fileproviderd per kopia repo?
 
-## Alternative: one writer process (user idea, 2026-11-05)
+> **User:** confirm: there is 1 fileprovidered per kopia repo? so helper
+> can forward requests from finder extension to the target appex process.
 
-prototype this one after the test completion
+No. fileproviderd is one system daemon per user session. It serves
+every FileProvider domain of every app, and it knows nothing about kopia
+repos. On our side, each subdomain gets its own Provider.appex process
+(064's finding). So today no single process of ours sees all our
+subdomains. The writer would be the first, which is what makes it
+usable as the central broker 064 assumed (action C).
 
-The idea: one process owns the write queue for every domain, and every
-Provider.appex sends its writes to it. Answers to each question below.
-Statements marked *unverified* come from what I know of Apple's platform
-rules and haven't been tried in this project. Check them with a small
-throwaway prototype before anything is built on them.
+### Sandboxing
 
-**Can the appex processes talk to one helper process?** Yes, if the
-helper is a separate long-running process that every appex can reach. Not
-every kind of helper works:
-- An **XPC service bundled in the appex** (`Contents/XPCServices`) doesn't
-  work. launchd starts one instance per client process, so each slice
-  would get its own "single" writer.
-- A **login item** (`SMAppService.loginItem`, bundled in
-  `Contents/Library/LoginItems`) or a **launch agent**
-  (`SMAppService.agent`, plist in `Contents/Library/LaunchAgents`) gives
-  one instance per user session. Both register from the app with
-  `SMAppService`. The agent form can declare a `MachServices` name, so
-  launchd starts it when the first appex connects. A login item runs
-  from login on.
-- Both need the user's approval. They appear in System Settings → Login
-  Items, the user can turn them off, and `SMAppService.status` can come
-  back `.requiresApproval`. The app needs a UI for "the writer is
-  disabled". With the writer off, either nothing mounts r/w or the
-  appex falls back to the lock from Task 2.
-
-without the writer, everything mounts r/o. this will also (conveniently) address
-complaints from alpha tester that he wants a way to make sure that there are
-never any writes.
-
-**What are the sandboxing constraints on the helper?**
-- For a Mac App Store build the helper must be sandboxed. Developer ID
-  (today's release, see design.md §8 / 118's sbpl exception) doesn't
-  strictly require it, but staying sandboxed keeps the App Store
-  option open.
-- The helper has its own entitlements, not the appex's. It can carry the
-  same App Group (`L3UL39T9CD.org.liqui.kopiabrowser`), `network.client`
-  and `keychain-access-groups`. With the same team ID it can read the
-  repository credential from iCloud Keychain itself (095), so the
-  connection secret never travels over the socket.
-- **The write path is the catch.** Today Swift passes Go the *path* of
-  the temporary file that FileProvider handed to `createItem` /
-  `modifyItem` (design.md Q2). That file is readable inside the appex's
-  sandbox, not the helper's. The appex has to send an open file
-  descriptor instead: `SCM_RIGHTS` over a unix socket
-  (`syscall.UnixRights` in Go), or a `FileHandle` over XPC. Copying into
-  the App Group container also works but doubles the disk I/O for
-  large files.
-
-confirm please:
-- the appex opens the file that needs to be included in the snapshot
-- the appex sends the fd for that file to the helper
-- the writer provides the fd to kopia
-- the snapshot builder will discover some set of virtual shallow records and
-open fd
-- the problem is how many fd macos permits to be open?
-- it requires modifying the kopia api surface?
-
-- `kfp_read` (content fetch) becomes a socket read into the appex's
-  buffer, one extra copy per chunk. Likely fine. Check the throughput
-  against a large `fetchContents`.
-
-explain why is there an extra copy?
-
-why not have the appex clone(2) the files into a directory that the sandbox-ed 
-helper can read from? and the helper can simply remove the clone(2) files when
-they are in the snapshotted
-
-**Can the writer put a unix domain socket in the App Group container?**
-Probably yes (*unverified*). Every process with the group entitlement can
-create and connect to files in the group container, and binding a
-`AF_UNIX` socket there is a common pattern for sandboxed app/extension
-pairs.
-- Gotcha: `sun_path` is limited to 104 bytes. The container path
-  `~/Library/Group Containers/L3UL39T9CD.org.liqui.kopiabrowser/` is about
-  75 bytes with a short home directory, so keep the socket name short
-  (`w.sock`) and check the length at startup.
-
-- The other option is a Mach service named with the App Group prefix.
-  Sandboxed processes in the same group may look up Mach names that
-  start with the group ID. That gives `NSXPCConnection` and
-  launch-on-connect, but it needs Swift (or cgo XPC) on the helper side.
-  A unix socket keeps the helper pure Go. launchd can also start an agent
-  when someone connects to a socket (`Sockets` key in the plist). Whether
-  `SMAppService.agent` accepts a `Sockets` key pointing into the group
-  container is *unverified*.
-
-if there is a compelling advantage to using Mach XPC, cgo would be acceptable.
-
-why is sun_path limited to 104 bytes? why is this not the standard unix maximum path value?
-
-**A pure-Go helper, with the FFI replaced by the socket?** This fits the
-current ABI well:
-- `kfp_call` is already JSON in, JSON out (`gokopiafp/ffi/ffi.go`), so
-  one framed JSON message per call works as is.
-- The event callback (`kfp_set_event_callback`) becomes messages the
-  helper pushes down each appex's connection.
-- `kfp_read` becomes a request with a byte reply.
-- `session.Manager` could run unchanged behind a socket listener in a
-  `cmd/kopiafpd`. That's a small amount of new Go.
-- The bigger change is in Swift. `CKopiaFP` would become a socket client
-  with the same Swift-facing API, so the provider code barely changes.
-- Benefits: no cgo, and no Go runtime inside a memory-limited appex. Each
-  source gets one repository connection and one index cache instead of
-  two handles per domain (design.md §8). An upload no longer dies when
-  fileproviderd kills or suspends the appex.
-- Cost: the helper becomes a single point of failure for every domain.
-  If it crashes, all mounts stall until launchd restarts it, and every
-  appex needs reconnect logic and a timeout. The 047 actor moves into
-  the helper, which now orders commits across domains, per source.
-
-yes. these are all good benefits.
-
-**Does the helper have different sandboxing constraints?**
-- Sandboxed, it has the same kinds of entitlements as the appex. It
-  isn't bound by the extension lifecycle and memory limits, and that's
-  the real gain: long uploads, background maintenance, and staying alive
-  between fileproviderd's calls.
+- For a Mac App Store build the writer must be sandboxed. The Developer
+  ID build doesn't strictly require it (118's `sbpl` exception is already
+  Developer ID only), but staying sandboxed keeps the store open.
+- It has its own entitlements: the App Group
+  (`L3UL39T9CD.org.liqui.kopiabrowser`), `network.client`, and
+  `keychain-access-groups`. With the same team ID it reads the repo
+  credential from iCloud Keychain itself (095), so the secret never
+  crosses the IPC channel.
+- It isn't bound by the extension lifecycle or extension memory limits.
+  Uploads, maintenance and the 047 actor can outlive any one appex.
 - Unsandboxed (Developer ID only) it could reach files outside its
-  containers. Nothing in kopiabrowser needs that today. Note it as an
-  option, not a reason to do it.
-- One thing it might *lose* (*unverified*): whether a non-extension
-  process can call `NSFileProviderManager(for:)`
-  `signalEnumerator`/`reimportItems` for a domain. The main app can. If
-  the helper can't, it has to ask the owning appex, or the app, to
-  signal. That matters for the next point.
+  containers. Nothing needs that today.
 
-**Does it let Put Back cross slice boundaries without materializing?**
+### The write path: correcting the 2026-11-05 draft
 
-I think you are using "slice" to mean "subdomain".  If you are, don't. rewrite
-this document to use subdomain when you mean "a subtree of the global filetree
-provided by a single appex"
+> **User:** confirm please: the appex opens the file that needs to be
+> included in the snapshot; the appex sends the fd for that file to the
+> helper; the writer provides the fd to kopia; the snapshot builder will
+> discover some set of virtual shallow records and open fd; the problem
+> is how many fd macos permits to be open?; it requires modifying the
+> kopia api surface?
 
-Mostly yes:
-- One process holds every slice's store for a source. A Put Back from a
-  snapshot that lands in another slice can then be a `Store.Graft` into
-  that slice's store (069), followed by one commit, with no content
-  copied through Finder.
-- It still has to make the target domain's fileproviderd re-enumerate
-  (the signal question above).
+The draft was wrong to propose fd passing. It missed how the write path
+already works:
+- **Today, at write time, not at commit time:** on `createItem` /
+  `modifyItem`, Swift passes Go the path of FileProvider's temporary file.
+  Go copies it into the subdomain's delta area,
+  `<group container>/domains/<id>/store/delta/<item>.<gen>`
+  (`store.writeContent`, `io.Copy` + fsync), before acknowledging. The
+  temp file isn't needed after that.
+- **At commit:** `BuildOverlay` hard-links each dirty item's delta file
+  into a staging dir (`overlay.freezeContent`). The overlay presents the
+  tree to kopia through kopia's own `fs.Entry` / `fs.Directory`
+  interfaces. Clean items are "virtual shallow" entries: a DirEntry with
+  an ObjectID that kopia reuses without opening anything
+  (`HasDirEntryOrNil`, design.md §2). kopia's uploader opens dirty files
+  by path, lazily, a few at a time (its upload parallelism), and closes
+  each after hashing.
 
-confirm: there is 1 fileprovidered per kopia repo?
-so helper can forward requests from finder extension to the target appex process
-make a note to 064 which already captures the need for this and presupposes the
-implementation of a central broker. the helper process can do this.
+So, point by point:
+1. The appex doesn't hold the file open. It copies the file into the
+   group container right away.
+2. With a writer: the appex places the content in the group container
+   (see clonefile below) and sends the writer a path. No fd passing.
+3. kopia gets paths through the overlay, as now.
+4. Clean records open nothing. Only dirty files are opened, during
+   upload, a few at a time.
+5. fd limits aren't a problem in this design. They would be if we held
+   one fd per dirty file across a debounce window: the default soft limit
+   for a launchd-started process is 256, raisable with `setrlimit` up to
+   `kern.maxfilesperproc`.
+6. No change to kopia's API. The overlay already implements kopia's
+   interfaces.
 
-- 061's file-rooted Put Back rules still apply.
+### clonefile instead of copying
 
-don't understand.
+> **User:** why not have the appex clone(2) the files into a directory
+> that the sandbox-ed helper can read from? and the helper can simply
+> remove the clone(2) files when they are in the snapshotted
 
-**macOS and iOS diverge.**
-- iOS has no login items or launch agents. A third-party extension
-  can't run or reach a shared long-running helper, so iOS keeps the
-  in-process c-archive.
-- Your proposal, *a future iOS build supports only one r/w subpath
-  domain per source at a time*, removes the race there, because there's
-  only one writer per device.
-- Keep the Go session layer behind one interface with two transports:
-  in-process (cgo, iOS) and socket (macOS helper). The JSON protocol is
-  the same in both, so the provider code is shared.
+Yes, that's better. On macOS the call is `clonefile(2)` (`clone(2)` is
+the Linux process call). It makes a copy-on-write clone in O(1) on APFS,
+so a later change to FileProvider's temp file can't affect it.
+- The appex clones the temp file into the delta area. The writer reads
+  it at commit, and deletes it after the commit, as
+  `store.CommitSnapshot` already does for delta content today.
+- It needs source and destination on the same APFS volume. Check where
+  fileproviderd puts the temp file, and fall back to a copy when the
+  clone fails (`EXDEV`, `ENOTSUP`).
+- It's worth doing even without the writer: today's `io.Copy` in
+  `writeContent` could be a clone with copy fallback. That would be a
+  separate small issue; it isn't filed.
 
-**What this means for 124.**
-- One writer is a big architecture change: a new target, `SMAppService`
-  registration and approval UI, an fd-passing write path, reconnect
-  logic, and an update to design.md Q1, which chose (a) c-archive over
-  (b) helper and called the helper "awkward under appex
-  sandbox/lifecycle rules".
-- It fixes the one-Mac race by construction. It doesn't fix multi-Mac.
+### Reads (fetchContents) and the "extra copy"
 
-why do you bring up multiple clients when rebase already has to do this? argument:
+> **User:** explain why is there an extra copy?
 
-- client 1 writes a snapshot to the domain. this takes the domain's topmost snapshot from s1 to s2.
-- client 2 has a r/w top against s1 with deltas
-- client 2 needs to ask repo if domain's topmost snapshot has changed before writing its s2' against s1?
+Today Go runs inside the appex, so `kfp_read` decrypts straight into the
+Swift buffer: one copy, kopia → buffer. Swift then writes the buffer to
+the file it returns to fileproviderd (`DomainSession.read`, 4 MB chunks).
+Over a socket, each chunk goes writer → kernel socket buffer → appex,
+which is one more copy and a pair of syscalls per chunk. That's the
+extra copy.
 
-isn't this 034? confirm this.
+It can be avoided entirely. fetchContents has to produce a file anyway,
+so the writer writes the content straight into a file in the group
+container (the prefetch cache's sparse file already lives there,
+prompts/018). The appex clones or hands over that file. No bulk bytes
+cross the socket, and the IPC only carries "file X range Y is ready".
 
-also create another issue to simplify rebase. our implementation can better
-leverage the write-once property of kopia to simplify how we address multiple
-clients.
+### Transport: unix socket or Mach XPC
 
-- Suggested split:
-  - **124 keeps Task 1** (the hook test plus the VM trial), which is
-    needed either way.
-  - Then pick one:
-    - **(i)** Ship Tasks 2+3 now (lock plus re-check; small, can be
-      thrown away later).
-    - **(ii)** Treat the risk as paused, since every host domain is
-      unmounted, and go straight to one writer.
-  - **New issue** for the one-writer process: verify the four
-    *unverified* points with a throwaway prototype first (group-container
-    socket, `SMAppService.agent` launch-on-connect, fd passing of a
-    FileProvider temp file, `signalEnumerator` from the helper), then
-    the design.md Q1 revision.
-- **Decide:** (i) or (ii); whether to file the one-writer issue; whether
-  multi-Mac slices of one source are in scope (Task 4/5).
+> **User:** why is sun_path limited to 104 bytes? why is this not the
+> standard unix maximum path value?
+
+`bind(2)` and `connect(2)` take the socket address as a fixed-size
+`struct sockaddr`, copied into the kernel by value, not as a path string
+the kernel looks up the way `open(2)` does. BSD's `sockaddr_un` is
+`sun_len` (1 byte) + `sun_family` (1 byte) + `sun_path[104]` = 106 bytes,
+a size dating from 4.2BSD, when a socket address had to fit in a small
+kernel buffer (an mbuf). Linux uses 108. `PATH_MAX` (1024) applies to
+path lookup, not to this struct. The usual workaround is to bind a short
+*relative* path after `chdir` into the directory. Go's `net.Listen("unix",
+"w.sock")` does that relative to the working directory.
+
+> **User:** if there is a compelling advantage to using Mach XPC, cgo
+> would be acceptable.
+
+There is, so the recommendation is Mach XPC through libxpc's C API from
+cgo, with the same JSON messages:
+- **Launch on demand.** An `SMAppService.agent` with `MachServices` is
+  started by launchd on the first connection and can exit when idle. A
+  socket in the group container needs the writer already running, or a
+  launchd `Sockets` entry whose use from `SMAppService` isn't verified.
+- **Peer identity.** `xpc_connection_set_peer_code_signing_requirement`
+  makes the kernel and launchd check that the peer is signed by our team.
+  A socket file in the group container can be opened by any unsandboxed
+  process of the user, so the writer would have to check the peer itself
+  (`LOCAL_PEERTOKEN` + `SecCode`, also cgo).
+- **Lifecycle.** XPC reports peer death and interruption, and can pass
+  fds and file handles when needed.
+- **Naming.** Sandboxed processes may look up Mach names that start with
+  their App Group ID, e.g. `L3UL39T9CD.org.liqui.kopiabrowser.writer`.
+  *Unverified for an appex talking to an agent; the prototype checks it.*
+
+The unix socket stays the fallback. It's pure Go, and 064 verified
+cross-process unix sockets with mangos (unsandboxed).
+
+### Pure-Go writer
+
+The FFI maps onto messages directly: `kfp_call` is already JSON in and
+out (`gokopiafp/ffi/ffi.go`), the event callback becomes messages the
+writer pushes, and `kfp_read` becomes "fill file X range Y" (above).
+`session.Manager` runs unchanged behind a listener in a `cmd/kopiafpd`.
+The bigger change is Swift: `CKopiaFP` becomes an XPC client behind the
+same Swift API, so the provider code barely changes.
+
+> **User:** yes. these are all good benefits.
+
+The benefits: no Go runtime inside a memory-limited appex. One repo
+connection and index cache per kTLD instead of two handles per
+subdomain (design.md §8). Uploads survive appex termination. The 047
+actor orders commits across subdomains.
+
+The costs: the writer is a single point of failure for all r/w mounts.
+If it dies, they stall (or drop to r/o) until launchd restarts it, so
+every appex needs reconnect and timeout logic. design.md Q1 also has to
+be revisited: it chose the in-process c-archive over a helper and called
+the helper "awkward under appex sandbox/lifecycle rules".
+
+### macOS and iOS diverge
+
+iOS has no launch agents or login items, and a third-party extension
+can't reach a shared helper, so iOS keeps the in-process c-archive. The
+proposal stands: a future iOS build supports only one r/w subdomain per
+kTLD at a time, so it has one writer per device by construction. Keep
+the Go session layer behind one interface with two transports,
+in-process (cgo, iOS) and XPC (macOS writer), sharing the JSON protocol.
+
+### B tasks
+
+1. Throwaway prototype, outside the product targets, checking:
+   - an `SMAppService.agent` with a `MachServices` name in the App Group
+     prefix, launched on demand by a sandboxed Provider.appex connecting
+     to it;
+   - the peer code-signing requirement accepting our appex and refusing
+     an unsigned process;
+   - `clonefile` from a FileProvider temp file into the group container
+     (same volume? `EXDEV`?);
+   - `NSFileProviderManager(for:)` `signalEnumerator` called from the
+     writer (needed by C);
+   - a cgo libxpc listener in a Go binary with JSON round trips;
+   - fallback: a unix socket in the group container from both sandboxes.
+2. Record the results here, then decide with the user whether to build
+   it. Building it is its own issue, with a design.md Q1 revision.
+3. Re-run A1 and A2 against it.
+
+## Action C: cross-subdomain copies without materializing (updates 064)
+
+> **User:** I think you are using "slice" to mean "subdomain"... the
+> helper can forward requests from finder extension to the target appex
+> process. make a note to 064 which already captures the need for this
+> and presupposes the implementation of a central broker.
+
+- **Today** ([[064-cross-domain-putback-separate-processes-per-domain]],
+  done): Put Back from a r/o pinned subdomain into a r/w subdomain grafts
+  by reference, with no re-upload. The pinned subdomain's appex reaches
+  the r/w subdomain's appex extension-to-extension through
+  `NSFileProviderManager.getService(named:for:)` (`NSFileProviderServicing`,
+  064 direction 7) and the app-owned mount table (`DomainConfig`).
+- **With the writer:** the writer holds every r/w subdomain's store, so a
+  graft from any snapshot into any r/w subdomain is a `Store.Graft`
+  ([[069-putback-graft-bypasses-modified-tracking]]) inside one process,
+  followed by one commit. It works across kTLDs too: they share one repo,
+  and objects are content-addressed. The writer then signals the target
+  FP domain (`signalEnumerator`, prototype item B1) so fileproviderd
+  re-enumerates it.
+- **What it doesn't change:** a plain Finder drag between two subdomains
+  still goes through fileproviderd as a read from one and a `createItem`
+  in the other, so it materializes. A non-materializing copy needs an
+  explicit action (Put Back, or a new "Copy into…" Finder action) routed
+  to the writer.
+- 064 gets a note: its direction 7 works today; the writer would replace
+  it with an in-process graft and become the central broker 064's other
+  directions (5 and 6) had to build.
+
+> **User:** (on "061's file-rooted Put Back rules still apply") don't
+> understand.
+
+That line was noise, so it's dropped. It referred to
+[[061-single-file-source-put-back-workaround]]: a kTLD whose root is a
+single file has no directory to graft into, so Put Back there takes a
+different path. That's a detail of C's implementation, not a design
+constraint.
+
+### C tasks
+
+1. Done in this pass: the note in 064.
+2. After B is decided: an issue for writer-brokered grafts and a "Copy
+   into…" action, which replaces 064 direction 7.
 
 ## Acceptance criteria
 
-- The Task 1 test exists, failed before the fix, and passes after it,
-  under `go test -race`.
-- Two slices committing with overlapping windows produce a latest manifest
-  containing both slices' edits, and neither mount reverts its own edit on
-  the next rebase.
-- No regression in `TestSubpathSlicesShareOneLineage` or the 047/092
-  tests; `cmd/actionaudit` clean on a live two-slice run (runbook §9 makes
-  it mandatory for write-path / snapshot changes).
-- design.md and runbook updated.
+- **A:** the A1 test exists, fails before the fix and passes after, under
+  `go test -race`. A2 runs M rounds on the 127 server: losses before the
+  fix, zero after, and no mount reverts its own edit.
+  `TestSubpathSlicesShareOneLineage` and the 047/092 tests still pass.
+  `cmd/actionaudit` clean on the live A2 run.
+- **B:** prototype results recorded in B, and a build/no-build decision
+  with the user.
+- **C:** 064 note written; a follow-up issue filed once B is decided.
+- design.md and the runbook updated for whatever fix lands.
 
 ## Notes
 
-- Live state, 2026-11-05 (stale: the user unmounted every host domain later that day): several subpath slices were mounted on the host.
-  Until this is fixed, overlapping commits in two slices of one source
-  (e.g. a build touching both within one debounce window) can lose edits
-  from the current tree. They stay recoverable from the earlier snapshot
-  until retention removes it.
+- Live state: no host subdomains are mounted (unmounted by the user
+  2026-11-05). When they're re-added, overlapping commits in two r/w
+  subdomains of one kTLD can lose edits from the latest snapshot. Those
+  edits stay recoverable from the earlier snapshot until retention
+  removes it.
 - Before trusting that a live loss already happened, check with
-  `cmd/actionaudit` and `kopia snapshot list` (read-only); never touch the
-  production repo to reproduce this. The live check belongs in the VM
+  `cmd/actionaudit` and `kopia snapshot list` (read-only). Never touch the
+  production repo to reproduce this; live checks belong in the VM
   ([[123-vm-test-tooling]]).
-- Related but separate: [[075-ui-mount-state-stale-when-backing-snapshot-removed]]
-  item 3 (a slice whose subpath was deleted in the latest snapshot).
-
-
-Rewrite this to adjust for:
-
-1. standardize nomenclature for domains, subdomains etc. update design.md based on nomenclature section below
-2. let me review the updated design.md
-3. update the language in this document to use the agreed upon words
-4. divide this into actions:
-	- testing
-	- one writer prototype
-	- on writer leveraging for cross (sub)domain non-materializing copies. (i.e. update 064)
-
-And create issue for simplifying rebase
-
-# Nomenclature
-
-- There is a single kopia repository aka repo
-- Inside the repo, there are many kopia top level domains. abbreviated this *kTLD*
-- Example from `kopia snapshot list`: `rjkroege@adaskin:/a` and `rjkroege@adaskin:/Users/rjkroege/wrks/bahhumbug' are both kTLD
-- in each kTLD, there can be many r/o snapshots
-- each kTLD has a *mutable top* which becomes a snapshot when a commit happens
-- each KopiaBrowser UI mount action creates either mount of the whole kTLD or many kTLD/subpaths.
-- the mutable mounted kTLD and kTLD/subpaths must be disjoint. 
-- when a kTLD/subpath is mounted, this receives its own appex process and is a *subdomain*
-- there can be any number of r/o mounts. there is no need to enforce the disjoint property on r/o mounts.
+- Open question from the 2026-11-05 draft, not yet answered by the user:
+  ship the small lock (old Task 2) as an interim fix before the writer?
+  Recommendation: no. The risk is paused while the host has no
+  subdomains, and the lock would be thrown away once the writer lands.
+- [[125-restore-domain-refused-beside-live-mount]]: 091's
+  `canMountSubpath` wrongly refuses r/o pinned subdomains beside a live
+  mount of the same kTLD. Only r/w subdomains share the mutable top and
+  need disjointness (design.md §0).
+- Related: [[075-ui-mount-state-stale-when-backing-snapshot-removed]] item 3
+  (a subdomain whose subpath was deleted in the latest snapshot).

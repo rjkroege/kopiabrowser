@@ -5,10 +5,38 @@ Status: **all design questions resolved** (Q1–Q12; see the
 prompts P0–P8 at the end are ready to execute. One interpretation to veto:
 Q11's "macOS 25" is recorded as **macOS 26 "Tahoe"** (Apple skipped 16–25).
 
+## 0. Nomenclature
+
+These words have one meaning each, here and in every `prompts/` doc.
+Code identifiers keep their historical names (`source`, `domainID`,
+`DomainConfig`, `subpath`); the third column maps them.
+
+| Term | Meaning | In code / kopia |
+|------|---------|-----------------|
+| **repo** | The single kopia repository the app is attached to. | `repo.Repository`, `Repo` |
+| **kTLD** (kopia top-level domain) | One snapshot source inside the repo, e.g. `rjkroege@adaskin:/a` or `rjkroege@adaskin:/Users/rjkroege/wrks/bahhumbug` in `kopia snapshot list`. A repo holds many kTLDs. | kopia *source*; `source` parameter, `snapshot.SourceInfo` |
+| **snapshot** | One immutable (r/o) manifest of a kTLD. A kTLD has many. | `snapshot.Manifest`, manifest ID |
+| **mutable top** | Per kTLD: its latest snapshot plus the local edits not yet committed. It becomes a new snapshot when a **commit** happens. | store `baseManifest` + dirty records; `CreateSnapshot` |
+| **commit** | Turning a mutable top into a new snapshot of its kTLD. | `snapshot.create`, debounce, `CreateSnapshot` |
+| **mount** | One KopiaBrowser UI mount action. It mounts either the whole kTLD or one kTLD/subpath, r/w or r/o. | add-domain in the app |
+| **subdomain** | The subtree of the repo's file tree that one Provider.appex process provides: what one mount produces. Each subdomain is one `NSFileProviderDomain` and runs in its own appex process. A kTLD/subpath mount is a subdomain; a whole-kTLD mount is the subdomain whose subpath is the kTLD root. | `NSFileProviderDomain`, domain ID, `DomainConfig` entry, `subpath` meta (empty = whole kTLD) |
+| **r/w subdomain** | A subdomain that edits its kTLD's mutable top and commits. | read-write domain |
+| **r/o subdomain** | A subdomain that never commits: read-only mode, or pinned to one snapshot ("Restore from…", prompts/054). | `readOnly`, pinned manifest |
+
+Rules:
+- The r/w subdomains of one kTLD must be **disjoint**: no two may overlap,
+  and a whole-kTLD r/w mount excludes every other r/w mount of that kTLD
+  (prompts/091). They all edit **one** mutable top and commit into one
+  shared snapshot lineage.
+- r/o subdomains are unrestricted: any number, overlapping anything.
+- "FP domain" means Apple's `NSFileProviderDomain` object when the API
+  itself is the point. Avoid bare "domain" (ambiguous between kTLD and
+  subdomain), "source" in prose (say kTLD), and "slice" (say subdomain).
+
 ## 1. Goal
 
-- A macOS app + FileProvider extension that mounts a Kopia snapshot source as a
-  location in Finder.
+- A macOS app + FileProvider extension that mounts a kTLD (or a subpath
+  of one) from a kopia repo as a location in Finder.
 - Files are materialized ("reified") on demand from the Kopia repository.
 - Local edits are captured and turned into new Kopia snapshots, cheaply, by
   reusing Kopia's shallow-restore machinery so unchanged files are never re-hashed.
@@ -27,7 +55,7 @@ These are verified against the code in this repo and shape the design:
   (`Extension/Extension.swift`): the contract is `item(for:)`, `fetchContents(for:)`,
   `createItem(basedOn:)`, `modifyItem(_:)`, `deleteItem(identifier:)`,
   `enumerator(for:request:)`, plus enumerators with sync anchors
-  (`Extension/Enumerator.swift`). It is layered as: macOS app (domain management) →
+  (`Extension/Enumerator.swift`). It is layered as: macOS app (FP domain management) →
   `Extension.framework` (logic, unit-testable) → `Provider` appex stub → talks to
   a toy HTTP `Server`. We replace the `Server`/`DomainService` layer with calls
   into a Go library.
@@ -139,10 +167,10 @@ each maps 1:1 to a caller):
 | Op | Caller (Swift side) |
 |----|---------------------|
 | `repo.connect` | app UI: create config from storage params (filesystem/Storj) + password |
-| `repo.open` → repo handle | extension init (carries per-domain options, e.g. read-only mode, Q8) |
+| `repo.open` → repo handle | extension init (carries per-subdomain options, e.g. read-only mode, Q8) |
 | `repo.poll` | Finder "Fetch now" custom action + app Refresh button (Q4) |
 | `repo.close` | extension `invalidate()` |
-| `snapshot.latest` | domain bring-up; app status UI |
+| `snapshot.latest` | subdomain bring-up; app status UI |
 | `snapshot.list` | app UI (and later `.snapshots/` history, Q3) |
 | `item.get` | `item(for:)` |
 | `dir.enumerate` (containerID, pageToken) | `enumerateItems(for:startingAt:)` |
@@ -163,10 +191,21 @@ Go structs), so the fine-grained ABI was rejected.
 
 
 
-## 4. Domain and data model
+## 4. Subdomain and data model
 
-- One `NSFileProviderDomain` ↔ one *(repository, snapshot source)* pair.
-- **Item identifier** = stable identifier for a path-in-source. Two candidates:
+- One subdomain = one `NSFileProviderDomain` = one Provider.appex process
+  ↔ one *(repo, kTLD, subpath)* triple; an empty subpath is the whole
+  kTLD (§0). The original design had only whole-kTLD subdomains;
+  subpath subdomains came with prompts/091.
+- **One mutable top per kTLD, shared by its r/w subdomains.** Each r/w
+  subdomain keeps its own store for its own subtree. A commit from a
+  subpath subdomain splices its subtree into the kTLD's current latest
+  tree and saves the whole tree as the next snapshot, so every
+  subdomain of the kTLD sees one lineage (prompts/091, 092). Commits from
+  different subdomains are not ordered against each other, so
+  overlapping commits can drop one subdomain's edits from the latest
+  snapshot (prompts/124, open).
+- **Item identifier** = stable identifier for a path-in-kTLD. Two candidates:
   - **(a) DirEntry ObjectID:** content-derived; changes on every edit → breaks
     FileProvider's requirement that an item's identifier be stable across
     content changes. **Not usable alone.**
@@ -183,15 +222,15 @@ Go structs), so the fine-grained ABI was rejected.
   (+ a local delta-generation counter). A new snapshot (made by us or by another
   kopia client) ⇒ new anchor ⇒ system re-enumerates changes.
 
-### Q3 — Which snapshot does a domain show? *(resolved)*
+### Q3 — Which snapshot does a subdomain show? *(resolved)*
 
-- The domain root is the **"mutable top"**: the most recent snapshot of the
-  source plus local not-yet-snapshotted modifications.
+- A r/w subdomain shows its part of the kTLD's **mutable top** (§0): the
+  most recent snapshot of the kTLD plus local not-yet-committed edits.
   - **Fast-forward on refresh (followup):** the mutable top is hydrated once at
     open, so a snapshot created by *another* kopia client does not automatically
     show its new/changed/deleted files in the live view — only under
     `.snapshots/`. On every working-set refresh, `gokopiafp.Rebase`
-    (`session.rebaseToLatest`) advances the mutable top onto the source's latest
+    (`session.rebaseToLatest`) advances the mutable top onto the kTLD's latest
     snapshot when it has moved past our base: clean records advance to the new
     base, new external children register, vanished clean records are forgotten,
     and local dirty edits are kept (last-writer-wins, with a `conflict.detected`
@@ -201,8 +240,8 @@ Go structs), so the fine-grained ABI was rejected.
     content-addressed, so an unchanged directory ObjectID prunes its whole
     subtree. This completes the external-change detection deferred at P6.
 - **`.snapshots/<timestamp>/` is a requirement** (not deferred): a virtual,
-  strictly read-only directory under the domain root exposing every retained
-  historical snapshot of the source.
+  strictly read-only directory under the subdomain root exposing every
+  retained historical snapshot of the kTLD.
   - Folder names: UTC RFC3339 of the manifest start time, with a manifest-ID
     suffix on the rare timestamp collision.
   - Every new snapshot — whether made by us from local deltas or externally by
@@ -222,10 +261,10 @@ Go structs), so the fine-grained ABI was rejected.
 ### Q4 — Polling cadence for external changes *(resolved)*
 
 - Kopia repos have no change-notification channel. Poll the manifest list every
-  **15 minutes** while the domain is active (5 min judged too chatty), plus
+  **15 minutes** while the subdomain is active (5 min judged too chatty), plus
   opportunistically on `enumerateChanges`.
 - **"Fetch now" affordance in Finder** for the impatient: a FileProvider custom
-  action on the domain (pattern in fruitbasket's `Extension+CustomAction.swift`)
+  action on the subdomain (pattern in fruitbasket's `Extension+CustomAction.swift`)
   that triggers an immediate `repo.poll` and signals the enumerators. Mirrored
   by a Refresh button in the app UI.
 
@@ -242,7 +281,7 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
 - **But the *idea* survives fully**, because a `.kopia-entry` is just DirEntry
   JSON and the uploader hook (`HasDirEntryOrNil`) doesn't care where the JSON
   lives:
-  - The extension keeps a **metadata store** (bbolt, in the domain's App Group
+  - The extension keeps a **metadata store** (bbolt, in the subdomain's App Group
     container — design in §5.1) mapping itemID → (parentID, name, DirEntry
     JSON, dirty-flag, local content location if modified).
   - This store *is* the "backing tree" — a virtual shallow restore. Enumeration
@@ -372,7 +411,7 @@ durable work asynchronously.**
   sweeps entries the batch covered.
 - **Crash safety / reconciliation**: dirty *content* is always placed in the
   delta content area (named `itemID.generation`) **before** the queue append,
-  so the KV store may lag but never leads. On domain start, a reconcile pass
+  so the KV store may lag but never leads. On subdomain start, a reconcile pass
   scans the delta area and re-marks as dirty any content file the store doesn't
   know about. Worst case after a crash: re-upload of a few already-written
   files — never data loss.
@@ -451,8 +490,8 @@ reads/writes — **never** across a kopia call. The write path stages delta cont
 the upload overlay reads the store through ordinary `Get`/`ChildrenOf` calls that
 each lock and unlock, so a minutes-long `Upload` never blocks FileProvider-facing
 store access. The only long-held lock is bbolt's OS **file** lock, held for the
-domain's lifetime — which is why external inspection (`kvdump`) can't open a live
-domain's store, but is not on any request path.
+subdomain's lifetime — which is why external inspection (`kvdump`) can't open a live
+subdomain's store, but is not on any request path.
 
 ## 6. Read path (browse + reify)
 
@@ -512,42 +551,47 @@ domain's store, but is not on any request path.
     An upload can block on a stalled repo backend, and the close-time flush waits
     for it; `close()` therefore cancels that context after a grace period
     (`snapshotCloseGrace`) so teardown always returns instead of hanging (a
-    wedged upload previously left a zombie extension holding the domain).
+    wedged upload previously left a zombie extension holding the subdomain).
     Abandoning a slow quit-time flush is safe: dirty content is durable in the
     delta area and re-snapshotted on the next open. Frozen content is hard-linked
     into a per-snapshot `staging/` dir; a run killed mid-upload leaves that dir
     behind, so it is swept at the next open (`SweepStaging`).
 - **Q7 *(resolved)* — snapshot cadence**: debounce accepted — snapshot when the
   tree has been quiet for 30 s, max-latency cap 5 min, plus
-  snapshot-on-domain-idle/app-quit; tunables in the app UI. **Requirement:
+  snapshot-on-subdomain-idle/app-quit; tunables in the app UI. **Requirement:
   statistics logging** around every snapshot push (and the rest of the
   pipeline) — designed in §9.1 — both for offline analysis during development
   and to feed a later-stage UI summary.
-- **Q8 *(resolved)* — conflicts**: last-writer-wins for v1 — we snapshot our
+- **Q8 *(resolved)* — conflicts**: last-writer-wins for v1 — we commit our
   overlay against *our* base; kopia's snapshot history keeps both lineages, no
-  data is lost, Finder shows our version. Additional requirements:
+  data is lost, Finder shows our version. The writer that loses is another
+  repo client (another Mac or the kopia CLI) committing the same kTLD; the
+  losing writer's edits stay in its own snapshot but leave the latest tree.
+  Replacing LWW with rebase-before-commit is prompts/126 (open). Two r/w
+  subdomains of one kTLD on one Mac are the same race on one machine
+  (prompts/124). Additional requirements:
   - **Conflict notices surfaced to the UI**: when a poll detects an external
     snapshot while dirty items exist, Go emits a `conflict.detected` event
     (Q2 callback) → app UI notice; also recorded in the statistics log.
-  - **Read-only mode**: per-domain toggle in the app UI, passed as an option on
+  - **Read-only mode**: per-subdomain toggle in the app UI, passed as an option on
     `repo.open`; Go rejects all mutating ops and Swift advertises read-only
     capabilities. (Useful generally, and the safe answer for
-    browse-only/media-archive domains.)
+    browse-only/media-archive subdomains.)
   - **Test framework requirement**: conflict detection and LWW behavior must be
     verified under *asynchronous mutation* — a harness that mutates the repo
     via the kopia CLI concurrently with dirty local state (P8).
-  - **Source gone (prompts/075, decided 2026-11-05)**: when every snapshot of
-    a live read-write domain's source has been deleted, the mount keeps
-    committing, and its next snapshot recreates the source from the mount's
+  - **kTLD gone (prompts/075, decided 2026-11-05)**: when every snapshot of
+    a live r/w subdomain's kTLD has been deleted, the mount keeps
+    committing, and its next snapshot recreates the kTLD from the mount's
     tree (the mount is the backup; edits are never held back). The new
     snapshot's lineage-parent tag names the deleted manifest. The app lists
-    the domain as unavailable until then. Retention and maintenance removing
-    snapshots is a normal event, so a pinned or live domain without its
+    the subdomain as unavailable until then. Retention and maintenance removing
+    snapshots is a normal event, so a pinned or live subdomain without its
     backing content is a state the app shows with a Remove action, not an
     error.
     Once maintenance has collected the deleted snapshots' contents, no
     commit can succeed (unchanged files point at collected objects), so
-    the domain's commits are blocked instead of retried (decided
+    the subdomain's commits are blocked instead of retried (decided
     2026-11-05, prompts/075 E2); only files already on the Mac survive.
   - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
 - **Q9 *(resolved)* — feature cut**:
@@ -556,8 +600,8 @@ domain's store, but is not on any request path.
     (updated by [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]],
     which removed the `.snapshots/<ts>/` subtree entirely): "Restore from…"
     mounts the snapshot from before the deletion as its own separate,
-    ephemeral, read-only domain; copy the file out, or use "Put Back" to graft
-    it into the live domain by reference (no re-upload).
+    ephemeral r/o subdomain; copy the file out, or use "Put Back" to graft
+    it into the live r/w subdomain by reference (no re-upload).
   - Finder decorations deferred; custom actions limited to the one "Fetch now"
     action required by Q4.
   - **Finder tags (prompts/112):** tags are part of the item's metadata (Q5)
@@ -591,7 +635,7 @@ domain's store, but is not on any request path.
   conditions a cache would exist to help with. Any new cache aimed at
   cutting request latency or repo round trips must persist to the App
   Group container (alongside the existing `kopia/` config+cache,
-  `credentials/`, and each domain's `store/` directory), not assume
+  `credentials/`, and each subdomain's `store/` directory), not assume
   in-process memory survives between requests. `dir.enumerate`'s existing
   cache ([[005-dir-enumerate-cache]]) already follows this by accident of
   design: its `EnumeratedObjectID` marker lives in `store.bbolt` (on disk,
@@ -618,7 +662,7 @@ domain's store, but is not on any request path.
     the cost of a new device is predictable. Operational detail: runbook §8.1.
 - Storj: supported via the fork's Storj storage backend;
   connection params entered in the app UI, stored in kopia config as usual.
-- Concurrency: **two** `repo.Repository` handles per domain inside the extension
+- Concurrency: **two** `repo.Repository` handles per subdomain inside the extension
   process — one for reads (reification, enumeration, history, polling) and one
   for snapshot uploads — so a minutes-long upload doesn't contend with content
   reification (perf-improvement #3). kopia's own locking handles multi-client
@@ -641,7 +685,7 @@ domain's store, but is not on any request path.
   - sync: poll results (new/removed manifests), conflicts detected.
 - Two consumers, both designed in from the start:
   1. **Offline analysis** (for us, now): events appended as JSON-lines to
-     `stats/events.ndjson` in the domain's App Group container, size-rotated —
+     `stats/events.ndjson` in the subdomain's App Group container, size-rotated —
      `jq`-friendly; viewer script in `runbook.md`.
   2. **UI summary** (later stage): a `stats.get` op over `kfp_call` returns the
      current aggregate snapshot for an app-UI dashboard; the op ships in v1
@@ -651,7 +695,7 @@ domain's store, but is not on any request path.
 
 - `runbook.md` at the repo root documents the operational surface: how to view
   extension logs, inspect the App Group container, dump the bbolt store and
-  write queue, read the stats log, and reset a domain. Script tooling lives in
+  write queue, read the stats log, and reset a subdomain. Script tooling lives in
   `tools/` (e.g. `tools/kvdump.go`, `tools/logs.sh`, `tools/container.sh`).
 - Every implementation prompt that adds a log, store, or tool must update
   `runbook.md` in the same change (stipulated in the §11 preamble).
@@ -664,7 +708,7 @@ domain's store, but is not on any request path.
     tree (nested dirs, small/large files, symlink, unicode names), takes 2–3
     snapshots with distinct edits between them.
   - Used by: Go unit tests (`gokopiafp`), FFI smoke tests, and manual extension
-    debugging (point a domain at it — no Storj needed for dev).
+    debugging (point a subdomain at it — no Storj needed for dev).
 - Go layer: standard `go test` against the test repo; this is where most logic
   (tree walk, overlay, snapshot short-circuit) is verified. Assert the
   short-circuit works by checking upload stats (0 hashed bytes for clean trees).
@@ -689,8 +733,8 @@ domain's store, but is not on any request path.
 | Q5 | Item metadata (xattrs, tags, mode) | **Revised** (prompts/112): round-trips through kopia via the fork's `DirEntry.Attributes`; store stays the sole source of truth; limits in §5 |
 | Q6 | Partial/ranged fetch | **Resolved**: required in v1 (media-archive use case) |
 | Q7 | Snapshot debounce policy | **Resolved**: 30 s quiet / 5 min cap; statistics logging required (§9.1) |
-| Q8 | Conflict handling | **Resolved**: LWW + UI conflict notices + per-domain read-only mode + async-mutation test framework |
-| Q9 | Feature cut | **Resolved**: no trash (recover via "Restore from…" a pinned-manifest domain, [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] — superseded the original `.snapshots/` recovery story); Finder tags round-trip as item metadata (Q5, prompts/112); thumbnails are documented follow-on work |
+| Q8 | Conflict handling | **Resolved**: LWW + UI conflict notices + per-subdomain read-only mode + async-mutation test framework |
+| Q9 | Feature cut | **Resolved**: no trash (recover via "Restore from…" a pinned-manifest r/o subdomain, [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] — superseded the original `.snapshots/` recovery story); Finder tags round-trip as item metadata (Q5, prompts/112); thumbnails are documented follow-on work |
 | Q10 | Appex network/proxy | **Resolved**: standard Go networking suffices |
 | Q11 | Deployment target and arch | **Resolved**: **arm64 only**; deployment target **macOS 26 "Tahoe" and later** (stated as "macOS 25+" — Apple's numbering jumped 15→26 for the 2025 release; flag if macOS 15 Sequoia was meant). Comfortably above the 12.3 partial-fetch floor |
 | Q12 | Kopia changes | **Revised** (prompts/112): kopia is the fork `github.com/rjkroege/kopia` used as a module, so kopia changes are possible — they land in the fork repo and this repo moves the pin. Still prefer solving in `gokopiafp`; **a kopia change is proposed and discussed with the user before it is made**, never done unilaterally |
@@ -782,12 +826,12 @@ Common preamble to prepend to every prompt:
   universal handling anywhere in the build.
 - App Group container; entitlements per fruitbasket's (network client for the
   extension); app UI: connect-to-repo form (config path or Storj params +
-  password → Keychain), add/remove domain buttons, per-domain read-only
+  password → Keychain), add/remove subdomain buttons, per-subdomain read-only
   checkbox (Q8), Refresh and "Snapshot now" buttons (wired in later prompts).
 - Link `libkopiafp.a`; Swift `KopiaFFI` wrapper class over the C calls with
   Codable request/response structs; a build phase (or documented `make` step)
   producing the archive before Xcode builds.
-- Acceptance: app builds, launches, can add a domain that appears in Finder
+- Acceptance: app builds, launches, can add a subdomain that appears in Finder
   (extension may still return an empty root).
 
 ### P5 — Read-only browsing in the extension
@@ -799,7 +843,7 @@ Common preamble to prepend to every prompt:
   now), itemVersion from ObjectID.
 - Metadata store consumed via FFI (store lives in Go per P2, so Swift stays thin).
 - Working-set enumerator + sync anchor = manifest ID.
-- Acceptance: against the P0 repo domain — Finder browses the fixture tree,
+- Acceptance: against the P0 repo subdomain — Finder browses the fixture tree,
   opens a file, content matches; Quick Look on the 50 MB fixture asset does
   not fully materialize it (verify via stats log: ranged reads only).
 
@@ -830,7 +874,7 @@ Common preamble to prepend to every prompt:
 ### P7 — Write path in the extension  *(done)*
 - `createItem`, `modifyItem` (contents + rename + reparent), `deleteItem`
   (real delete — no trash, Q9) route to the Go delta store via FFI. Mutable-top
-  items advertise read-write capabilities; history and read-only domains stay
+  items advertise read-write capabilities; history and r/o subdomains stay
   read-only.
 - **Debounce lives in Go** (`session/debounce.go`, per the Q2 op table): each
   mutation `schedule()`s a snapshot; it fires after 30 s quiet, capped at
@@ -840,14 +884,14 @@ Common preamble to prepend to every prompt:
   extension's session cross-process, so it points users at that action.
 - **Read-only mode** (Q8): mutating ops rejected in Go (`CodeReadOnly`) and
   read-only capabilities in Swift.
-- **Conflict detection** (Q8, LWW): before a snapshot, if the source's latest
+- **Conflict detection** (Q8, LWW): before a snapshot, if the kTLD's latest
   manifest advanced past the store's base, emit `conflict.detected` (→ os_log
   now, app-UI notice later) + a stats `conflict` event; snapshot proceeds
   against our base so both lineages survive.
 - On `snapshot.completed`, signal the working set so the newly-clean items pick
   up their kopia content versions and the snapshot appears under `.snapshots/`.
 - Acceptance **(verified)**: `tools/testsnap.sh write-accept` edits/creates/
-  deletes in the mounted domain → after the debounce window a new manifest
+  deletes in the mounted subdomain → after the debounce window a new manifest
   exists and `kopia diff` shows exactly those three changes. Go tests cover the
   debounce (coalesce / max-latency cap / flush-on-close), read-only rejection,
   writes-into-`.snapshots` rejection, and conflict detection.
@@ -857,7 +901,7 @@ Common preamble to prepend to every prompt:
   (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), fixture
   restored afterward. Verified green (`3 passed, 0 failed`).
 - **Async-mutation conflict framework** (Q8): `TestConcurrentWriterConflict` —
-  a writer advances the source while the session holds dirty edits; asserts
+  a writer advances the kTLD while the session holds dirty edits; asserts
   `conflict.detected` (event + stats), last-writer-wins, and **both lineages**
   survive in `.snapshots/`.
 - **Error paths** (`errorpath_test.go` + `session.openErrorCode`): wrong
@@ -875,7 +919,7 @@ Common preamble to prepend to every prompt:
   the storage section is backend-agnostic so nothing else changes. UI section
   *"Use an existing kopia config"* + `--import-descriptor` scripting hook.
   **Verified** by creating a second filesystem repo via the CLI and importing
-  it — the domain browsed its distinct content and history. Storj works by the
+  it — the subdomain browsed its distinct content and history. Storj works by the
   same path (network entitlement present); the user supplies the config at run
   time. Instructions: runbook §8.
 - Acceptance: e2e green; conflict framework green; config-import validated
