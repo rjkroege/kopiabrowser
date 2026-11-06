@@ -37,7 +37,40 @@ immediately, no relaunch needed.
 
 Targets: macOS 26+, arm64 only, dev-signed (team L3UL39T9CD, automatic
 signing). Bundle IDs: `org.liqui.kopiabrowser` (app), `.provider` (appex),
-`.extension` (framework).
+`.extension` (framework), `.writer` (KopiaWriter launch agent).
+
+### 0.1 KopiaWriter: r/w mounts need it (prompts/124)
+
+Every r/w session runs in **one** process, KopiaWriter
+(`Contents/Library/LoginItems/KopiaWriter.app`, launchd label
+`org.liqui.kopiabrowser.writer`, Mach service
+`L3UL39T9CD.org.liqui.kopiabrowser.writer`). The app registers it with
+`SMAppService.agent` on every launch, and launchd starts it when a Provider
+first connects. **If it isn't running or isn't allowed, every mount is
+read-only**, and the app window says "Writer off". It shows in System
+Settings → General → Login Items & Extensions; turning it off there makes
+every mount r/o after the next domain reload.
+
+```sh
+launchctl print gui/$(id -u)/org.liqui.kopiabrowser.writer | head -20   # state, pid
+pgrep -lf KopiaWriter
+open KopiaBrowser.app --args --writer-status      # logs the SMAppService status
+open KopiaBrowser.app --args --writer-unregister  # turn it off (mounts drop to r/o)
+log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AND category == "writer"'
+```
+
+- Its Go log is `<group container>/logs/writer-stderr.log` (the Providers'
+  is still `extension-stderr.log`, for in-process r/o sessions).
+- A Provider logs `session opened, handle N via KopiaWriter` or
+  `via in-process (read-only)`.
+- Sessions outlive their Provider. When the Provider comes back, it adopts
+  the open session (`repo.open: adopting open session`). If KopiaWriter dies,
+  each Provider drops its session (`KopiaWriter went away`) and reopens it
+  on the next request.
+- **Rebuilding while it runs:** it's a process of the old build, like a
+  Provider. After deploying a new build, kill it (`pkill -x KopiaWriter`;
+  SIGTERM closes its sessions, which flushes pending edits). launchd starts
+  the new binary on the next connection.
 
 **Picking up a code change in the running extension: do not `kill` the
 `Provider` process.** `fileproviderd` treats an unannounced process death as

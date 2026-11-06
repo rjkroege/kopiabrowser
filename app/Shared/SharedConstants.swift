@@ -112,6 +112,14 @@ public enum Shared {
         containerRoot?.appendingPathComponent("logs", isDirectory: true)
     }
 
+    /// The App Group container (or the tests' stand-in).
+    public static var containerURL: URL? { containerRoot }
+
+    /// The KopiaWriter process's Go log (prompts/124).
+    public static var writerLogPath: URL? {
+        logDir?.appendingPathComponent("writer-stderr.log")
+    }
+
     /// File the Go archive's stderr is redirected to (see KopiaFFI.setLogPath).
     public static var extensionLogPath: URL? {
         logDir?.appendingPathComponent("extension-stderr.log")

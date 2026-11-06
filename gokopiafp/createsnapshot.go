@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -38,12 +39,33 @@ var afterOverlayHook func()
 // (prompts/124 A1). Always nil in production.
 var afterLatestHook func(subpath string)
 
+// sourceCommitLocks holds one mutex per kTLD (source string), so commits of
+// one kTLD from different stores in this process never overlap
+// (prompts/124). A subpath commit reads the kTLD's latest snapshot, splices
+// its own subtree into it, and saves the result; two of those interleaved
+// make the later save drop the earlier one's edits. With the one writer
+// process (KopiaWriter) every r/w subdomain on this Mac commits here, so
+// this lock is what makes their commits sequential.
+var sourceCommitLocks sync.Map // source -> *sync.Mutex
+
+func lockSourceCommit(source string) (unlock func()) {
+	v, _ := sourceCommitLocks.LoadOrStore(source, &sync.Mutex{})
+	mu := v.(*sync.Mutex) //nolint:forcetypeassert
+	mu.Lock()
+
+	return mu.Unlock
+}
+
 // CreateSnapshot uploads the store's current state (base snapshot merged
 // with local deltas) as a new snapshot of source, then commits the result
 // back into the store: modified items get their fresh DirEntries, dirty
 // flags clear, tombstones and delta content are released (prompts/design.md §7).
 // trigger is recorded in the statistics log (§9.1).
 func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (SnapshotResult, error) {
+	// Held for the whole commit: from reading the latest snapshot (inside
+	// the subpath branch below) through SaveSnapshot and the store commit.
+	defer lockSourceCommit(source)()
+
 	start := time.Now()
 
 	// Captured before the upload so the manifest this call produces is tagged

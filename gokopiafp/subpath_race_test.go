@@ -1,24 +1,23 @@
 package gokopiafp
 
-// prompts/124 action A1: two r/w subdomains of one kTLD, each in its own
-// Provider process (here: its own Repo handle pair), whose commits overlap
-// so that both read the same latest snapshot X before either saves. The
-// test forces the bad interleaving deterministically with afterLatestHook:
+// prompts/124 action A1: two r/w subdomains of one kTLD, each with its own
+// Repo handle pair and store, committing at overlapping times in one
+// process (the KopiaWriter process hosts every r/w subdomain on a Mac).
+// The test tries to force the bad interleaving with afterLatestHook:
 //
 //  1. B starts its commit, reads X, and parks in the hook.
-//  2. A commits to completion (X+A).
-//  3. B is released, splices onto its stale X, and saves X+B.
+//  2. A starts its commit.
+//  3. B is released, then both finish.
+//
+// Before the fix A completed during step 2 (X+A), B then saved X+B on its
+// stale X, and both checks below failed (2026-11-06). With the per-kTLD
+// commit lock (createsnapshot.go lockSourceCommit), A can't start its read
+// until B has saved, so A splices onto X+B.
 //
 // Correct behavior: the kTLD's latest has both edits, and A's store, after
 // rebasing onto the latest, still has A's edit.
-//
-// Known failing until 124 is fixed (both (a) and (b) fail, 2026-11-06), so
-// it skips unless KFP_TEST_124=1. Run it with:
-//
-//	KFP_TEST_124=1 go test -race -run TestSubpathConcurrentCommitsKeepBothEdits .
 
 import (
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -26,10 +25,6 @@ import (
 )
 
 func TestSubpathConcurrentCommitsKeepBothEdits(t *testing.T) {
-	if os.Getenv("KFP_TEST_124") == "" {
-		t.Skip("known failing until prompts/124 is fixed; set KFP_TEST_124=1 to run")
-	}
-
 	ctx, rA := openTestRepo(t) // subdomain A's process
 	_, rB := openTestRepo(t)   // subdomain B's process: separate handles and index cache
 
@@ -105,10 +100,27 @@ func TestSubpathConcurrentCommitsKeepBothEdits(t *testing.T) {
 		t.Fatal("B never reached afterLatestHook")
 	}
 
-	resA, err := rA.CreateSnapshot(ctx, stA, src, "subdomainA-edit", nil)
+	var resA SnapshotResult
+
+	doneA := make(chan struct{})
+
+	go func() {
+		defer close(doneA)
+
+		resA, err = rA.CreateSnapshot(ctx, stA, src, "subdomainA-edit", nil)
+	}()
+
+	// A must not get through while B is between its read of the latest and
+	// its save: that's the lost update.
+	select {
+	case <-doneA:
+		t.Errorf("A's commit completed while B was parked between reading the latest and saving")
+	case <-time.After(2 * time.Second):
+	}
 
 	close(release)
 	wg.Wait()
+	<-doneA
 
 	if err != nil {
 		t.Fatalf("A: CreateSnapshot: %v", err)

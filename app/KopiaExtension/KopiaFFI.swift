@@ -8,7 +8,42 @@
 @_implementationOnly import CKopiaFP
 import Foundation
 
+/// Where kfp_call / kfp_read go: the Go archive linked into this process
+/// (the default; the app, the iOS-style in-process path, and the writer
+/// itself) or the KopiaWriter process over Mach XPC (Provider.appex on
+/// macOS when the writer is running, prompts/124).
+public protocol KopiaTransport: AnyObject {
+    func call(_ requestJSON: String) throws -> String
+    func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int
+}
+
 public enum KopiaFFI {
+    /// nil = in-process. Set once, before the first call.
+    public static var transport: KopiaTransport?
+
+    /// True when calls go to the KopiaWriter process.
+    public static var usesWriter: Bool { transport != nil }
+
+    /// One raw kfp_call in this process, bypassing `transport`. The writer
+    /// serves its clients' calls with this.
+    public static func callInProcess(_ requestJSON: String) -> String {
+        guard let raw = requestJSON.withCString({ kfp_call(UnsafeMutablePointer(mutating: $0)) }) else {
+            return #"{"error":{"code":"internal","message":"kfp_call returned NULL"}}"#
+        }
+        defer { kfp_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// One kfp_read in this process, bypassing `transport`; returns the raw
+    /// FFI result (bytes read, or a negative error code).
+    public static func readInProcess(handle: UInt64, itemID: String, offset: Int64,
+                                     into buffer: UnsafeMutableRawBufferPointer) -> Int64 {
+        itemID.withCString { id in
+            kfp_read(handle, UnsafeMutablePointer(mutating: id),
+                     offset, buffer.baseAddress?.assumingMemoryBound(to: UInt8.self), Int64(buffer.count))
+        }
+    }
+
     public struct FFIError: Error, LocalizedError {
         public let code: String
         public let message: String
@@ -66,12 +101,9 @@ public enum KopiaFFI {
         let request = try encoder.encode(Envelope(op: op, requestId: requestID, handle: handle, args: args))
         let requestString = String(data: request, encoding: .utf8)!
 
-        guard let raw = requestString.withCString({ kfp_call(UnsafeMutablePointer(mutating: $0)) }) else {
-            throw FFIError(code: "internal", message: "kfp_call returned NULL")
-        }
-        defer { kfp_free(raw) }
+        let responseString = try transport?.call(requestString) ?? callInProcess(requestString)
 
-        let response = try decoder.decode(Response<Result>.self, from: Data(bytes: raw, count: strlen(raw)))
+        let response = try decoder.decode(Response<Result>.self, from: Data(responseString.utf8))
 
         if let err = response.error {
             throw FFIError(code: err.code, message: err.message)
@@ -94,10 +126,11 @@ public enum KopiaFFI {
     /// Ranged content read (backs fetchContents / partial fetch). Returns
     /// bytes read (0 = EOF) or throws on negative FFI codes.
     public static func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        let n = itemID.withCString { id in
-            kfp_read(handle, UnsafeMutablePointer(mutating: id),
-                     offset, buffer.baseAddress?.assumingMemoryBound(to: UInt8.self), Int64(buffer.count))
+        if let transport {
+            return try transport.read(handle: handle, itemID: itemID, offset: offset, into: buffer)
         }
+
+        let n = readInProcess(handle: handle, itemID: itemID, offset: offset, into: buffer)
 
         if n < 0 {
             throw FFIError(code: "read-\(n)", message: "kfp_read failed with \(n)")
@@ -247,6 +280,19 @@ public struct RepoOpenArgs: Encodable {
     /// DomainConfig.subpath; source itself is always the unchanged, full
     /// shared-lineage identity regardless of this field.
     public var subpath: String?
+
+    /// For the KopiaWriter transport: no connection details at all. The
+    /// writer reads the repository record from the Keychain itself and fills
+    /// in config and password, so the secret never crosses the XPC channel.
+    public init(writerInjectedSource source: String, stateDir: String, readOnly: Bool,
+                manifestID: String? = nil, subpath: String? = nil) {
+        self.password = ""
+        self.source = source
+        self.stateDir = stateDir
+        self.readOnly = readOnly
+        self.manifestID = manifestID
+        self.subpath = subpath
+    }
 
     public init(config: JSONValue, password: String, source: String, stateDir: String, readOnly: Bool,
                manifestID: String? = nil, subpath: String? = nil) {

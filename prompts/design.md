@@ -137,6 +137,26 @@ These are verified against the code in this repo and shape the design:
   server. Cleaner separation, but the appex must spawn/manage a helper process —
   awkward under appex sandbox/lifecycle rules.
 - Proposal: **(a)**. Confirm?
+- **Revised 2026-11-06 (prompts/124):** on macOS, (a) stays the linkage,
+  but r/w sessions run in **one helper process, KopiaWriter**, not in each
+  appex. Each r/w subdomain has its own Provider.appex process, and two
+  subdomains of one kTLD committing at overlapping times lost edits (124:
+  the read-latest → splice → save window isn't atomic across processes).
+  KopiaWriter (`app/Writer`, embedded at
+  `Contents/Library/LoginItems/KopiaWriter.app`) is a launch agent the app
+  registers with `SMAppService.agent`; launchd starts it on the first Mach
+  lookup of `L3UL39T9CD.org.liqui.kopiabrowser.writer`. It links the same
+  `KopiaExtension.framework` (so the same c-archive), hosts one
+  `session.Manager` for every Provider, reads the repository record from
+  the Keychain itself, and orders commits of one kTLD with a per-kTLD lock
+  (`gokopiafp.lockSourceCommit`). Provider.appex sends it the same JSON
+  `kfp_call` requests over XPC (`KopiaExtension/WriterClient.swift`);
+  content is handed over by `clonefile` into the App Group container.
+  The "awkward under appex lifecycle" objection to (b) doesn't apply: the
+  appex doesn't spawn or manage it, launchd does.
+  **Without the writer every mount is read-only**: the Provider falls back
+  to the in-process archive with `readOnly` forced. iOS (no launch agents)
+  keeps (a) in-process, with one r/w subdomain per kTLD.
 
 *confirmed* Link a Go library into the Swift app.
 
@@ -726,7 +746,7 @@ subdomain's store, but is not on any request path.
 
 | # | Question | Status |
 |---|----------|--------|
-| Q1 | Go↔Swift linkage | **Resolved**: c-archive Go library linked into the app/extension |
+| Q1 | Go↔Swift linkage | **Resolved**: c-archive Go library linked into the app/extension; **revised 2026-11-06**: on macOS r/w sessions run in the KopiaWriter launch agent (same archive), r/o without it (prompts/124) |
 | Q2 | FFI granularity | **Resolved** (§3-Q2): 4 C symbols, ~15 JSON ops over `kfp_call` |
 | Q3 | Snapshot exposure | **Resolved**: mutable top = latest + local mods; `.snapshots/<ts>/` r/o history required; thinning ⇒ subtree deletions |
 | Q4 | External-change polling | **Resolved**: 15-min timer + "Fetch now" Finder custom action |

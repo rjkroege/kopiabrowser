@@ -7,9 +7,6 @@
 import FileProvider
 import Foundation
 import UniformTypeIdentifiers
-#if DEBUG
-import XPC
-#endif
 
 /// Poll cadence for externally-created/thinned snapshots (design Q4).
 private let pollInterval: TimeInterval = 15 * 60
@@ -70,9 +67,68 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()
 
-        #if DEBUG
-        WriterProbe.atInit(domain: domain.identifier.rawValue)
-        #endif
+        Self.writerLock.lock()
+        Self.live.add(self)
+        Self.writerLock.unlock()
+    }
+
+    // MARK: the KopiaWriter (prompts/124)
+
+    /// Every Extension instance in this process, for the writer-loss reset.
+    private static let live = NSHashTable<Extension>.weakObjects()
+    private static let writerLock = NSLock()
+    private static var lastWriterAttempt: Date?
+    /// Sessions open in-process (not through the writer), under writerLock.
+    private static var inProcessSessions = 0
+
+    /// Route all FFI calls to the KopiaWriter when it answers; otherwise stay
+    /// in-process, where every mount is read-only. Tried before opening a
+    /// session, at most every 30 s, and only while no in-process session is
+    /// open in this process (calls of one session must all go to one place).
+    /// So once the app registers the writer and reloads the domains, the
+    /// next session opens through the writer.
+    static func connectWriterIfNeeded() {
+        writerLock.lock()
+        defer { writerLock.unlock() }
+        guard KopiaFFI.transport == nil, !Shared.isRunningTests else { return }
+        if let last = lastWriterAttempt, Date().timeIntervalSince(last) < 30 { return }
+        guard inProcessSessions == 0 else { return }
+        lastWriterAttempt = Date()
+
+        guard let client = WriterClient.connect() else {
+            extLog.info("KopiaWriter not available: this Provider runs in-process, read-only")
+            return
+        }
+        client.onInterrupted = {
+            writerLock.lock()
+            let all = live.allObjects
+            writerLock.unlock()
+            for e in all { e.writerLost() }
+        }
+        KopiaFFI.transport = client
+    }
+
+    /// The writer died and took this domain's session with it. Forget the
+    /// handle (it's gone, so no repo.close) and let FileProvider re-ask;
+    /// the next request opens a fresh session, and launchd restarts the
+    /// writer on that first message.
+    static func noteSession(opened: Bool) {
+        writerLock.lock()
+        defer { writerLock.unlock() }
+        inProcessSessions += opened ? 1 : -1
+    }
+
+    func writerLost() {
+        sessionLock.lock()
+        let had = cachedSession != nil
+        pollTimer?.cancel()
+        pollTimer = nil
+        cachedSession = nil
+        sessionLock.unlock()
+
+        guard had else { return }
+        extLog.error("KopiaWriter went away; dropped the session for \(self.domain.identifier.rawValue, privacy: .public)")
+        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
     }
 
     /// Go→Swift events (design §3-Q2 callback): a completed debounced snapshot
@@ -122,10 +178,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             return s
         }
 
+        Self.connectWriterIfNeeded()
         extLog.info("opening session (no cached session) for \(self.domain.identifier.rawValue, privacy: .public)")
         let s = try DomainSession.open(domain: domain)
-        extLog.info("session opened, handle \(s.handle)")
+        extLog.info("session opened, handle \(s.handle) via \(s.viaWriter ? "KopiaWriter" : (s.isReadOnly ? "in-process (read-only)" : "in-process"), privacy: .public)")
         cachedSession = s
+        if !s.viaWriter { Self.noteSession(opened: true) }
 
         // A pinned-manifest domain's view never changes (prompts/054), so the
         // external-change poll timer has nothing to ever detect — skip it
@@ -143,6 +201,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         extLog.info("invalidate for \(self.domain.identifier.rawValue, privacy: .public)")
         pollTimer?.cancel()
         pollTimer = nil
+        if let s = cachedSession, !s.viaWriter { Self.noteSession(opened: false) }
         cachedSession?.close()
         cachedSession = nil
     }
@@ -483,10 +542,6 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
 
-                #if DEBUG
-                if let url { WriterProbe.clone(url, op: "createItem") }
-                #endif
-
                 var args = DomainSession.CreateArgs(
                     parentID: parentID,
                     name: itemTemplate.filename,
@@ -547,9 +602,6 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 if let newParentID {
                     args.newParentID = newParentID
                 }
-                #if DEBUG
-                if changedFields.contains(.contents), let u = newContents { WriterProbe.clone(u, op: "modifyItem") }
-                #endif
                 if changedFields.contains(.contents), let path = newContents?.path {
                     args.contentPath = path
                     args.modTime = item.contentModificationDate ?? nil
@@ -967,92 +1019,3 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     }
 }
 
-#if DEBUG
-/// prompts/124 B1 prototype (throwaway): the Provider side of the one-writer
-/// checks. Does nothing unless /tmp/kopiabrowser-testrepo/writerprobe exists
-/// (Debug builds only). Talks to tools/proto124/kbwriter over Mach XPC and
-/// the unix-socket fallback; logs every result as "writerprobe …".
-enum WriterProbe {
-    static let flag = "/tmp/kopiabrowser-testrepo/writerprobe"
-    static let service = "L3UL39T9CD.org.liqui.kopiabrowser.writer"
-    static let requirement = "anchor apple generic and certificate leaf[subject.OU] = \"L3UL39T9CD\""
-    static let queue = DispatchQueue(label: "writerprobe")
-
-    static var enabled: Bool { FileManager.default.fileExists(atPath: flag) }
-
-    static func atInit(domain: String) {
-        guard enabled else { return }
-        queue.async {
-            extLog.info("writerprobe xpc ping: \(xpc(["op": "ping", "from": "provider \(domain)"]), privacy: .public)")
-            extLog.info("writerprobe socket ping: \(socketCall(["op": "ping", "from": "provider \(domain)"]), privacy: .public)")
-            extLog.info("writerprobe xpc signal: \(xpc(["op": "signal"]), privacy: .public)")
-        }
-    }
-
-    /// clonefile FileProvider's temp file into the App Group container, then
-    /// have the writer read and remove the clone.
-    static func clone(_ url: URL, op: String) {
-        guard enabled, let c = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Shared.appGroupID) else { return }
-        var sa = stat(), sb = stat()
-        let ra = stat(url.path, &sa), rb = stat(c.path, &sb)
-        let dir = c.appendingPathComponent("proto124-clones")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dst = dir.appendingPathComponent(UUID().uuidString)
-        let rc = clonefile(url.path, dst.path, 0)
-        let err = rc == 0 ? 0 : errno
-        extLog.info("writerprobe \(op, privacy: .public) clonefile src=\(url.path, privacy: .public) dev=\(ra == 0 ? Int(sa.st_dev) : -1) container dev=\(rb == 0 ? Int(sb.st_dev) : -1) rc=\(rc) errno=\(err)")
-        guard rc == 0 else { return }
-        queue.async {
-            extLog.info("writerprobe xpc clone: \(xpc(["op": "clone", "path": dst.path]), privacy: .public)")
-        }
-    }
-
-    static func encode(_ o: [String: Any]) -> String {
-        let d = (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data()
-        return String(decoding: d, as: UTF8.self)
-    }
-
-    static func xpc(_ req: [String: Any]) -> String {
-        let conn = xpc_connection_create_mach_service(service, queue, 0)
-        xpc_connection_set_event_handler(conn) { ev in
-            if xpc_get_type(ev) == XPC_TYPE_ERROR {
-                extLog.info("writerprobe xpc conn event: \(String(cString: xpc_copy_description(ev)), privacy: .public)")
-            }
-        }
-        let rc = xpc_connection_set_peer_code_signing_requirement(conn, requirement)
-        xpc_connection_resume(conn)
-        defer { xpc_connection_cancel(conn) }
-        let msg = xpc_dictionary_create(nil, nil, 0)
-        xpc_dictionary_set_string(msg, "json", encode(req))
-        let reply = xpc_connection_send_message_with_reply_sync(conn, msg)
-        if xpc_get_type(reply) == XPC_TYPE_ERROR {
-            return "ERROR (peer-req rc=\(rc)): \(String(cString: xpc_copy_description(reply)))"
-        }
-        return xpc_dictionary_get_string(reply, "json").map { String(cString: $0) } ?? "no json"
-    }
-
-    static func socketCall(_ req: [String: Any]) -> String {
-        guard let c = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Shared.appGroupID) else { return "no container" }
-        let path = c.appendingPathComponent("w.sock").path
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        defer { close(fd) }
-        // The full container path is longer than sun_path's 104 bytes, so
-        // connect by a relative name from inside the container. chdir is
-        // process-wide; acceptable in a throwaway probe.
-        guard path.utf8.count < 104 || FileManager.default.changeCurrentDirectoryPath(c.path) else { return "chdir failed" }
-        let name = path.utf8.count < 104 ? path : "w.sock"
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        _ = withUnsafeMutableBytes(of: &addr.sun_path) { p in name.utf8CString.withUnsafeBytes { p.copyMemory(from: $0) } }
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard r == 0 else { return "connect errno \(errno) (\(String(cString: strerror(errno))))" }
-        let line = encode(req) + "\n"
-        _ = line.withCString { write(fd, $0, strlen($0)) }
-        var buf = [UInt8](repeating: 0, count: 4096)
-        let n = read(fd, &buf, buf.count)
-        return n > 0 ? String(decoding: buf[0..<n], as: UTF8.self) : "read \(n) errno \(errno)"
-    }
-}
-#endif

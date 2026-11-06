@@ -1,0 +1,161 @@
+// The Provider.appex side of the one writer process (prompts/124): every r/w
+// subdomain's session lives in KopiaWriter (app/Writer), a launch agent
+// registered by the app with SMAppService. Provider.appex reaches it over
+// Mach XPC and sends it the same JSON kfp_call requests it would otherwise
+// run in-process. One process owning every subdomain's store is what lets
+// the per-kTLD commit lock (gokopiafp lockSourceCommit) order commits of
+// sibling subdomains.
+//
+// Without the writer, the Provider runs the Go archive in-process and every
+// mount is read-only (user decision, 2026-11-06).
+//
+// Wire format: every message is an XPC dictionary.
+//   {"call": <request JSON>}                         → {"json": <response JSON>}
+//   {"read": 1, "handle", "item", "offset", "length"} → {"n": Int64, "data": bytes}
+//   {"hello": 1}                                      → {"json": {"pid":…, "rev":…}}
+//   writer → client, unsolicited: {"event": <event JSON>}
+
+import Foundation
+import os
+import XPC
+
+public enum WriterXPC {
+    public static let serviceName = "L3UL39T9CD.org.liqui.kopiabrowser.writer"
+    public static let plistName = "org.liqui.kopiabrowser.writer.plist"
+    /// Both ends require the peer to be signed by our team.
+    public static let peerRequirement = "anchor apple generic and certificate leaf[subject.OU] = \"L3UL39T9CD\""
+    /// Largest read the writer serves in one message.
+    public static let maxRead = 8 << 20
+}
+
+public final class WriterClient: KopiaTransport {
+    private let conn: xpc_connection_t
+    private let queue = DispatchQueue(label: "org.liqui.kopiabrowser.writer-client")
+
+    /// Called when the writer went away (it crashed, was killed, or was
+    /// turned off). Its sessions are gone; the caller drops its cached
+    /// session so the next request opens a fresh one.
+    public var onInterrupted: (() -> Void)?
+
+    private init() {
+        conn = xpc_connection_create_mach_service(WriterXPC.serviceName, queue, 0)
+        xpc_connection_set_peer_code_signing_requirement(conn, WriterXPC.peerRequirement)
+        xpc_connection_set_event_handler(conn) { [weak self] ev in self?.handle(ev) }
+        xpc_connection_resume(conn)
+    }
+
+    /// Connects and says hello. nil when the writer isn't registered or
+    /// doesn't answer within `timeout`.
+    public static func connect(timeout: TimeInterval = 10) -> WriterClient? {
+        let c = WriterClient()
+        let msg = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_bool(msg, "hello", true)
+
+        let sem = DispatchSemaphore(value: 0)
+        var reply: xpc_object_t?
+        xpc_connection_send_message_with_reply(c.conn, msg, c.queue) { r in
+            reply = r
+            sem.signal()
+        }
+
+        guard sem.wait(timeout: .now() + timeout) == .success, let reply,
+              xpc_get_type(reply) == XPC_TYPE_DICTIONARY else {
+            extLog.info("writer: not available (\(reply.map { String(cString: xpc_copy_description($0)) } ?? "timeout", privacy: .public))")
+            xpc_connection_cancel(c.conn)
+            return nil
+        }
+
+        let hello = xpc_dictionary_get_string(reply, "json").map { String(cString: $0) } ?? "?"
+        extLog.info("writer: connected \(hello, privacy: .public)")
+        return c
+    }
+
+    private func handle(_ ev: xpc_object_t) {
+        if xpc_get_type(ev) == XPC_TYPE_ERROR {
+            extLog.error("writer: connection event \(String(cString: xpc_copy_description(ev)), privacy: .public)")
+            // Interrupted: the writer died; launchd restarts it on the next
+            // message, but every session it held is gone.
+            if ev === XPC_ERROR_CONNECTION_INTERRUPTED || ev === XPC_ERROR_CONNECTION_INVALID {
+                onInterrupted?()
+            }
+            return
+        }
+        guard xpc_get_type(ev) == XPC_TYPE_DICTIONARY else { return }
+        if let e = xpc_dictionary_get_string(ev, "event") {
+            KopiaFFI.eventHandler?(String(cString: e))
+        }
+    }
+
+    private func send(_ msg: xpc_object_t) throws -> xpc_object_t {
+        let reply = xpc_connection_send_message_with_reply_sync(conn, msg)
+        if xpc_get_type(reply) == XPC_TYPE_ERROR {
+            let d = String(cString: xpc_copy_description(reply))
+            throw KopiaFFI.FFIError(code: "writer-unavailable", message: d)
+        }
+        return reply
+    }
+
+    public func call(_ requestJSON: String) throws -> String {
+        let msg = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(msg, "call", requestJSON)
+        let reply = try send(msg)
+        guard let j = xpc_dictionary_get_string(reply, "json") else {
+            throw KopiaFFI.FFIError(code: "writer-protocol", message: "reply without json")
+        }
+        return String(cString: j)
+    }
+
+    public func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        var done = 0
+        // The writer serves at most maxRead per message; loop for bigger buffers.
+        while done < buffer.count {
+            let want = min(buffer.count - done, WriterXPC.maxRead)
+            let msg = xpc_dictionary_create(nil, nil, 0)
+            xpc_dictionary_set_bool(msg, "read", true)
+            xpc_dictionary_set_uint64(msg, "handle", handle)
+            xpc_dictionary_set_string(msg, "item", itemID)
+            xpc_dictionary_set_int64(msg, "offset", offset + Int64(done))
+            xpc_dictionary_set_int64(msg, "length", Int64(want))
+            let reply = try send(msg)
+
+            let n = xpc_dictionary_get_int64(reply, "n")
+            if n < 0 {
+                throw KopiaFFI.FFIError(code: "read-\(n)", message: "kfp_read in the writer failed with \(n)")
+            }
+            if n == 0 { break }
+
+            var len = 0
+            guard let p = xpc_dictionary_get_data(reply, "data", &len), len == Int(n) else {
+                throw KopiaFFI.FFIError(code: "writer-protocol", message: "read reply without data")
+            }
+            UnsafeMutableRawBufferPointer(rebasing: buffer[done..<(done + len)])
+                .copyMemory(from: UnsafeRawBufferPointer(start: p, count: len))
+            done += len
+            if len < want { break } // EOF within range
+        }
+        return done
+    }
+}
+
+extension WriterClient {
+    /// The writer is sandboxed and can't read FileProvider's temp file
+    /// (`~/Library/Application Support/FileProvider/…/wharf/…`), so hand it a
+    /// copy-on-write clone in the App Group container instead. clonefile works
+    /// for files and whole package directories; it needs the same volume,
+    /// which B1 measured (both on the Data volume). Falls back to a copy.
+    /// The caller removes the returned path after the call.
+    static func stageForWriter(_ path: String) throws -> String {
+        guard let c = Shared.containerURL else {
+            throw KopiaFFI.FFIError(code: "internal", message: "no App Group container")
+        }
+        let dir = c.appendingPathComponent("writer-incoming", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dst = dir.appendingPathComponent(UUID().uuidString).path
+        if clonefile(path, dst, 0) != 0 {
+            let err = errno
+            extLog.info("writer: clonefile failed (errno \(err)); copying \(path, privacy: .public)")
+            try FileManager.default.copyItem(atPath: path, toPath: dst)
+        }
+        return dst
+    }
+}

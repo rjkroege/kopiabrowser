@@ -8,7 +8,17 @@
 	<array>
 		<string>L3UL39T9CD.org.liqui.kopiabrowser</string>
 	</array>
+	<key>com.apple.security.files.user-selected.executable</key>
+	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<key>com.apple.security.temporary-exception.sbpl</key>
+	<array>
+		<string>(allow qtn-user)</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)org.liqui.kopiabrowser</string>
+	</array>
 </dict>
 </plist>

@@ -94,6 +94,16 @@ type repoBackend interface {
 
 // Session is one open domain: repository + metadata store + stats.
 type Session struct {
+	// stateDir and openKey identify what this session was opened for, so a
+	// second repo.open of the same domain (its Provider restarted while the
+	// KopiaWriter process kept the session) adopts it instead of opening
+	// the same store.bbolt twice (prompts/124 writer).
+	stateDir string
+	openKey  string
+	// handle is set once the Manager registers the session; events carry it
+	// so the writer routes each one to the Provider that owns the session.
+	handle atomic.Uint64
+
 	repo     repoBackend
 	st       *store.Store
 	rec      *stats.Recorder
@@ -335,7 +345,10 @@ type Manager struct {
 	mu       sync.Mutex
 	next     uint64
 	sessions map[uint64]*Session
-	requests map[string]context.CancelFunc
+	// byStateDir maps an open session's stateDir to its handle (see
+	// Session.openKey).
+	byStateDir map[string]uint64
+	requests   map[string]context.CancelFunc
 	sink     func(eventJSON string)
 
 	dispatchRec  *stats.Recorder
@@ -353,6 +366,7 @@ const dispatchFlushThreshold = 500
 func NewManager() *Manager {
 	return &Manager{
 		sessions:     map[uint64]*Session{},
+		byStateDir:   map[string]uint64{},
 		requests:     map[string]context.CancelFunc{},
 		dispatchRec:  stats.New(),
 		dispatchLast: map[string]time.Time{},
@@ -767,6 +781,34 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "manifestID requires readOnly")
 	}
 
+	openKey := fmt.Sprintf("%s|%s|%v|%s", a.Source, a.Subpath, a.ReadOnly, a.ManifestID)
+
+	// One process (the KopiaWriter) may outlive the Provider that opened a
+	// session; when that domain's Provider comes back and opens again, hand
+	// it the live session. A changed domain configuration closes the old one.
+	m.mu.Lock()
+	prevHandle, havePrev := m.byStateDir[a.StateDir]
+	prev := m.sessions[prevHandle]
+	m.mu.Unlock()
+
+	if havePrev && prev != nil {
+		if prev.openKey == openKey {
+			log.Printf("[%s] repo.open: adopting open session %d for %s", tag, prevHandle, a.StateDir)
+
+			root, _ := prev.st.Get(store.RootID)
+
+			return okResponse(map[string]any{
+				"handle":       prevHandle,
+				"root":         prev.itemFromRecordLive(ctx, root),
+				"baseManifest": prev.st.GetMeta("baseManifest"),
+				"readOnly":     prev.readOnly,
+			})
+		}
+
+		log.Printf("[%s] repo.open: %s reopened with a different configuration; closing session %d", tag, a.StateDir, prevHandle)
+		m.opRepoClose(ctx, prevHandle)
+	}
+
 	// Events log through the standard logger (durable app-group file via
 	// kfp_set_log_path); the Recorder owns no file, so there is nothing to close.
 	rec := stats.New()
@@ -812,7 +854,16 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	}
 
 	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, pinnedManifest: a.ManifestID, subpath: a.Subpath, prefetch: pf}
-	s.emit = m.emit
+	s.stateDir, s.openKey = a.StateDir, openKey
+	s.emit = func(kind string, fields map[string]any) {
+		f := make(map[string]any, len(fields)+1)
+		for k, v := range fields {
+			f[k] = v
+		}
+
+		f["handle"] = s.handle.Load()
+		m.emit(kind, f)
+	}
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(defaultQuietPeriod, defaultMaxLatency, s.doSnapshot)
 
@@ -886,6 +937,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	m.next++
 	handle := m.next
 	m.sessions[handle] = s
+	m.byStateDir[a.StateDir] = handle
+	s.handle.Store(handle)
 	m.mu.Unlock()
 
 	root, _ := st.Get(store.RootID)
@@ -1053,6 +1106,10 @@ func (m *Manager) opRepoClose(ctx context.Context, handle uint64) []byte {
 	m.mu.Lock()
 	s, ok := m.sessions[handle]
 	delete(m.sessions, handle)
+
+	if ok && m.byStateDir[s.stateDir] == handle {
+		delete(m.byStateDir, s.stateDir)
+	}
 	m.mu.Unlock()
 
 	if !ok {

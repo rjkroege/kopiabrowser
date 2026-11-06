@@ -46,3 +46,16 @@ if pgrep -f 'KopiaBrowser.*Provider\.appex' >/dev/null 2>&1; then
 		exit 1
 	fi
 fi
+
+# prompts/124: the KopiaWriter launch agent is a process of the old build too.
+# With no Provider left it serves nobody; SIGTERM closes its sessions (which
+# flushes pending edits) and launchd starts the new binary on the next
+# connection.
+if pgrep -x KopiaWriter >/dev/null 2>&1; then
+	echo "quit-app: stopping KopiaWriter..."
+	pkill -TERM -x KopiaWriter
+	i=0
+	while pgrep -x KopiaWriter >/dev/null 2>&1 && [ $i -lt 240 ]; do
+		sleep 0.5; i=$((i+1))
+	done
+fi

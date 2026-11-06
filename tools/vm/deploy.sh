@@ -39,6 +39,12 @@ for p in "$LOCAL_APP/Contents/embedded.provisionprofile" \
 done
 echo "guest UDID $GUEST_UDID is provisioned"
 
+echo "== stop the guest's KopiaWriter (prompts/124) =="
+# It's a process of the old build. SIGTERM closes its sessions, which flushes
+# pending edits (launchd's ExitTimeOut is 120 s); launchd starts the new
+# binary on the next Provider connection.
+guest "pkill -TERM -x KopiaWriter && for i in \$(seq 120); do pgrep -x KopiaWriter >/dev/null || break; sleep 1; done; true"
+
 echo "== quit KopiaBrowser on the guest =="
 # Quitting the UI doesn't stop a Provider serving a domain, and rsync below
 # replaces its binary: on the guest that costs at most a stream reset of a

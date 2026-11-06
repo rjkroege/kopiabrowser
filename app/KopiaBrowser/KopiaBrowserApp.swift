@@ -1,8 +1,6 @@
 import FileProvider
 import KopiaExtension
-#if DEBUG
 import ServiceManagement
-#endif
 import SwiftUI
 
 extension Notification.Name {
@@ -20,6 +18,11 @@ struct KopiaBrowserApp: App {
     @StateObject private var model = DomainModel()
 
     init() {
+        // Before the hooks: --writer-unregister must win over this launch's
+        // own registration.
+        if !CommandLine.arguments.contains("--writer-unregister") {
+            WriterAgent.ensureRegistered()
+        }
         Self.applyScriptingHooks(CommandLine.arguments)
     }
 
@@ -31,29 +34,16 @@ struct KopiaBrowserApp: App {
     /// (see prompts/026-swift-test-coverage-70-percent.md Q1). Each matching hook constructs its own
     /// throwaway DomainModel, exactly as the inline version did.
     static func applyScriptingHooks(_ args: [String]) {
-        #if DEBUG
-        // prompts/124 B1 prototype (throwaway): register / unregister the
-        // kbwriter launch agent that tools/proto124/build.sh embeds in the VM
-        // build, and report SMAppService's status to
-        // /tmp/kopiabrowser-testrepo/writer-status.txt.
-        if args.contains("--writer-register") || args.contains("--writer-unregister")
-            || args.contains("--writer-status") {
-            let svc = SMAppService.agent(plistName: "org.liqui.kopiabrowser.writer.plist")
-            var lines: [String] = []
-            do {
-                if args.contains("--writer-register") { try svc.register(); lines.append("register: ok") }
-                if args.contains("--writer-unregister") { try svc.unregister(); lines.append("unregister: ok") }
-            } catch {
-                lines.append("error: \(error)")
-            }
-            let names: [SMAppService.Status: String] = [.notRegistered: "notRegistered", .enabled: "enabled",
-                                                       .requiresApproval: "requiresApproval", .notFound: "notFound"]
-            lines.append("status: \(names[svc.status] ?? "\(svc.status.rawValue)")")
-            let text = lines.joined(separator: "\n") + "\n"
-            appLog.info("writer hook: \(text, privacy: .public)")
-            try? text.write(toFile: "/tmp/kopiabrowser-testrepo/writer-status.txt", atomically: true, encoding: .utf8)
+        // prompts/124: the KopiaWriter launch agent. --writer-unregister turns
+        // it off (every mount drops to read-only after a reload);
+        // --writer-status only reports. Both write the status to the app log
+        // and, in Debug, to /tmp/kopiabrowser-testrepo/writer-status.txt.
+        if args.contains("--writer-unregister") {
+            WriterAgent.unregister()
         }
-        #endif
+        if args.contains("--writer-status") || args.contains("--writer-unregister") {
+            WriterAgent.report()
+        }
 
         // Scripting hook: remove every registered domain and forget its
         // config — used by acceptance/e2e to start from a clean slate.
@@ -224,5 +214,73 @@ struct KopiaBrowserApp: App {
                 }
             }
         }
+    }
+}
+
+/// The KopiaWriter launch agent (prompts/124, app/Writer). Every r/w mount
+/// needs it: without it every Provider mounts read-only. The app registers it
+/// on every launch (a no-op once enabled) and, when that changes its state,
+/// reloads the domains so the Providers reconnect to it.
+enum WriterAgent {
+    static var service: SMAppService { SMAppService.agent(plistName: WriterXPC.plistName) }
+
+    static func describe(_ s: SMAppService.Status) -> String {
+        switch s {
+        case .enabled: return "enabled"
+        case .requiresApproval: return "requiresApproval"
+        case .notRegistered: return "notRegistered"
+        case .notFound: return "notFound"
+        @unknown default: return "unknown(\(s.rawValue))"
+        }
+    }
+
+    /// One line for the window: empty when all is well.
+    static var userMessage: String {
+        switch service.status {
+        case .enabled: return ""
+        case .requiresApproval:
+            return "Writer off: all mounts are read-only. Allow “KopiaBrowser” in System Settings → General → Login Items & Extensions."
+        default:
+            return "Writer off: all mounts are read-only."
+        }
+    }
+
+    static func ensureRegistered() {
+        let before = service.status
+        guard before != .enabled else { return }
+        do {
+            try service.register()
+        } catch {
+            appLog.error("writer: register failed (was \(describe(before), privacy: .public)): \(error.localizedDescription, privacy: .public)")
+        }
+        let after = service.status
+        appLog.info("writer: \(describe(before), privacy: .public) → \(describe(after), privacy: .public)")
+
+        // Providers already running chose in-process read-only at their
+        // start; restart them so they connect to the writer.
+        if after == .enabled {
+            Task { @MainActor in
+                let model = DomainModel()
+                for config in DomainConfig.loadAll() where !config.readOnly {
+                    model.reloadExtension(config)
+                }
+            }
+        }
+    }
+
+    static func unregister() {
+        do {
+            try service.unregister()
+        } catch {
+            appLog.error("writer: unregister failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    static func report() {
+        let line = "status: \(describe(service.status))\n"
+        appLog.info("writer \(line, privacy: .public)")
+        #if DEBUG
+        try? line.write(toFile: "/tmp/kopiabrowser-testrepo/writer-status.txt", atomically: true, encoding: .utf8)
+        #endif
     }
 }

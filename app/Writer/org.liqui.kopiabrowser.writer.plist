@@ -5,7 +5,7 @@
 	<key>Label</key>
 	<string>org.liqui.kopiabrowser.writer</string>
 	<key>BundleProgram</key>
-	<string>Contents/MacOS/kbwriter</string>
+	<string>Contents/Library/LoginItems/KopiaWriter.app/Contents/MacOS/KopiaWriter</string>
 	<key>MachServices</key>
 	<dict>
 		<key>L3UL39T9CD.org.liqui.kopiabrowser.writer</key>
@@ -15,5 +15,9 @@
 	<array>
 		<string>org.liqui.kopiabrowser</string>
 	</array>
+	<!-- SIGTERM closes every session, which flushes pending edits; give it
+	     time for an upload in flight. -->
+	<key>ExitTimeOut</key>
+	<integer>120</integer>
 </dict>
 </plist>

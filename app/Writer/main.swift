@@ -1,0 +1,220 @@
+// KopiaWriter: the one writer process (prompts/124). A launch agent the app
+// registers with SMAppService (Contents/Library/LaunchAgents/
+// org.liqui.kopiabrowser.writer.plist), started by launchd on the first Mach
+// lookup of WriterXPC.serviceName. It hosts the Go session layer
+// (KopiaExtension.framework's libkopiafp) for every Provider.appex on this
+// Mac, so every r/w subdomain's store and commits live in this one process,
+// and gokopiafp's per-kTLD commit lock orders sibling subdomains' commits.
+//
+// Protocol: see KopiaExtension/WriterClient.swift. The writer reads the
+// repository record from the Keychain itself and injects it into repo.open,
+// so the secret never crosses XPC.
+//
+// Sessions outlive their Provider: when a Provider exits, its sessions stay
+// open (uploads keep going) and the next repo.open of the same domain adopts
+// them (gokopiafp/session Manager.byStateDir). On SIGTERM (unregister,
+// logout) every session is closed, which flushes pending edits.
+
+import Foundation
+import KopiaExtension
+import os
+import XPC
+
+let wlog = Logger(subsystem: "org.liqui.kopiabrowser", category: "writer")
+let rev = Bundle.main.object(forInfoDictionaryKey: "KopiaGitRevision") as? String ?? "unknown"
+
+if let dir = Shared.logDir {
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+}
+if let p = Shared.writerLogPath?.path {
+    KopiaFFI.setLogPath(p)
+}
+#if !DEBUG
+KopiaFFI.setLoggingEnabled(false)
+#endif
+
+/// Peers and which session handles each opened.
+final class Peers {
+    private let lock = NSLock()
+    private var conns: [ObjectIdentifier: xpc_connection_t] = [:]
+    private var owner: [UInt64: xpc_connection_t] = [:]
+    /// Every open session, including those whose Provider has gone.
+    private var open: Set<UInt64> = []
+
+    func add(_ c: xpc_connection_t) {
+        lock.lock(); conns[ObjectIdentifier(c)] = c; lock.unlock()
+    }
+
+    func remove(_ c: xpc_connection_t) {
+        lock.lock()
+        conns[ObjectIdentifier(c)] = nil
+        owner = owner.filter { $0.value !== c }
+        lock.unlock()
+    }
+
+    func own(_ handle: UInt64, by c: xpc_connection_t) {
+        lock.lock(); owner[handle] = c; open.insert(handle); lock.unlock()
+    }
+
+    func closed(_ handle: UInt64) {
+        lock.lock(); owner[handle] = nil; open.remove(handle); lock.unlock()
+    }
+
+    func handles() -> [UInt64] {
+        lock.lock(); defer { lock.unlock() }
+        return Array(open)
+    }
+
+    /// Route an event to the peer that opened its session; broadcast
+    /// session-less events (and events of a session whose Provider is gone
+    /// are dropped: its next repo.open adopts the session and re-reads state).
+    func deliver(_ event: String, handle: UInt64?) {
+        lock.lock()
+        let targets: [xpc_connection_t]
+        if let h = handle, h != 0 {
+            targets = owner[h].map { [$0] } ?? []
+        } else {
+            targets = Array(conns.values)
+        }
+        lock.unlock()
+
+        for c in targets {
+            let m = xpc_dictionary_create(nil, nil, 0)
+            xpc_dictionary_set_string(m, "event", event)
+            xpc_connection_send_message(c, m)
+        }
+    }
+}
+
+let peers = Peers()
+
+KopiaFFI.eventHandler = { json in
+    let h = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["handle"] as? NSNumber
+    peers.deliver(json, handle: h?.uint64Value)
+}
+KopiaFFI.installEventCallback()
+
+func errorJSON(_ code: String, _ message: String) -> String {
+    let d = try? JSONSerialization.data(withJSONObject: ["error": ["code": code, "message": message]])
+    return d.map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+}
+
+/// repo.open from a Provider carries no connection details; fill them in
+/// from the Keychain record (prompts/095), exactly as the Provider would
+/// have in-process.
+func injectConnection(_ request: String) -> String {
+    guard var req = try? JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any],
+          req["op"] as? String == "repo.open" else { return request }
+
+    guard let spec = RepositoryStore.openSpec(),
+          let configData = try? JSONEncoder().encode(spec.config),
+          let config = try? JSONSerialization.jsonObject(with: configData) else {
+        return errorJSON("not-authenticated", "KopiaWriter: no repository connection in the keychain")
+    }
+
+    var args = req["args"] as? [String: Any] ?? [:]
+    args["config"] = config
+    args["password"] = spec.password
+    args.removeValue(forKey: "configPath")
+    req["args"] = args
+
+    guard let d = try? JSONSerialization.data(withJSONObject: req) else { return request }
+    return String(decoding: d, as: UTF8.self)
+}
+
+func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
+    let injected = injectConnection(request)
+    if injected.hasPrefix(#"{"error""#) { return injected }
+
+    let response = KopiaFFI.callInProcess(injected)
+    let req = try? JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any]
+
+    if req?["op"] as? String == "repo.close", let h = req?["handle"] as? NSNumber {
+        peers.closed(h.uint64Value)
+    }
+
+    if req?["op"] as? String == "repo.open",
+       let r = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+       let h = (r["result"] as? [String: Any])?["handle"] as? NSNumber {
+        peers.own(h.uint64Value, by: peer)
+        wlog.info("repo.open → handle \(h.uint64Value) for pid \(xpc_connection_get_pid(peer))")
+    }
+    return response
+}
+
+func serve(_ msg: xpc_object_t, from peer: xpc_connection_t) {
+    guard let reply = xpc_dictionary_create_reply(msg) else { return }
+
+    if xpc_dictionary_get_bool(msg, "hello") {
+        let hello = #"{"pid":\#(getpid()),"rev":"\#(rev)"}"#
+        xpc_dictionary_set_string(reply, "json", hello)
+    } else if let c = xpc_dictionary_get_string(msg, "call") {
+        xpc_dictionary_set_string(reply, "json", serveCall(String(cString: c), from: peer))
+    } else if xpc_dictionary_get_bool(msg, "read") {
+        let handle = xpc_dictionary_get_uint64(msg, "handle")
+        let item = xpc_dictionary_get_string(msg, "item").map { String(cString: $0) } ?? ""
+        let offset = xpc_dictionary_get_int64(msg, "offset")
+        let length = Int(min(max(xpc_dictionary_get_int64(msg, "length"), 0), Int64(WriterXPC.maxRead)))
+        let buf = UnsafeMutableRawBufferPointer.allocate(byteCount: max(length, 1), alignment: 16)
+        defer { buf.deallocate() }
+        let n = KopiaFFI.readInProcess(handle: handle, itemID: item, offset: offset,
+                                       into: UnsafeMutableRawBufferPointer(rebasing: buf[0..<length]))
+        xpc_dictionary_set_int64(reply, "n", n)
+        if n > 0 {
+            xpc_dictionary_set_data(reply, "data", buf.baseAddress!, Int(n))
+        }
+    } else {
+        xpc_dictionary_set_string(reply, "json", errorJSON("invalid-request", "KopiaWriter: unknown message"))
+    }
+
+    xpc_connection_send_message(peer, reply)
+}
+
+let listenerQueue = DispatchQueue(label: "org.liqui.kopiabrowser.writer.listener")
+let work = DispatchQueue(label: "org.liqui.kopiabrowser.writer.work", attributes: .concurrent)
+
+let listener = xpc_connection_create_mach_service(WriterXPC.serviceName, listenerQueue,
+                                                  UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+xpc_connection_set_event_handler(listener) { peer in
+    guard xpc_get_type(peer) == XPC_TYPE_CONNECTION else {
+        wlog.error("listener event: \(String(cString: xpc_copy_description(peer)), privacy: .public)")
+        return
+    }
+
+    // Only our team's processes; messages from anyone else are dropped by
+    // libxpc ("Peer Forbidden", measured in 124 B1).
+    xpc_connection_set_peer_code_signing_requirement(peer, WriterXPC.peerRequirement)
+    let pid = xpc_connection_get_pid(peer)
+    peers.add(peer)
+    wlog.info("peer connected pid \(pid)")
+
+    xpc_connection_set_target_queue(peer, listenerQueue)
+    xpc_connection_set_event_handler(peer) { msg in
+        if xpc_get_type(msg) == XPC_TYPE_ERROR {
+            wlog.info("peer pid \(pid): \(String(cString: xpc_copy_description(msg)), privacy: .public)")
+            if msg === XPC_ERROR_CONNECTION_INVALID { peers.remove(peer) }
+            return
+        }
+        guard xpc_get_type(msg) == XPC_TYPE_DICTIONARY else { return }
+        // Calls can take minutes (repo.open, a commit); never block the
+        // connection's queue on one.
+        work.async { serve(msg, from: peer) }
+    }
+    xpc_connection_resume(peer)
+}
+xpc_connection_resume(listener)
+
+// Graceful stop: close every session (flushes pending edits) before exit.
+signal(SIGTERM, SIG_IGN)
+let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+term.setEventHandler {
+    wlog.info("SIGTERM: closing \(peers.handles().count) sessions")
+    for h in peers.handles() {
+        _ = KopiaFFI.callInProcess(#"{"op":"repo.close","handle":\#(h)}"#)
+    }
+    exit(0)
+}
+term.resume()
+
+wlog.info("KopiaWriter started pid \(getpid()) rev \(rev, privacy: .public)")
+dispatchMain()

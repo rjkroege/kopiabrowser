@@ -39,7 +39,7 @@ gen() { # base out [key-to-delete...]
 	rm -f "$work" "$work.xml"
 }
 
-for base in app/KopiaBrowser/KopiaBrowser app/Provider/Provider; do
+for base in app/KopiaBrowser/KopiaBrowser app/Provider/Provider app/Writer/Writer; do
 	gen "$base.entitlements" "$base.release.entitlements" "$TMP_KEY"
 done
 

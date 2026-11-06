@@ -55,17 +55,24 @@ final class DomainSession {
     let handle: UInt64
     let baseManifest: String
     let config: DomainConfig
+    /// config.readOnly, or true when the KopiaWriter isn't available: without
+    /// the writer every mount is read-only (prompts/124).
+    let readOnly: Bool
+    /// Opened through the KopiaWriter rather than in-process.
+    let viaWriter: Bool
 
-    var isReadOnly: Bool { config.readOnly }
+    var isReadOnly: Bool { readOnly }
     /// Non-nil for a session pinned to one historical manifest (prompts/054's
     /// "Restore from…") — its view never changes, so callers skip the
     /// external-change poll timer for it (Extension.swift).
     var isPinned: Bool { config.pinnedManifestID != nil }
 
-    private init(handle: UInt64, baseManifest: String, config: DomainConfig) {
+    private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool) {
         self.handle = handle
         self.baseManifest = baseManifest
         self.config = config
+        self.readOnly = readOnly
+        self.viaWriter = KopiaFFI.usesWriter
     }
 
     /// FileProvider identifier ↔ store item ID mapping. The store root has
@@ -84,29 +91,38 @@ final class DomainSession {
             throw NSFileProviderError(.notAuthenticated)
         }
 
-        // The repository connection comes from the Keychain and is passed to the
-        // Go side in memory: there is no config file (prompts/095, 096).
-        guard let spec = RepositoryStore.openSpec() else {
-            extLog.error("no repository connection in the keychain — connect a repository in the app first")
-            throw NSFileProviderError(.notAuthenticated)
-        }
-
         guard let stateDir = Shared.stateDir(for: config.id) else {
             throw NSFileProviderError(.providerNotFound)
         }
 
         try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
 
+        // prompts/124: r/w only through the KopiaWriter, which reads the
+        // repository record from the Keychain itself. In-process, the
+        // connection comes from the Keychain and is passed to the Go side in
+        // memory: there is no config file (prompts/095, 096).
+        // Unit tests drive r/w sessions in-process, as before the writer.
+        let readOnly = config.readOnly || !(KopiaFFI.usesWriter || Shared.isRunningTests)
+        let args: RepoOpenArgs
+        if KopiaFFI.usesWriter {
+            args = RepoOpenArgs(writerInjectedSource: config.source, stateDir: stateDir.path,
+                                readOnly: readOnly, manifestID: config.pinnedManifestID, subpath: config.subpath)
+        } else {
+            guard let spec = RepositoryStore.openSpec() else {
+                extLog.error("no repository connection in the keychain — connect a repository in the app first")
+                throw NSFileProviderError(.notAuthenticated)
+            }
+            if readOnly && !config.readOnly {
+                extLog.info("writer not available: mounting \(config.displayName, privacy: .public) read-only")
+            }
+            args = RepoOpenArgs(config: spec.config, password: spec.password, source: config.source,
+                                stateDir: stateDir.path, readOnly: readOnly,
+                                manifestID: config.pinnedManifestID, subpath: config.subpath)
+        }
+
         let result: RepoOpenResult
         do {
-            result = try KopiaFFI.call(op: "repo.open", args: RepoOpenArgs(
-                config: spec.config,
-                password: spec.password,
-                source: config.source,
-                stateDir: stateDir.path,
-                readOnly: config.readOnly,
-                manifestID: config.pinnedManifestID,
-                subpath: config.subpath))
+            result = try KopiaFFI.call(op: "repo.open", args: args)
         } catch {
             // Log the underlying open failure (bad password, unreachable
             // backend, unregistered storage type, …) to our subsystem so
@@ -118,7 +134,7 @@ final class DomainSession {
 
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
 
-        return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config)
+        return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config, readOnly: readOnly)
     }
 
     func close() {
@@ -206,13 +222,35 @@ final class DomainSession {
     }
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {
+        var args = args
+        let staged = try args.contentPath.map(Self.stageContent)
+        defer { staged.map(Self.unstage) }
+        if let staged { args.contentPath = staged }
+
         let r: ItemResult = try KopiaFFI.call(op: "item.create", handle: handle, args: args)
         return r.item
     }
 
     func modifyItem(_ args: ModifyArgs) throws -> FFIItem {
+        var args = args
+        let staged = try args.contentPath.map(Self.stageContent)
+        defer { staged.map(Self.unstage) }
+        if let staged { args.contentPath = staged }
+
         let r: ItemResult = try KopiaFFI.call(op: "item.modify", handle: handle, args: args)
         return r.item
+    }
+
+    /// With the writer, FileProvider's temp file is cloned into the App Group
+    /// container, where the sandboxed writer can read it; Go copies it into
+    /// the store's delta area before the call returns.
+    private static func stageContent(_ path: String) throws -> String {
+        KopiaFFI.usesWriter ? try WriterClient.stageForWriter(path) : path
+    }
+
+    private static func unstage(_ staged: String) {
+        guard KopiaFFI.usesWriter else { return }
+        try? FileManager.default.removeItem(atPath: staged)
     }
 
     struct DeleteArgs: Encodable {

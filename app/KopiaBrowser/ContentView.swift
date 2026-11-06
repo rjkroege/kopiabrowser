@@ -28,6 +28,14 @@ struct ContentView: View {
 
             SnapshotPickerView(model: model)
 
+            if !WriterAgent.userMessage.isEmpty {
+                Divider()
+                Text(WriterAgent.userMessage)
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .padding(8)
+            }
+
             if !model.statusMessage.isEmpty {
                 Divider()
                 Text(model.statusMessage)
