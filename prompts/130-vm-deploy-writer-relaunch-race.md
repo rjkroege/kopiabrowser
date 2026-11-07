@@ -1,7 +1,7 @@
 ---
 id: 130
 title: "tools/vm/deploy.sh can leave the guest KopiaWriter running the previous build"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-11-07
@@ -45,7 +45,7 @@ revision matches the build.
 
 ## Work so far (2026-11-07)
 
-Branch `130-vm-deploy-writer-relaunch-race`. Not yet run on the VM.
+Branch `130-vm-deploy-writer-relaunch-race`. VM results below.
 
 ### What changed
 
@@ -103,8 +103,42 @@ Also, `make app` builds `app/build/Debug`, while the host's writer runs
 from whichever app registered the launch agent (today `dist/export`).
 The race only matters when the build replaces that app.
 
-### Still to verify (VM)
+## VM results (2026-11-07, guest goldenmac, macOS 27.2)
 
-Acceptance as above: two deploys of different builds while a guest
-Provider stays connected; each time the writer starts after the rsync,
-maps the deployed inodes and logs the build's Go revision.
+Acceptance met. Times are guest time (PST).
+
+- **Before:** `make vm-health` on the guest as found. Writer pid 30626
+  (started 03:53:28) mapped other inodes than the deployed executable
+  and framework, and logged Go revision `d04949508687`. The deployed
+  Info.plist said `103ec63f9de6-dirty`. So the guest was already running
+  a stale writer, and the new check caught it. `d04949508687` is the
+  host's release revision. Most likely that earlier VM build linked a
+  release-stamped `build/libkopiafp.a` (one archive, shared). build.sh's
+  stamp file now forces a rebuild in that case.
+- **Setup:** `make vm-fixture` (fresh r/w KopiaTest). A guest loop wrote
+  `probe130-{0..4}.txt` into the mount once a second, so the Provider
+  kept calling the writer through both deploys.
+- **Deploy A** (`make vm-deploy`, 946c13355f9e). rsync done 04:31:57.
+  Writer 32703 started 04:32:00, mapped the deployed inodes, Go revision
+  `946c13355f9e (matches)`. Exit 0.
+- **Found during A:** the stop's wait loop waited until no KopiaWriter
+  ran, so a relaunched one kept it going for the full 120 s. Fixed in
+  36aef417: wait for the signalled pids only. After that each stop took
+  a second or two.
+- **Deploy B** (`make vm-deploy`, 36aef4174cf9). The race happened and
+  was handled. The first stop ended 32703. launchd relaunched 33400 at
+  04:34:39, before the rsync, and it logged the old Go revision
+  `946c13355f9e`. The second stop ended 33400. The deploy's check found
+  no writer yet (passes). `make vm-health` right after: writer 33509,
+  started 04:34:50 (after the 04:34:43 registration), deployed inodes,
+  Go revision `36aef4174cf9 (matches)`. The unified log's
+  `KopiaWriter started pid … rev …` lines agree for all four writers.
+- **Negative control:** on the guest, `cp -p` the deployed framework
+  binary and `mv` it back (same bytes, new inode 4584489). `make
+  vm-health`: `FAIL: maps inode 4583999 … not the deployed 4584489`,
+  VERDICT unhealthy. `NOBUILD=1 make vm-deploy` stopped writers 33509
+  and 33907 and cleared it.
+- **Host:** build.sh's before/after showed the same live Provider (pid
+  87610, `dist/export`) and registration in both deploys, no warnings.
+- **Left:** loop stopped and removed, `make vm-fixture`, `make vm-health`
+  healthy (writer 34290, deployed inodes, Go revision `36aef4174cf9`).
