@@ -1,7 +1,7 @@
 ---
 id: 136
 title: "Reading a 0-byte file fails: fetchPartialContents hands back a cache file that was never created"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-11-07
@@ -26,9 +26,9 @@ The Provider logs, once per attempt:
 
 ## Status (2026-11-07)
 
-Cause found and fixed on branch `136-empty-file-partial-fetch`. Go
-tests pass on the host. Left to do: the Swift tests and the live check,
-both on the VM (see Tests).
+Done. Fixed on branch `136-empty-file-partial-fetch` (`a55290e2`). Go
+tests pass on the host, Swift tests pass on the VM, and the live check
+on the VM passes on r/w, r/o and pinned subdomains (see Live check).
 
 ## Cause (found 2026-11-07)
 
@@ -92,10 +92,37 @@ Check Go's `content.ensure` for a zero-length request too.
   reopen; it failed with "no such file" before the fix) and
   `session.TestOpContentEnsureEmptyFile` (the op on the fixture's
   `empty.txt`). `go test -race ./...` passes.
-- Extension test, added, not run yet:
+- Extension test, added:
   `ExtensionTests.testFetchPartialContentsEmptyFileReturnsExistingEmptyFile`.
   A partial fetch of `empty.txt` returns an existing, empty file and
-  `[0,0)`. Runs on the VM with `make vm-test-swift`.
-- Live, VM, not run yet: `cat` of `empty.txt` on a fresh fixture
-  succeeds on each kind of subdomain (r/w, r/o, pinned); `diff -r` of two
-  mounts exits 0 or 1, not 2.
+  `[0,0)`. Passed on the VM (2026-11-07): `make vm-test-swift
+  ARGS=--fixture`, ext 159 tests (1 skipped, 0 failures), app 91 tests
+  (0 failures). The guest log shows the test's two fetches of
+  `empty.txt` ending `aligned=[0, 0) region=[0, 0)`.
+- Live, VM: `cat` of `empty.txt` on a fresh fixture succeeds on each kind
+  of subdomain (r/w, r/o, pinned); `diff -r` of two mounts exits 0 or 1,
+  not 2. Passed; see Live check.
+
+## Live check (VM, 2026-11-07)
+
+Build `a55290e2c093`, deployed with `make vm-deploy`. The guest's
+KopiaWriter started at 04:38:57, before the rsync finished, so it was
+stopped again (`pkill -TERM -x KopiaWriter`, issue 130). It came back at
+04:39:35 as `KopiaWriter started pid 35339 rev a55290e2c093`. Then a
+fresh `make vm-fixture`.
+
+- r/w `KopiaTest`: `cat empty.txt` twice, exit 0 both times, 0 bytes.
+  The Provider logged `fetchPartialContents start item=i6
+  requested=[0, 16384)` and then `done item=empty.txt aligned=[0, 0)
+  region=[0, 0) elapsed_ms=17`. Before the fix this was ETIMEDOUT.
+- r/o subdomain (`--add-domain RO136 <source> --read-only`): `cat`
+  twice, exit 0 both times.
+- Pinned subdomain (`--manifest d401aff7…`, the oldest snapshot): `cat`
+  twice, exit 0 both times.
+- `diff -rq KopiaTest RO136` exited 0. `diff -rq KopiaTest Pin136`
+  exited 1 and listed exactly the fixture's snapshot 2 and 3 edits. Before
+  the fix, `diff -r` exited 2.
+- No `fetchPartialContents failed` or `fetchContents failed` lines in
+  the guest log after the deploy.
+
+The guest was left on a fresh `make vm-fixture` afterward.
