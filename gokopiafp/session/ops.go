@@ -35,7 +35,9 @@ type Item struct {
 	// (P2): Swift maps it to NSFileProviderItem.isUploading (the spinner).
 	Uploading bool `json:"uploading,omitempty"`
 	// Version backs NSFileProviderItemVersion.contentVersion: the kopia
-	// object ID for clean items, "local:<generation>" for dirty ones.
+	// object ID for clean items, "local:<generation>" for dirty ones. A
+	// clean file this session uploaded keeps its "local:<generation>" while
+	// its Base still holds those bytes (store.Record.ContentVersion).
 	Version string `json:"version"`
 	// UnderGit is true for a historical (.snapshots/) item whose path passes
 	// through a `.git` directory component (prompts/049-snapshots-spotlight-mitigation-cheap-tactics.md
@@ -127,7 +129,7 @@ func itemFromRecord(rec store.Record) Item {
 		Size:    rec.Size,
 		ModTime: rec.ModTime,
 		Dirty:   rec.Dirty,
-		Version: fmt.Sprintf("local:%d", rec.Generation),
+		Version: store.LocalContentVersion(rec.Generation),
 		Mode:    rec.EffectiveMode(),
 		Xattrs:  publicXattrs(rec.EffectiveXattrs()),
 	}
@@ -137,6 +139,13 @@ func itemFromRecord(rec store.Record) Item {
 			it.Size = de.FileSize
 			it.ModTime = de.ModTime.ToTime()
 			it.Version = de.ObjectID.String()
+
+			// Bytes this session uploaded keep the version fileproviderd got
+			// while they were dirty, so the commit doesn't look like new
+			// remote content (prompts/050).
+			if v, ok := rec.CommittedContentVersion(); ok {
+				it.Version = v
+			}
 		}
 	}
 

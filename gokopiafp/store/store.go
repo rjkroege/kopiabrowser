@@ -84,6 +84,17 @@ type Record struct {
 	ModTime           time.Time `json:"modTime,omitempty"`
 	Generation        uint64    `json:"gen,omitempty"`
 
+	// ContentVersion is the content version fileproviderd was given for
+	// this item's bytes while they were dirty (LocalContentVersion), kept by
+	// the CommitSnapshot that uploaded them. ContentVersionObj is the Base
+	// "obj" (ObjectID) those bytes became. The pair stands only while Base
+	// still has that ObjectID, so any later change to the content, local or
+	// from another client, ends it. See CommittedContentVersion and
+	// prompts/050: reporting the ObjectID instead made fileproviderd drop
+	// its copy of a file it had just handed us, and download it again.
+	ContentVersion    string          `json:"contentVersion,omitempty"`
+	ContentVersionObj json.RawMessage `json:"contentVersionObj,omitempty"`
+
 	// FirstCommitSkipAt is set the first time commitSnapshotToStore fails to
 	// find this record in the just-uploaded tree ("not found among
 	// siblings") and cleared the moment it successfully lands there. A
@@ -192,6 +203,41 @@ type baseMetadata struct {
 	Attrs *struct {
 		X map[string][]byte `json:"x"`
 	} `json:"attrs"`
+}
+
+// LocalContentVersion is the content version of a dirty file at generation
+// gen.
+func LocalContentVersion(gen uint64) string {
+	return fmt.Sprintf("local:%d", gen)
+}
+
+// baseObj returns the "obj" (ObjectID) field of a DirEntry, as raw JSON.
+func baseObj(dirEntryJSON []byte) json.RawMessage {
+	var de struct {
+		Obj json.RawMessage `json:"obj"`
+	}
+
+	if json.Unmarshal(dirEntryJSON, &de) != nil {
+		return nil
+	}
+
+	return de.Obj
+}
+
+// CommittedContentVersion returns the content version a clean record keeps
+// from before its commit (Record.ContentVersion). ok is false when there is
+// none, or when Base no longer holds the bytes it was given for; the caller
+// then reports the Base's ObjectID.
+func (rec *Record) CommittedContentVersion() (string, bool) {
+	if rec.Dirty || rec.ContentVersion == "" || rec.ContentVersionObj == nil || rec.Base == nil {
+		return "", false
+	}
+
+	if obj := baseObj(rec.Base); obj == nil || !bytes.Equal(obj, rec.ContentVersionObj) {
+		return "", false
+	}
+
+	return rec.ContentVersion, true
 }
 
 // decodeBaseMetadata decodes Base's metadata. ok is false for a record without
@@ -2054,6 +2100,13 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured, cap
 			s.putRecordLocked(&rec)
 
 			continue
+		}
+
+		if rec.Dirty && rec.Type == string(snapshot.EntryTypeFile) {
+			// The uploaded bytes are the ones fileproviderd already holds
+			// under this version; keep it (prompts/050).
+			rec.ContentVersion = LocalContentVersion(rec.Generation)
+			rec.ContentVersionObj = baseObj(baseJSON)
 		}
 
 		rec.Dirty = false

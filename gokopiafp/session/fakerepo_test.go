@@ -94,6 +94,11 @@ type fakeRepo struct {
 	readErr   error
 	refreshes int
 	onRefresh func(f *fakeRepo)
+
+	// readFileCalls counts ReadFile calls and readFileBytes the bytes they
+	// returned: file content fetched from the repository (prompts/050).
+	readFileCalls int
+	readFileBytes int64
 }
 
 func newFakeRepo() *fakeRepo {
@@ -227,10 +232,16 @@ func (f *fakeRepo) ReadFile(_ context.Context, deJSON []byte, offset int64, buf 
 	if !ok {
 		return 0, errors.Errorf("file object %q not in repo (culled?)", de.ObjectID.String())
 	}
+	f.readFileCalls++
+
 	if offset >= int64(len(content)) {
 		return 0, nil
 	}
-	return copy(buf, content[offset:]), nil
+
+	n := copy(buf, content[offset:])
+	f.readFileBytes += int64(n)
+
+	return n, nil
 }
 
 func (f *fakeRepo) ReadSymlink(_ context.Context, deJSON []byte) (string, error) {

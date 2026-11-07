@@ -9,77 +9,6 @@ updated: 2026-11-03
 tags: [prefetch, delta, spotlight, performance]
 ---
 
-## Restart notes (2026-11-06): start here
-
-Nothing for 050 is implemented yet. The user asked for it to be fixed next.
-Main is at `755ebb91`; it includes 124 (KopiaWriter). Read this section,
-then "Going-forward proposal (2026-11-03)" at the end, which is still the
-plan. What 124 changed for it:
-
-- **r/w sessions run in KopiaWriter, not the Provider.** The commit, the
-  delta release and the prefetch cache are all in that one process, so
-  the adopt hook stays in Go with no cross-process step. Design and
-  operation: design.md Q1, runbook §0.1, 124 "B2: the build".
-- **The commit call site moved.** It is now `session/backing.go:199`
-  (`s.repo.CreateSnapshot`), not `session/debounce.go:312` /
-  `session/ops.go:575` as the proposal says. `store.CommitSnapshot`
-  (`store/store.go:2012`, `released` at ~2066, unlink at ~2107) and
-  `freezeContent` (`overlay.go:195`) are unchanged.
-- **Logs.** Go logs for r/w mounts go to
-  `$CONTAINER/logs/writer-stderr.log` (Debug builds), not
-  `extension-stderr.log`. Release builds turn Go logging off in the
-  writer. The unified log (`/usr/bin/log`, subsystem
-  `org.liqui.kopiabrowser`) still has the Provider's `fetchContents
-  start/done` lines and the writer's `category == "writer"` lines.
-- **Read path (rechecked 2026-11-06):** a clean item's `fetchContents` is
-  `content.ensure(0, size)` → `prefetch.Cache.Ensure` → `growTo` (4 MB
-  sequential `ReadFile`s) → the Provider clones the cache file. A
-  seeded cache file makes this a local clone, as the proposal says.
-- **Imported content:** `createItem`/`modifyItem` now hand Go a clone in
-  `$CONTAINER/writer-incoming/`, which Go copies into `store/delta`. So the
-  delta file 050 wants to adopt is still Go's own file.
-- **The disk-use guard is no longer optional.** Two new data points:
-  - 124 B4: the prefetch cap counts files (`DefaultMaxFiles = 64`), not
-    bytes. Benchmark files filled the VM guest's disk: 8.5 GB in one
-    domain's `store/prefetch`.
-  - 128: "Download Now" on a 13 GB folder puts the whole 13 GB into the
-    prefetch cache.
-
-  Seeding would add every uploaded file to the same cache. **Ask the user
-  before implementing:** a byte cap on `prefetch.Cache` (recommended; it
-  fixes the existing problem too), or seed only files under a size
-  threshold.
-- **Related:** [[128-download-now-much-slower-than-kopia-restore]] also
-  works in `prefetch.Cache` (`growTo`). Don't change `growTo`'s read
-  pattern as part of 050.
-
-**Where to run things:**
-- Go: `cd gokopiafp && go test -race ./...` on the host is fine.
-- Live: **VM only**, never the host's production repo.
-  `tools/vm/race124.sh setup` gives four r/w subdomains (R124-docs, -code,
-  -media, -meta) on a local fake S3 (gofakes3, 127); `race124.sh slow
-  [flags]` shapes it. `tools/vm/readbench.sh` has helpers for large files
-  in R124-media (`prep`, `--poll-now`). Build and deploy with `make
-  vm-build` and `tools/vm/deploy.sh`; Swift tests with `make
-  vm-test-swift`. Watch the guest's disk (`df -h /tmp`); `race124.sh
-  setup` rebuilds the repo and domains from scratch.
-- After the change: `actionaudit` (runbook §9) against a copy of the
-  store, never the live `store.bbolt`.
-
-**Order of work:**
-1. The cheap diagnostic from the proposal, in the VM. Write a large file
-   into R124-media, let it commit, and check the log order. Does the item
-   come back with a new `contentVersion` (`local:<gen>` → ObjectID), and
-   does fileproviderd drop its copy and call `fetchContents` again?
-   Spotlight may not run on the guest; reading the file from the shell
-   after the commit also shows whether a refetch happens. Record the
-   result here.
-2. Get the user's answer on the byte cap versus a size threshold.
-3. Implement steps 1–5 of the proposal, plus the cap the user chose, with
-   the tests listed there.
-4. A live re-check in the VM, then report. Don't deploy to the host
-   unless asked.
-
 ## Goal
 
 When a locally-written item's delta content is captured into a snapshot,
@@ -287,3 +216,82 @@ hit against content already on disk, not a new remote fetch. Concretely:
 - **Live check:** as in the acceptance criteria. Also check
   `stats prefetch {"op":"hit"}` for the item after the commit. Use
   `actionaudit` (runbook §9), because this changes behaviour after commit.
+
+
+---
+
+I don't understand why this happens. Let's begin with writing a test to show that this happens.
+
+
+### Why it happens (2026-11-06, answer to the comment above)
+
+Two steps, both shown by `gokopiafp/session/commit_refetch_test.go`
+(both tests fail today, by design; they pass when 050 is fixed):
+
+1. **The commit tells fileproviderd the content changed.** `itemFromRecord`
+   reports `Version = "local:<gen>"` while dirty and the kopia ObjectID once
+   clean. After the commit, `doSnapshot` / `snapshot.create` call
+   `markItemsChanged(affected...)` to clear the upload badge, so the item goes
+   out on the working-set feed with a new `contentVersion` and the same bytes.
+   To fileproviderd, a new contentVersion on a clean item means the remote
+   content changed, so the copy it already has is stale and gets dropped.
+   `TestCommitKeepsContentVersionOfUnchangedFile`:
+   `"local:1" → "5854f617…"`.
+2. **We also threw our copy away.** `CommitSnapshot` unlinks the delta file
+   and nothing puts it in the prefetch cache, so the next `fetchContents`
+   (`content.ensure(0, size)`) reads the whole file from the repo.
+   `TestReadAfterCommitIsServedLocally`: 1,800,000 bytes read back.
+
+Step 1 is the trigger, and step 2 is why it's expensive. The fileproviderd
+side of step 1 (does it really drop the copy when the version changes?) is
+Apple's contentVersion contract plus the 2026-08-17 observation. It has not
+been seen directly yet; the VM diagnostic would confirm it.
+
+### Step 1 fixed: persisted content version (2026-11-06, uncommitted)
+
+- `store.Record` gains `ContentVersion` and `ContentVersionObj`. When
+  `CommitSnapshot` marks a dirty file clean, it stores the version
+  fileproviderd already has (`local:<gen>`) and the ObjectID those bytes
+  became. `itemFromRecord` reports that version while `Base` still has that
+  ObjectID; otherwise it reports the ObjectID, as before. A local overwrite
+  goes to `local:<gen+1>`. A rebase onto another client's different bytes
+  changes the ObjectID, so the kept version lapses and fileproviderd fetches.
+  No schema migration: old records have no token and report the ObjectID.
+- Tests in `session/commit_refetch_test.go`: kept across the commit;
+  overwrite after the commit; external change vs. unchanged neighbour; xattr
+  edit. Step 2 (seeding) is `t.Skip`ped, not implemented.
+  `go test -race` is green for gokopiafp, session (with the mkrepo fixture)
+  and store.
+- Not done: VM live check that fileproviderd no longer calls
+  `fetchContents` after the commit, plus actionaudit.
+
+### VM live check (2026-11-07): fix confirmed, cause confirmed
+
+R124-media on the guest, gofakes3 unshaped, 300 MB random file copied into
+the mount, debounce commit, 120 s wait, then `md5` of the mounted file.
+fileproviderd lines from `/usr/bin/log`, process `fileproviderd`.
+
+| run | code | at commit (fileproviderd FP snapshot) | after commit |
+|---|---|---|---|
+| new2, new3 | fix | `cver:local:1`, `diffs:evictionUrgency\|isUploaded` | no fetch-content; read 0–1 s; isDownloaded=1 |
+| old2 | pre-fix | `cver:local:1 → Ixf226…`, `diffs:content\|…` | **fetch-content 2 s after the commit, unprompted**; writer `prefetch op:new fetched_bytes:314572800` |
+
+- So the refetch never needed Spotlight: fileproviderd re-downloads a
+  materialized file as soon as its contentVersion changes.
+- The first run (new) also refetched, for a different reason: the guest's
+  disk was nearly full and `deleted` ran `com.apple.cache_delete.CriticalPurge`
+  at 00:47:08, which made the uploaded (`cp:lazy`) file dataless. Freed 8.5 GB
+  (orphaned prefetch cache of domain 14A4615E from an earlier race124 setup).
+  Eviction under disk pressure is the case step 2 (seeding) would still help.
+- **deploy.sh race:** it stops KopiaWriter *before* the rsync, but a still-
+  connected guest Provider makes launchd relaunch it at once, so it maps the
+  previous framework. The first control run (old) was really the fix (its
+  record had `contentVersion`). Restart the writer after deploying
+  (`pkill -TERM -x KopiaWriter`), or move the stop after the rsync.
+- actionaudit (guest, store copy): 5 MISSING + 5 UNEXPLAINED are the 5 test
+  files paired as `c050-x.bin` vs `media/c050-x.bin` (actionaudit doesn't
+  understand subpath slices; old-code runs show the same pairs). 15 MISMATCH
+  are rebases from the 2026-11-06 race124 runs, all before today's commits.
+  Nothing attributable to the change.
+- Left on the guest: the fix build, writer restarted; five 300 MB c050-*.bin
+  files in R124-media (committed).
