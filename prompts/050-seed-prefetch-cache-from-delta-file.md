@@ -1,11 +1,11 @@
 ---
 id: 050
 title: "Seed the prefetch cache from the delta file on commit instead of deleting it"
-status: backlog
+status: done
 priority: high
 type: feature
 created: 2026-08-17
-updated: 2026-11-03
+updated: 2026-11-07
 tags: [prefetch, delta, spotlight, performance]
 ---
 
@@ -295,3 +295,13 @@ fileproviderd lines from `/usr/bin/log`, process `fileproviderd`.
   Nothing attributable to the change.
 - Left on the guest: the fix build, writer restarted; five 300 MB c050-*.bin
   files in R124-media (committed).
+
+### Closed (2026-11-07)
+
+Done by the persisted content version (76ad85de): a file this session
+uploads is no longer re-downloaded after its commit, verified live in the
+VM. The title's approach, seeding the prefetch cache from the delta file,
+was not built. It would only help after fileproviderd evicts its own copy
+(for example the disk-pressure purge seen in the first VM run), and it
+still needs the byte-cap vs. size-threshold decision. File it separately if
+that case matters.
