@@ -10,7 +10,7 @@ tags: [domains, restore, subpath, regression, put-back]
 related: [054, 061, 063, 075, 091]
 ---
 
-## Status (2026-11-07): done (the user confirmed, incl. Put Back)
+## Status (2026-11-07): done (marked done by the user)
 
 **Decision (the user, 2026-11-07):** any r/o subdomain, live read-only or
 pinned, full or subpath, is mountable beside anything, including a r/w
