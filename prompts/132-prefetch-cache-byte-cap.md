@@ -1,7 +1,7 @@
 ---
 id: 132
 title: "Bound the prefetch cache by bytes, not file count; optionally seed it from committed delta files"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-11-07
@@ -10,12 +10,12 @@ tags: [prefetch, disk, cache, eviction]
 related: [018, 050, 124, 128]
 ---
 
-## Status (2026-11-07): in-progress
+## Status (2026-11-07): done
 
-Branch `132-prefetch-cache-byte-cap`. Steps 1 and 2 are implemented, with
-Go unit tests (`go test -race ./...` green on the host). Step 3 is
-deliberately left out (the user's call, 2026-11-07). Left: Swift tests on
-the VM and the VM acceptance run (plan at the end).
+Branch `132-prefetch-cache-byte-cap`, not merged. Steps 1 and 2 are
+implemented and verified on the VM (results at the end). Step 3 is
+deliberately left out (the user's call, 2026-11-07). The user still
+reviews the clone-into-Go change.
 
 ## Problem
 
@@ -110,6 +110,12 @@ sparse). A recreated file would hand fileproviderd zeros. Now:
   evict a busy entry, so its file can't vanish mid-growth or mid-clone.
 - `DomainSession.ensureMaterialized` passes a fresh scratch URL and returns
   it. `cloneForCompletionHandler` is gone.
+- With the KopiaWriter (124), Go runs in the writer, which is sandboxed and
+  can't create files in FileProvider's temp dir (`clonefile`: operation not
+  permitted; found on the VM, every read failed). So the writer clones
+  into `<container>/writer-outgoing/<uuid>` and the Provider moves it into
+  the temp dir (a rename, same volume). On error the Provider removes it.
+  A crash between the two would leave a file there; nothing sweeps it yet.
 
 `prefetch.evict` (076) still drops an entry even when busy, as before.
 
@@ -140,9 +146,9 @@ sparse). A recreated file would hand fileproviderd zeros. Now:
   evicted, room made before a fetch.
 - `gokopiafp/session/ops.go`: `content.ensure` `destPath`; test
   `TestOpContentEnsureClonesIntoDestPath`.
-- `app/KopiaExtension/{KopiaFFI,DomainSession,Extension}.swift`: pass
-  `destPath`, use the returned URL. Only syntax-checked (`swiftc -parse`)
-  so far.
+- `app/KopiaExtension/{KopiaFFI,DomainSession,Extension,WriterClient}.swift`:
+  pass `destPath` (staged through `writer-outgoing` with the writer), use
+  the returned URL.
 - `app/KopiaBrowser/KopiaBrowserApp.swift`, `app/Shared/SharedConstants.swift`:
   `--reset-domains` state-dir cleanup.
 
@@ -165,3 +171,41 @@ sparse). A recreated file would hand fileproviderd zeros. Now:
    After the run it is at or under the cap.
 5. Correctness spot-check: `cmp` a read-back bench file against its
    source; look for `evict`/`evict-oversized` in the prefetch stats.
+
+## VM results (2026-11-07, guest goldenmac, 59 GiB disk)
+
+- `make vm-test-swift` at 0311183a: ext 158 tests (1 skipped), app 91
+  tests, 0 failures. Host processes and pluginkit unchanged before/after.
+- `make vm-deploy` at 0311183a, then `pkill -TERM -x KopiaWriter`.
+- Orphans, `--reset-domains` (via `race124.sh setup`, 05:08): before, 39
+  state dirs (about 4.6 GB, one of them 4.1 GB); after, only the 4 new R124
+  subdomains' dirs. Free space 21 → 25 GB.
+- First `readbench.sh cold 8 512` (05:09): all 8 reads failed with
+  `content.ensure …: cloning prefetch cache file: operation not
+  permitted`. Cause: the writer's sandbox (see "The clone moved into Go").
+  Fixed in 8d95baba.
+- Redeployed 8d95baba (rsync 05:12:59). The writer that `vm-deploy` left
+  running was still on 0311183a (pid 43506, started 05:10:49: issue 130).
+  After `pkill`, the writer that came back was pid 50525, rev 8d95babace02,
+  started 05:13:58.
+- Second `readbench.sh cold 8 512` (05:13–05:14): 8 x 537 MB read,
+  172 MB/s aggregate, 0 fetch failures. `cmp` of 2 files against the
+  source: equal. `writer-outgoing` empty afterward.
+- Media subdomain `store/prefetch`, `du -sk` sampled every second (103
+  samples). Cap computed per sample as min(2 GiB, (free + cache) / 10):
+  - Raw peak: 1,175,680 KB (1.12 GiB) at 05:14:09, with free 11.1 GB and
+    the cap at 1,227,877 KB.
+  - Strict criterion (never over the cap): met, 0 samples over.
+  - Lenient criterion (over only by busy entries; ends at or under): met.
+    End: 458,880 KB with the cap at 836,298 KB.
+  - The cap fell with free space (about 1.34 GB → 0.46 GB during the read)
+    and the cache followed it down.
+- Guest disk: lowest free was 4.17 GB (05:14:33), mostly fileproviderd's
+  materialized copies plus two benchmark snapshots in gofakes3. That is
+  above the 3 GB stop line the sampler enforced.
+- `--remove-domain-id` of one R124 subdomain (05:16): its dir went, the
+  other 3 stayed.
+- `make vm-fixture` (its `--reset-domains`, 05:16): the 3 R124 dirs went;
+  only the new KopiaTest dir is left. Free 24 GB.
+- Not checked: the prefetch evict/evict-oversized stat counts. This build
+  wrote no stats file under the media subdomain's state dir.
