@@ -802,6 +802,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 				"root":         prev.itemFromRecordLive(ctx, root),
 				"baseManifest": prev.st.GetMeta("baseManifest"),
 				"readOnly":     prev.readOnly,
+				"capsResync":   prev.capsResyncPending(),
 			})
 		}
 
@@ -916,6 +917,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 			s.close(ctx)
 			return errResponse(CodeOpFailed, "hydrating store: %v", herr)
 		}
+
+		// Nothing was reported yet: no capabilities to correct (prompts/135).
+		st.SetMeta(metaCapsMode, capsModeOf(a.ReadOnly))
 	} else if a.ManifestID != "" {
 		s.checkPinnedBacking(ctx)
 	}
@@ -948,6 +952,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		"root":         s.itemFromRecordLive(ctx, root),
 		"baseManifest": st.GetMeta("baseManifest"),
 		"readOnly":     a.ReadOnly,
+		// prompts/135: fileproviderd may hold the other mode's capabilities;
+		// Swift signals the working set, whose feed re-reports every item.
+		"capsResync": s.capsResyncPending(),
 	})
 }
 

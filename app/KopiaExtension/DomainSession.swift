@@ -60,6 +60,10 @@ final class DomainSession {
     let readOnly: Bool
     /// Opened through the KopiaWriter rather than in-process.
     let viaWriter: Bool
+    /// The items were last reported in the other mode (r/o vs r/w), so
+    /// fileproviderd holds stale capabilities until the working-set feed
+    /// re-reports them (prompts/135). The opener signals the working set.
+    let capsResync: Bool
 
     var isReadOnly: Bool { readOnly }
     /// Non-nil for a session pinned to one historical manifest (prompts/054's
@@ -67,11 +71,12 @@ final class DomainSession {
     /// external-change poll timer for it (Extension.swift).
     var isPinned: Bool { config.pinnedManifestID != nil }
 
-    private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool) {
+    private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool, capsResync: Bool) {
         self.handle = handle
         self.baseManifest = baseManifest
         self.config = config
         self.readOnly = readOnly
+        self.capsResync = capsResync
         self.viaWriter = KopiaFFI.usesWriter
     }
 
@@ -134,7 +139,8 @@ final class DomainSession {
 
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
 
-        return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config, readOnly: readOnly)
+        return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config,
+                             readOnly: readOnly, capsResync: result.capsResync ?? false)
     }
 
     func close() {
@@ -320,6 +326,9 @@ final class DomainSession {
         /// since the last feed — signalEnumerator each one so FileProvider
         /// re-lists it (prompts/044-rebase-does-not-signal-live-enumerator.md).
         let touchedContainers: [String]?
+        /// More batches of a capability re-report follow (prompts/135):
+        /// finish with moreComing so fileproviderd asks again right away.
+        let more: Bool?
     }
 
     /// Working-set sync anchor: a generation counter that only advances when

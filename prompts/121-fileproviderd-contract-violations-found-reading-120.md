@@ -148,4 +148,6 @@ non-bugs get a one-line refutation with the evidence.
 
 ### Results
 
-_(empty: one line per item, with commit or issue link)_
+- 9: fixed in [[135-rw-capabilities-cached-after-domain-turns-ro]]
+  (branch `135-rw-capabilities-after-ro`, not yet live-verified): r/o
+  create/modify → `.cannotSynchronize`, delete → `.deletionRejected`.

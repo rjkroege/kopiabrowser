@@ -31,10 +31,26 @@ final class ExtensionErrorMappingTests: XCTestCase {
         XCTAssertEqual(code(mapped), NSFileProviderError.notAuthenticated.rawValue)
     }
 
-    func testReadOnlyMapsToNoSuchItem() {
-        // A mutation rejected on a read-only item/domain (design Q8).
+    // prompts/135: a write refused by a r/o mount. Never .noSuchItem (on
+    // modifyItem fileproviderd deletes and re-creates the item, so it
+    // retried forever): .cannotSynchronize stops the retries and shows the
+    // message; a delete is .deletionRejected, which puts the item back.
+    func testReadOnlyMapsToCannotSynchronize() {
         let mapped = Extension.mapError(KopiaFFI.FFIError(code: "read-only", message: "x"))
-        XCTAssertEqual(code(mapped), NSFileProviderError.noSuchItem.rawValue)
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.cannotSynchronize.rawValue)
+        XCTAssertEqual((mapped as NSError).localizedDescription, Extension.readOnlyMessage)
+    }
+
+    func testReadOnlyDeleteMapsToDeletionRejected() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "read-only", message: "x"), deleting: true)
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.deletionRejected.rawValue)
+    }
+
+    func testDeletingOnlyChangesReadOnly() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "not-empty", message: "x"), deleting: true)
+        XCTAssertEqual(code(mapped), NSFileProviderError.directoryNotEmpty.rawValue)
     }
 
     func testRepoUnreachableMapsToServerUnreachable() {

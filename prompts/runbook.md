@@ -63,6 +63,11 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   is still `extension-stderr.log`, for in-process r/o sessions).
 - A Provider logs `session opened, handle N via KopiaWriter` or
   `via in-process (read-only)`.
+- When a mount's mode changes (writer off or back), the Provider logs
+  `capabilities changed for <domain>: now read-only; re-reporting items`,
+  and the next `workingSet.changes` lines report every item (prompts/135).
+  A write refused while r/o shows as a sync error on the item
+  (`.cannotSynchronize`); it uploads once the mount is r/w again.
 - Sessions outlive their Provider. When the Provider comes back, it adopts
   the open session (`repo.open: adopting open session`). If KopiaWriter dies,
   each Provider drops its session (`KopiaWriter went away`) and reopens it

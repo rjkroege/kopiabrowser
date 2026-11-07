@@ -384,6 +384,9 @@ type WorkingSetChanges struct {
 	// FileProvider re-lists it — the fix for
 	// prompts/044-rebase-does-not-signal-live-enumerator.md.
 	TouchedContainers []string `json:"touchedContainers"`
+	// More asks Swift to pass moreComing: a capability re-report
+	// (prompts/135, capsresync.go) has more batches.
+	More bool `json:"more,omitempty"`
 }
 
 // workingSetChanges fast-forwards the mutable top onto the source's latest
@@ -434,6 +437,12 @@ func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, err
 
 		out.TouchedContainers = append(out.TouchedContainers, id)
 	}
+
+	// prompts/135: after a mode change, re-report every item so
+	// fileproviderd drops the old mode's capabilities.
+	resync, more := s.capsResyncNext(ctx, reported)
+	out.Added = append(out.Added, resync...)
+	out.More = more
 
 	if len(out.Added) > 0 || len(out.Removed) > 0 || len(out.TouchedContainers) > 0 {
 		out.Anchor = s.bumpChangeAnchor()

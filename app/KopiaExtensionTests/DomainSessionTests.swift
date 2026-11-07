@@ -42,6 +42,33 @@ final class DomainSessionTests: XCTestCase {
         XCTAssertTrue(session.isReadOnly)
     }
 
+    // prompts/135: a subdomain that opens in the other mode than its items
+    // were last reported in says so, so the Extension re-reports them.
+    func testCapsResyncAfterModeChange() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        let first = try DomainSession.open(domain: domain)
+        XCTAssertFalse(first.capsResync, "fresh store: nothing reported yet")
+        first.close()
+
+        let same = try DomainSession.open(domain: domain)
+        XCTAssertFalse(same.capsResync, "same mode again")
+        same.close()
+
+        var all = DomainConfig.loadAll()
+        guard let i = all.firstIndex(where: { $0.id == domain.identifier.rawValue }) else {
+            return XCTFail("no DomainConfig for the test domain")
+        }
+        all[i].readOnly = true
+        DomainConfig.saveAll(all)
+
+        let ro = try DomainSession.open(domain: domain)
+        XCTAssertTrue(ro.isReadOnly)
+        XCTAssertTrue(ro.capsResync, "r/w store opened r/o")
+        ro.close()
+    }
+
     func testOpenThrowsWithoutMatchingDomainConfig() {
         // A domain whose config was never registered (or already torn down).
         let ghost = NSFileProviderDomain(

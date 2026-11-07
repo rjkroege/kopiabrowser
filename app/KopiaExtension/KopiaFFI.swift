@@ -321,6 +321,9 @@ public struct RepoOpenResult: Decodable {
     public let handle: UInt64
     public let root: FFIItem
     public let baseManifest: String
+    /// fileproviderd may hold the other mode's capabilities for some items
+    /// (prompts/135): the working-set feed will re-report them all.
+    public let capsResync: Bool?
 }
 
 public struct RepoValidateArgs: Encodable {

@@ -1841,6 +1841,60 @@ func (s *Store) ModifiedRecords() []Record {
 	return out
 }
 
+// ItemIDsAfter returns up to limit item IDs greater than after, in byte
+// order, including the pending overlay. Tombstones are included; callers
+// filter. A short result (fewer than limit) means the walk is done. Used to
+// page through every registered item (prompts/135). Cost is O(limit +
+// pending overlay).
+func (s *Store) ItemIDsAfter(after string, limit int) []string {
+	if limit <= 0 {
+		return nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	seen := map[string]bool{}
+	ids := make([]string, 0, limit)
+
+	s.db.View(func(tx *bolt.Tx) error { //nolint:errcheck
+		c := tx.Bucket(bucketItems).Cursor()
+
+		k, _ := c.Seek([]byte(after))
+		for ; k != nil && len(ids) < limit; k, _ = c.Next() {
+			id := string(k)
+			if id == after {
+				continue
+			}
+
+			if p, ok := s.pendingRecords[id]; ok && p.deleted {
+				continue
+			}
+
+			seen[id] = true
+			ids = append(ids, id)
+		}
+
+		return nil
+	})
+
+	for id, p := range s.pendingRecords {
+		if p.deleted || id <= after || seen[id] {
+			continue
+		}
+
+		ids = append(ids, id)
+	}
+
+	sort.Strings(ids)
+
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+
+	return ids
+}
+
 // TombstonesUnder lists tombstoned names under a parent.
 func (s *Store) TombstonesUnder(parentID string) map[string]bool {
 	s.mu.Lock()

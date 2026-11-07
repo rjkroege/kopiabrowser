@@ -198,7 +198,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 }
 
                 observer.finishEnumeratingChanges(
-                    upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: false)
+                    upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: changes.more ?? false)
 
                 // Externally-added/removed/updated content lands in store.bbolt via
                 // rebaseToLatest above, but FileProvider only re-lists a container

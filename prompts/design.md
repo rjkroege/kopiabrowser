@@ -906,7 +906,17 @@ Common preamble to prepend to every prompt:
   Now"** custom action (`snapshot.create`) — the app-UI button can't reach the
   extension's session cross-process, so it points users at that action.
 - **Read-only mode** (Q8): mutating ops rejected in Go (`CodeReadOnly`) and
-  read-only capabilities in Swift.
+  read-only capabilities in Swift. A refused `createItem`/`modifyItem` is
+  `.cannotSynchronize` (keeps the local change, shows an error, no retry);
+  a refused `deleteItem` is `.deletionRejected` (the item comes back).
+  Never `.noSuchItem` (prompts/135).
+- **Mode changes** (prompts/135): the store records the mode its items were
+  last reported in (`capsMode` meta; missing = r/w). A session that opens
+  in the other mode (writer off, or back) returns `capsResync`; the
+  Provider signals the working set, and the feed re-reports every
+  registered item, 1000 per batch with `moreComing`, before recording the
+  new mode. Back in r/w, the Provider also calls `signalErrorResolved` for
+  `.cannotSynchronize`, so writes refused while r/o upload.
 - **Conflict detection** (Q8, LWW): before a snapshot, if the kTLD's latest
   manifest advanced past the store's base, emit `conflict.detected` (→ os_log
   now, app-UI notice later) + a stats `conflict` event; snapshot proceeds

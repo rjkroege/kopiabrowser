@@ -184,6 +184,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         extLog.info("session opened, handle \(s.handle) via \(s.viaWriter ? "KopiaWriter" : (s.isReadOnly ? "in-process (read-only)" : "in-process"), privacy: .public)")
         cachedSession = s
         if !s.viaWriter { Self.noteSession(opened: true) }
+        if s.capsResync { noteModeChanged(s) }
 
         // A pinned-manifest domain's view never changes (prompts/054), so the
         // external-change poll timer has nothing to ever detect — skip it
@@ -193,6 +194,27 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         }
 
         return s
+    }
+
+    /// The session opened in the other mode than the items were last
+    /// reported in (prompts/135): r/w configured but r/o because the
+    /// KopiaWriter is off, or back. fileproviderd still holds the old
+    /// capabilities, so a shell write into a r/o mount would succeed on disk
+    /// and be retried forever. Signal the working set: its feed re-reports
+    /// every item with the new capabilities. Back in r/w, also lift the
+    /// back-off on items refused with .cannotSynchronize while r/o, so they
+    /// upload now.
+    private func noteModeChanged(_ s: DomainSession) {
+        extLog.info("capabilities changed for \(self.domain.identifier.rawValue, privacy: .public): now \(s.isReadOnly ? "read-only" : "read-write", privacy: .public); re-reporting items")
+        guard let manager = NSFileProviderManager(for: domain) else { return }
+        manager.signalEnumerator(for: .workingSet) { error in
+            if let error { extLog.error("signal working set: \(error.localizedDescription, privacy: .public)") }
+        }
+        if !s.isReadOnly {
+            manager.signalErrorResolved(NSFileProviderError(.cannotSynchronize)) { error in
+                if let error { extLog.error("signalErrorResolved: \(error.localizedDescription, privacy: .public)") }
+            }
+        }
     }
 
     public func invalidate() {
@@ -663,7 +685,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("deleteItem failed item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
-                completionHandler(Self.mapError(error))
+                completionHandler(self.mapDeleteError(error, itemIdentifier: itemIdentifier))
             }
 
             progress.completedUnitCount = 1
@@ -983,7 +1005,25 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     // MARK: errors
 
-    static func mapError(_ error: Error) -> Error {
+    /// deleteItem's error. A refusal on a r/o mount is .deletionRejected,
+    /// carrying the item when it can be read: fileproviderd then puts the
+    /// item back on disk (NSFileProviderReplicatedExtension.h, deleteItem).
+    func mapDeleteError(_ error: Error, itemIdentifier: NSFileProviderItemIdentifier) -> Error {
+        guard Self.isReadOnlyRefusal(error) else { return Self.mapError(error) }
+        if let ffi = try? session().item(identifier: itemIdentifier) {
+            return NSError.fileProviderErrorForRejectedDeletion(of: makeItem(ffi))
+        }
+        return Self.mapError(error, deleting: true)
+    }
+
+    static func isReadOnlyRefusal(_ error: Error) -> Bool {
+        (error as? KopiaFFI.FFIError)?.code == "read-only"
+    }
+
+    /// Message on a refused write to a r/o mount; fileproviderd shows it.
+    static let readOnlyMessage = "This KopiaBrowser mount is read-only. Turn on the KopiaWriter (or the mount's read-write mode) to save changes."
+
+    static func mapError(_ error: Error, deleting: Bool = false) -> Error {
         if let ffi = error as? KopiaFFI.FFIError {
             switch ffi.code {
             case "not-found":
@@ -992,7 +1032,20 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // credentials/config problem the user must fix in the app
                 return NSFileProviderError(.notAuthenticated)
             case "read-only":
-                return NSFileProviderError(.noSuchItem) // mutation on a read-only item
+                // prompts/135: a write refused because the mount is r/o.
+                // Never .noSuchItem: on modifyItem that tells fileproviderd
+                // to delete the item on disk, which it re-creates, so it
+                // retried forever. createItem/modifyItem: .cannotSynchronize
+                // keeps the local change, shows an error, and stops retrying
+                // until the item changes on disk or signalErrorResolved
+                // (noteModeChanged, when the mount is r/w again).
+                // deleteItem: .deletionRejected puts the item back.
+                if deleting {
+                    return NSFileProviderError(.deletionRejected)
+                }
+                return NSError(domain: NSFileProviderErrorDomain,
+                               code: NSFileProviderError.cannotSynchronize.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey: readOnlyMessage])
             case "repo-unreachable":
                 return NSFileProviderError(.serverUnreachable)
             case "not-empty":
