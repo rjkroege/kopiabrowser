@@ -34,10 +34,19 @@ struct SnapshotPickerView: View {
         /// disjoint subpath domains alongside, or instead of, a full-source
         /// one.
         var subpath: String?
+        /// prompts/125: true for a domain shown as its own row under its
+        /// source: a subpath domain, or a live read-only full-source one
+        /// (which may sit beside the source's r/w domain and must not take
+        /// over the source row).
+        var attached: Bool = false
 
         /// source alone is no longer unique once a source can have several
-        /// subpath domains — distinguish each row by its subpath too.
-        var id: String { subpath.map { "\(source)\u{0}\($0)" } ?? source }
+        /// subpath domains — distinguish each row by its subpath too, and by
+        /// read-only (prompts/125: a r/o and a r/w subdomain of one path coexist).
+        var id: String {
+            guard attached else { return source }
+            return "\(source)\u{0}\(subpath ?? "")\(config?.readOnly == true ? "\u{0}ro" : "")"
+        }
 
         var displayName: String {
             config?.displayName ?? SnapshotPickerView.defaultMountName(for: source)
@@ -122,7 +131,12 @@ struct SnapshotPickerView: View {
                 // full-source browsing row (below) — multiple subpath
                 // domains of one source must all stay individually visible
                 // and individually removable.
-                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile, subpath: subpath))
+                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile, subpath: subpath,
+                                                attached: true))
+            } else if cfg.readOnly {
+                // prompts/125: a live r/o full-source domain gets its own row;
+                // the source row's config and toggle stay the r/w domain's.
+                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile, attached: true))
             } else {
                 bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg, isFile: isFile)
             }
@@ -166,7 +180,7 @@ struct SnapshotPickerView: View {
                 }
 
                 ForEach(filteredSources) { row in
-                    if row.subpath != nil {
+                    if row.attached {
                         subpathDomainRow(row)
                     } else {
                         sourceRow(row)
@@ -476,19 +490,30 @@ struct SnapshotPickerView: View {
             VStack(alignment: .leading) {
                 HStack(spacing: 4) {
                     Text(row.displayName).bold()
-                    Text("subpath").italic().font(.caption2).foregroundStyle(.secondary)
+                    Text(attachedRowLabel(row)).italic().font(.caption2).foregroundStyle(.secondary)
                 }
-                Text("\(row.source) → \(row.subpath ?? "")").font(.caption).foregroundStyle(.secondary)
+                Text(row.subpath.map { "\(row.source) → \($0)" } ?? row.source)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Button("Unmount", role: .destructive) {
                 if let config = row.config { requestUnmount(config) }
             }
             .buttonStyle(.bordered)
-            .help("Unmount this subpath (edits are saved first; repository files are not deleted)")
+            .help(row.config?.readOnly == true
+                  ? "Unmount this read-only mount (repository files are not deleted)"
+                  : "Unmount this subpath (edits are saved first; repository files are not deleted)")
         }
         .padding(.leading, 20)
         .padding(.vertical, 2)
+    }
+
+    private func attachedRowLabel(_ row: PickerSource) -> String {
+        switch (row.subpath != nil, row.config?.readOnly == true) {
+        case (true, true): return "subpath, read-only"
+        case (true, false): return "subpath"
+        default: return "read-only"
+        }
     }
 
     private func snapshotRow(_ snapshot: ManifestOut, row: PickerSource) -> some View {

@@ -168,14 +168,25 @@ struct KopiaBrowserApp: App {
         // domain in the app" step after a reset, which previously had no
         // scripted equivalent.
         //   open KopiaBrowser.app --args --add-domain <displayName> <source> [--read-only]
+        //       [--manifest <id>] [--subpath <path>]
+        // --manifest pins the domain ("Restore from…", prompts/054) and implies
+        // --read-only; it and --subpath let the 125 live check mount a pinned
+        // or r/o subdomain beside a r/w one without UI scripting.
         if let i = args.firstIndex(of: "--add-domain"), i + 2 < args.count {
             let displayName = args[i + 1]
             let source = args[i + 2]
-            let readOnly = args.contains("--read-only")
+            func value(after flag: String) -> String? {
+                guard let j = args.firstIndex(of: flag), j + 1 < args.count else { return nil }
+                return args[j + 1]
+            }
+            let manifestID = value(after: "--manifest")
+            let subpath = value(after: "--subpath")
+            let readOnly = args.contains("--read-only") || manifestID != nil
             let model = DomainModel()
 
             Task { @MainActor in
-                model.addDomain(displayName: displayName, source: source, readOnly: readOnly)
+                model.addDomain(displayName: displayName, source: source, readOnly: readOnly,
+                                pinnedManifestID: manifestID, subpath: subpath)
             }
         }
 

@@ -582,16 +582,17 @@ final class DomainModel: ObservableObject {
             return
         }
 
-        // prompts/091 Task 3/5: reject a subpath that overlaps any existing
-        // domain of the same source (or coexists with a full-source one),
-        // both directions — the picker (Task 1/4) is expected to check this
-        // live too, but addDomain is the final, authoritative guard.
-        if subpath != nil || domains.contains(where: { $0.source == source }) {
-            let check = canMountSubpath(source: source, subpath: subpath)
-            guard check.ok else {
-                statusMessage = "cannot add \(displayName): \(check.reason ?? "overlaps an existing domain")"
-                return
-            }
+        // prompts/091 Task 3/5: reject a r/w subpath that overlaps any
+        // existing r/w domain of the same source (or coexists with a r/w
+        // full-source one), both directions. The picker (Task 1/4) checks
+        // this live too, but addDomain is the final, authoritative guard.
+        // prompts/125: read-only and pinned domains never commit, so they are
+        // exempt on both sides.
+        let check = canMountSubpath(source: source, subpath: subpath, readOnly: readOnly,
+                                    pinnedManifestID: pinnedManifestID)
+        guard check.ok else {
+            statusMessage = "cannot add \(displayName): \(check.reason ?? "overlaps an existing domain")"
+            return
         }
 
         let config = DomainConfig(displayName: displayName, source: source, readOnly: readOnly,
@@ -634,14 +635,25 @@ final class DomainModel: ObservableObject {
     /// created for `source` without overlapping any domain already mounted
     /// for that same source (prompts/091 Task 3): segment-wise prefix/
     /// contains/equal comparison, plus the full-source + any-subpath
-    /// exclusion — a full-source domain and any subpath domain of the same
-    /// source are never allowed to coexist, in either direction. Exposed so
-    /// the subpath picker (Task 4) can surface a rejection inline as the
-    /// user browses, not just as a post-hoc validation error from addDomain.
-    func canMountSubpath(source: String, subpath: String?) -> (ok: Bool, reason: String?) {
+    /// exclusion. Exposed so the subpath picker (Task 4) can surface a
+    /// rejection inline as the user browses, not just as a post-hoc
+    /// validation error from addDomain.
+    ///
+    /// prompts/125: the overlap rule protects the source's one shared
+    /// snapshot lineage, so it applies only between domains that commit to
+    /// it (read/write and unpinned). A read-only or pinned domain never
+    /// commits, so it may sit beside anything, including a r/w domain of the
+    /// very same path. The defaults describe a r/w live candidate.
+    func canMountSubpath(source: String, subpath: String?, readOnly: Bool = false,
+                         pinnedManifestID: String? = nil) -> (ok: Bool, reason: String?) {
+        guard Self.commitsToLineage(readOnly: readOnly, pinnedManifestID: pinnedManifestID) else {
+            return (true, nil)
+        }
+
         let candidateSegs = pathSegments(subpath)
 
-        for existing in domains where existing.source == source {
+        for existing in domains where existing.source == source
+            && Self.commitsToLineage(readOnly: existing.readOnly, pinnedManifestID: existing.pinnedManifestID) {
             let existingSegs = pathSegments(existing.subpath)
 
             if candidateSegs.isEmpty || existingSegs.isEmpty {
@@ -655,6 +667,12 @@ final class DomainModel: ObservableObject {
         }
 
         return (true, nil)
+    }
+
+    /// True for a domain that commits into its source's snapshot lineage:
+    /// read/write and not pinned to a manifest (prompts/125).
+    private static func commitsToLineage(readOnly: Bool, pinnedManifestID: String?) -> Bool {
+        !readOnly && pinnedManifestID == nil
     }
 
     private func pathSegments(_ subpath: String?) -> [String] {

@@ -406,6 +406,94 @@ final class DomainModelTests: XCTestCase {
         XCTAssertTrue(result.ok)
     }
 
+    // MARK: overlap applies only between domains that commit (prompts/125)
+
+    @MainActor
+    func testCanMountPinnedBesideLiveFullSource() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Live", source: "test@x:/y")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: nil, readOnly: true,
+                                           pinnedManifestID: "m1")
+        XCTAssertTrue(result.ok, result.reason ?? "")
+    }
+
+    @MainActor
+    func testCanMountTwoPinnedOfOneSource() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Old", source: "test@x:/y", readOnly: true,
+                                      pinnedManifestID: "m1")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: nil, readOnly: true,
+                                           pinnedManifestID: "m2")
+        XCTAssertTrue(result.ok, result.reason ?? "")
+    }
+
+    @MainActor
+    func testCanMountPinnedBesideRWSlices() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo/A"),
+                         DomainConfig(displayName: "B", source: "test@x:/y", subpath: "foo/B")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: nil, readOnly: true,
+                                           pinnedManifestID: "m1")
+        XCTAssertTrue(result.ok, result.reason ?? "")
+    }
+
+    @MainActor
+    func testCanMountRWFullSourceBesidePinned() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Old", source: "test@x:/y", readOnly: true,
+                                      pinnedManifestID: "m1")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: nil)
+        XCTAssertTrue(result.ok, result.reason ?? "")
+    }
+
+    @MainActor
+    func testCanMountRWSliceBesidePinnedFullSource() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Old", source: "test@x:/y", readOnly: true,
+                                      pinnedManifestID: "m1")]
+
+        let result = model.canMountSubpath(source: "test@x:/y", subpath: "foo/A")
+        XCTAssertTrue(result.ok, "the picker's r/w slice must not be blocked by a pinned domain")
+    }
+
+    @MainActor
+    func testCanMountLiveReadOnlyBesideRWOfSamePath() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Live", source: "test@x:/y"),
+                         DomainConfig(displayName: "A", source: "test@x:/z", subpath: "foo/A")]
+
+        XCTAssertTrue(model.canMountSubpath(source: "test@x:/y", subpath: nil, readOnly: true).ok,
+                      "a live r/o full-source domain may sit beside the r/w one")
+        XCTAssertTrue(model.canMountSubpath(source: "test@x:/y", subpath: "foo/A", readOnly: true).ok,
+                      "a live r/o slice inside a r/w full-source domain is allowed")
+        XCTAssertTrue(model.canMountSubpath(source: "test@x:/z", subpath: "foo/A", readOnly: true).ok,
+                      "a live r/o slice of the same path as a r/w slice is allowed")
+    }
+
+    @MainActor
+    func testCanMountRWBesideLiveReadOnlySlice() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "RO", source: "test@x:/y", readOnly: true, subpath: "foo")]
+
+        XCTAssertTrue(model.canMountSubpath(source: "test@x:/y", subpath: "foo").ok)
+        XCTAssertTrue(model.canMountSubpath(source: "test@x:/y", subpath: nil).ok)
+    }
+
+    @MainActor
+    func testRWOverlapStillRejectedWithReadOnlyDomainsPresent() {
+        let model = DomainModel()
+        model.domains = [DomainConfig(displayName: "Old", source: "test@x:/y", readOnly: true,
+                                      pinnedManifestID: "m1"),
+                         DomainConfig(displayName: "A", source: "test@x:/y", subpath: "foo")]
+
+        XCTAssertFalse(model.canMountSubpath(source: "test@x:/y", subpath: "foo/bar").ok)
+        XCTAssertFalse(model.canMountSubpath(source: "test@x:/y", subpath: nil).ok)
+    }
+
     // MARK: addDomain/removeDomain via the DomainRegistry seam (prompts/092)
 
     private final class FakeRegistry: DomainRegistry {
@@ -502,6 +590,31 @@ final class DomainModelTests: XCTestCase {
 
         XCTAssertTrue(fake.added.isEmpty)
         XCTAssertEqual(model.domains.count, 1)
+    }
+
+    @MainActor
+    func testAddRestoreDomainBesideLiveRWDomainRegisters() async throws {
+        let (model, fake) = makeModel()
+        model.domains = [DomainConfig(displayName: "Live", source: sliceSource)]
+
+        model.addRestoreDomain(displayName: "Live @ then", source: sliceSource, manifestID: "m1")
+        model.addRestoreDomain(displayName: "Live @ earlier", source: sliceSource, manifestID: "m2")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 2, model.statusMessage)
+        XCTAssertEqual(Set(model.domains.compactMap(\.pinnedManifestID)), ["m1", "m2"])
+    }
+
+    @MainActor
+    func testAddReadOnlySliceOverlappingRWSliceRegisters() async throws {
+        let (model, fake) = makeModel()
+        model.domains = [DomainConfig(displayName: "A", source: sliceSource, subpath: "foo")]
+
+        model.addDomain(displayName: "A (r/o)", source: sliceSource, readOnly: true, subpath: "foo")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 1, model.statusMessage)
+        XCTAssertEqual(model.domains.count, 2)
     }
 
     @MainActor

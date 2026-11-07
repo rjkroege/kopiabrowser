@@ -41,6 +41,23 @@ works great. A mounted tree of 6m was unusable. So mount disjoint subtrees of la
 repositories. All changes to subtrees are (at least suppose to) end up in the same backing
 domain.
 
+## Read-only mounts beside a read/write one
+Only r/w mounts commit, so only they have to be disjoint. Any r/o mount, a
+live read-only one or an old snapshot opened with "Restore from…", can be
+mounted beside a r/w mount of the same tree, even the exact same path.
+
+That makes a handy before/after view. Let something (a build, a script, an
+agent) run against the r/w mount and `diff -r` it against a r/o mount of the
+same path while it works:
+
+- against a "Restore from…" snapshot: everything changed since that snapshot.
+- against a live r/o mount: what changed since the r/o mount last caught up
+  with the latest snapshot. It checks for new snapshots every 15 minutes, so
+  this is roughly the edits not yet committed plus up to 15 minutes of
+  committed ones.
+
+Note that the `diff` reads every file on both sides, which downloads them.
+
 # Limitations
 
 ## Hard links don't work inside a mount

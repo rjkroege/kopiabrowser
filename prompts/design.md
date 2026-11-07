@@ -28,7 +28,10 @@ Rules:
   and a whole-kTLD r/w mount excludes every other r/w mount of that kTLD
   (prompts/091). They all edit **one** mutable top and commit into one
   shared snapshot lineage.
-- r/o subdomains are unrestricted: any number, overlapping anything.
+- r/o subdomains are unrestricted: any number, overlapping anything,
+  including a r/w subdomain of the same path. The overlap check applies
+  only between subdomains that commit (`DomainModel.canMountSubpath`,
+  prompts/125).
 - "FP domain" means Apple's `NSFileProviderDomain` object when the API
   itself is the point. Avoid bare "domain" (ambiguous between kTLD and
   subdomain), "source" in prose (say kTLD), and "slice" (say subdomain).

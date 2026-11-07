@@ -1273,6 +1273,21 @@ rm -rf "$CONTAINER/domains/<domain-id>"
 # 3. re-add the domain in the app; first enumeration re-faults from the repo
 ```
 
+Adding a domain without the UI (prompts/125):
+
+```sh
+open -n KopiaBrowser.app --args --add-domain <name> <source> \
+    [--read-only] [--manifest <manifest-id>] [--subpath <path>]
+```
+
+`--manifest` pins it ("Restore from…") and implies `--read-only`. It takes
+the manifest ID (`kopia snapshot list --manifest-id`, the `manifest:` field),
+not the root object ID (`k…`) that `snapshot list` prints first. A wrong ID
+registers the domain but it never mounts (`repo.open … snapshot not found`).
+Quit the running app first or the hook may not run. Overlap is refused only
+between r/w domains; the status line isn't logged, so check the saved
+domain list for a refusal.
+
 - Resetting **never** touches the kopia repository; all local state is
   reconstructable from it except un-snapshotted dirty deltas — check
   `kvdump -meta` / `delta/` for dirty items **before** wiping.

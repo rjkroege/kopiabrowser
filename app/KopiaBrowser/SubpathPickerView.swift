@@ -30,6 +30,9 @@ struct SubpathPickerView: View {
 
     @State private var selectedPath: String?
     @State private var mountName = ""
+    /// prompts/125: a r/o subdomain never commits, so it may overlap any
+    /// other subdomain of the kTLD, including a r/w one of the same path.
+    @State private var readOnly = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -69,6 +72,8 @@ struct SubpathPickerView: View {
                 }
                 TextField("Mount name", text: $mountName)
                     .textFieldStyle(.roundedBorder)
+                Toggle("Read-only", isOn: $readOnly)
+                    .help("A read-only mount can sit beside a read/write mount of the same path")
             } else {
                 Text("Choose a directory to mount as its own domain.")
                     .font(.callout)
@@ -100,7 +105,7 @@ struct SubpathPickerView: View {
     /// post-hoc error from addDomain.
     private var overlapReason: String? {
         guard let selectedPath else { return nil }
-        return model.canMountSubpath(source: source, subpath: selectedPath).reason
+        return model.canMountSubpath(source: source, subpath: selectedPath, readOnly: readOnly).reason
     }
 
     // Explicit AnyView, not `some View`: this function calls itself to
@@ -206,7 +211,7 @@ struct SubpathPickerView: View {
     private func mount() {
         guard let selectedPath else { return }
 
-        let check = model.canMountSubpath(source: source, subpath: selectedPath)
+        let check = model.canMountSubpath(source: source, subpath: selectedPath, readOnly: readOnly)
         guard check.ok else {
             errorMessage = check.reason
             return
@@ -214,7 +219,7 @@ struct SubpathPickerView: View {
 
         let name = mountName.trimmingCharacters(in: .whitespaces)
         model.addDomain(displayName: name.isEmpty ? selectedPath : name,
-                        source: source, readOnly: false, subpath: selectedPath)
+                        source: source, readOnly: readOnly, subpath: selectedPath)
         dismiss()
     }
 }

@@ -10,74 +10,61 @@ tags: [domains, restore, subpath, regression, put-back]
 related: [054, 061, 063, 075, 091]
 ---
 
-## Restart notes (2026-11-07): start here
+## Status (2026-11-07): implemented, live-verified except Put Back
 
-**State.** Nothing implemented. Branch `125-restore-domain-refused-beside-live-mount`
-is cut from main at `90522980` (050 and 124 merged, 129–135 filed). The
-host runs release `d04949508687` with only `debugexercise` mounted (a
-throwaway source); don't add or remove host domains, the user does that.
+**Decision (the user, 2026-11-07):** any r/o subdomain, live read-only or
+pinned, full or subpath, is mountable beside anything, including a r/w
+subdomain of the same path. The README notes the use: diff a r/o mount
+against the r/w one while something works in it.
 
-**The code, as of today (line numbers checked 2026-11-07):**
-- `app/KopiaBrowser/DomainModel.swift:570` `addDomain`. The 071 duplicate
-  guard first (keep as is), then at ~589 the overlap check runs whenever
-  `subpath != nil` or the source already has any domain.
-- `DomainModel.swift:641` `canMountSubpath(source:subpath:)`: loops over
-  every domain of the source, ignores `readOnly` and `pinnedManifestID`,
-  and "no subpath" counts as overlapping everything. That loop is the bug.
-- Callers: `addDomain` itself; `SubpathPickerView.swift:103` (inline
-  feedback) and `:209` (mount), both for r/w slices (`readOnly: false`);
-  `addRestoreDomain` (`DomainModel.swift` just below `addDomain`) goes
-  through `addDomain` with `readOnly: true` + a pin, from
-  `SnapshotPickerView.swift:536`.
-- Tests: `app/KopiaBrowserTests/DomainModelTests.swift:315` onward. They
-  set `model.domains` directly (no FileProvider registration), so the new
-  cases can do the same.
+**Done (uncommitted on branch `125-restore-domain-refused-beside-live-mount`):**
+- `DomainModel.canMountSubpath` takes the candidate's `readOnly` and
+  `pinnedManifestID`; the overlap check runs only when the candidate and
+  the existing domain both commit (`commitsToLineage`: r/w, unpinned).
+  `addDomain` always calls it and passes both through.
+- Subpath picker: new "Read-only" toggle, so r/o subpath mounts are
+  possible from the UI; the picker's checks and `addDomain` call use it.
+  Picker row ids include read-only, so a r/o and a r/w subpath domain of
+  one path don't collide; the row label says "subpath, read-only".
+- Picker: a live r/o full-source domain gets its own row under its source
+  ("read-only", own Unmount). Before, it took over the source row
+  (`bySource[cfg.source]`), hid the r/w domain and showed its toggle as
+  its own. Found only by reading the app window over UI scripting; the
+  shell checks (saved list, mounts, diff) were all fine.
+- `--add-domain` test hook: `--manifest <id>` (implies `--read-only`) and
+  `--subpath <path>`. Runbook §6 documents it.
+- design.md rule points at `canMountSubpath`; README section
+  "Read-only mounts beside a read/write one".
+- Tests: 8 `canMountSubpath` cases + 2 `addDomain` cases. `make
+  vm-test-swift`: app 91, ext 158 (1 skipped), 0 failures.
 
-**Plan (the Fix section below, made concrete):**
-1. A predicate "commits to the lineage": `!readOnly && pinnedManifestID == nil`.
-2. `canMountSubpath` gains the candidate's `readOnly` and
-   `pinnedManifestID` (default to r/w unpinned so the picker's calls keep
-   their meaning). If the candidate doesn't commit, return ok. In the
-   loop, skip existing domains that don't commit.
-3. `addDomain` passes them through. Keep the error text for the real
-   r/w-vs-r/w conflicts.
-4. **Ask the user before coding** the one open decision: may a live
-   read-only full-source domain sit beside a live r/w domain of the same
-   source? It can't corrupt the lineage (never commits). Recommendation:
-   allow it, since the predicate then needs no special case; but it is two
-   Finder views of the same live tree.
-5. Tests listed under "Tests" below, plus: the picker case (a r/w slice
-   beside a pinned full-source domain is allowed) and the unchanged r/w
-   rejections.
+**Final VM state (2026-11-07 04:0x, fresh `make vm-fixture`):** KopiaTest
+(r/w), Pin1 (`5d747eea…`), Pin2 (`4236baa5…`), LiveRO, DocsRO; saved list,
+`fileproviderctl dump` and CloudStorage agree; r/w `docs` refused; app
+window lists KopiaTest (r/w on), LiveRO (read-only), DocsRO (subpath,
+read-only). No edits made, so the fixture is intact.
 
-**Things to check while there:**
-- Go side: nothing refuses two sessions of one source. Sessions are keyed
-  by state dir (`gokopiafp/session/session.go:784`, `openKey` includes
-  source, subpath, readOnly, manifest), and 124's commit lock is taken
-  only on commit. Since 124 every session, pinned ones too, opens in
-  KopiaWriter (the 129 "scope" behaviour); confirm a pinned and a live
-  session of one source coexist there in the VM run.
-- Put Back (061/063, `PutBackView.swift`): its common flow (pinned domain
-  of a source → that source's live r/w domain) becomes reachable for the
-  first time since 091. It may have its own bugs; note them, file
-  separately unless trivial.
+**Earlier live run (`103ec63f9de6-dirty`):** beside
+the r/w full-source `KopiaTest`, all of these registered and mounted: two
+pinned (different manifests), a live r/o full-source, a live r/o `docs`.
+A r/w `docs` subpath was still refused (not added). After editing
+`README.txt` and adding `docs/new125.txt` in `KopiaTest`, `diff -rq`
+against each r/o mount listed the expected differences. The live r/o
+mount picked the commit up only on poll (15 min interval, or
+`--poll-now`); the README says so.
 
-**Where to run things:**
-- Swift unit tests: `make vm-test-swift` (runbook §10). Never
-  `make test-swift*` on the host while a domain is mounted (quit-app
-  refuses anyway).
-- Live: VM only. `make vm-deploy`, then **restart the guest writer**
-  (`pkill -TERM -x KopiaWriter` on the guest) because of
-  [[130-vm-deploy-writer-relaunch-race]]. `make vm-fixture` (or
-  `race124.sh setup` for subdomains), mount the source r/w, then "Restore
-  from…" an older snapshot, then Put Back one file. Watch the guest disk
-  (`df -h /tmp`; see [[132-prefetch-cache-byte-cap]]).
-- No Go changes are expected, so `actionaudit` isn't required unless Put
-  Back testing commits something unexpected.
+**Not done:**
+- Put Back from a pinned domain into the live r/w one: UI-only (File menu
+  → PutBackView → open panel). The guest is set up for it (`Pin1`,
+  `Pin2`, `KopiaTest` mounted).
+- No unified-log line for `addDomain` refusals (status line only); not
+  needed for the fix.
+- Pin1/Pin2 rows in the app window: shown only when the source row is
+  expanded, which UI scripting couldn't do; check by eye.
 
-**Done when:** the tests below pass in the VM, the live sequence works,
-design.md/runbook mention the rule ("overlap applies only between
-domains that commit"), status → done, merged with the user's OK.
+**Found:** reading the fixture's 0-byte `empty.txt` fails on every mount
+(ETIMEDOUT; Provider: `fetchPartialContents failed … no such file`). Not
+caused by 125. Filed as [[136-empty-file-partial-fetch-no-such-file]].
 
 ## Symptom
 
