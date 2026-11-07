@@ -87,6 +87,19 @@ public enum Shared {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// Deletes every domain's state directory except those named in `kept` —
+    /// for `--reset-domains` (prompts/132), after its removals finish. That
+    /// hook used to delete none, so each reset left every domain's store and
+    /// prefetch cache behind (seen on the VM: one orphan held 8.5 GB).
+    public static func removeAllStateDirs(except kept: Set<String>) {
+        guard let root = containerRoot?.appendingPathComponent("domains", isDirectory: true),
+              let ids = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+
+        for id in ids where !kept.contains(id) {
+            removeStateDir(for: id)
+        }
+    }
+
     static let commitsBlockedKey = "commitsBlocked"
 
     /// Domain IDs whose commits the extension has blocked (prompts/075 E2):

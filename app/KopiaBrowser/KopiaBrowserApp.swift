@@ -54,12 +54,33 @@ struct KopiaBrowserApp: App {
 
         // Scripting hook: remove every registered domain and forget its
         // config — used by acceptance/e2e to start from a clean slate.
+        // prompts/132: also delete the state dirs (store, prefetch cache), as
+        // removeDomain does. Once every removal has finished, every state dir
+        // goes except those of domains that failed to remove; that also
+        // reclaims orphans left by earlier resets.
         if args.contains("--reset-domains") {
             NSFileProviderManager.getDomainsWithCompletionHandler { domains, _ in
+                let group = DispatchGroup()
+                let lock = NSLock()
+                var failed = Set<String>()
+
                 for domain in domains {
-                    NSFileProviderManager.remove(domain) { _ in }
+                    group.enter()
+                    NSFileProviderManager.remove(domain) { error in
+                        if let error {
+                            appLog.error("reset-domains: remove \(domain.identifier.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                            lock.lock()
+                            failed.insert(domain.identifier.rawValue)
+                            lock.unlock()
+                        }
+                        group.leave()
+                    }
                 }
                 DomainConfig.saveAll([], intentionalClear: true)
+
+                group.notify(queue: .main) {
+                    Shared.removeAllStateDirs(except: failed)
+                }
             }
         }
 

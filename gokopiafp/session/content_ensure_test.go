@@ -162,3 +162,52 @@ func TestOpContentEnsureErrors(t *testing.T) {
 		"args": map[string]any{"itemID": root["docs"].ID, "offset": 0, "length": 10}, // a directory
 	}, CodeInvalidRequest)
 }
+
+// destPath (prompts/132): the op clones the cache file there, so the caller
+// holds the bytes even if the byte cap evicts the entry right after.
+func TestOpContentEnsureClonesIntoDestPath(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	media := enumerate(t, m, handle, enumerate(t, m, handle, "root")["media"].ID)
+	big := media["bigasset.bin"]
+
+	ref, err := os.ReadFile(testRepoDir + "/source/media/bigasset.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		offset = 3<<20 + 11
+		length = 128 << 10
+	)
+
+	dest := filepath.Join(t.TempDir(), "clone")
+
+	res := call(t, m, map[string]any{
+		"op": "content.ensure", "handle": handle,
+		"args": map[string]any{"itemID": big.ID, "offset": offset, "length": length, "destPath": dest},
+	})
+
+	var out contentEnsureResult
+	if err := json.Unmarshal(res, &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if out.RegionStart > offset || out.RegionEnd < offset+length {
+		t.Fatalf("region [%d,%d) does not cover requested [%d,%d)", out.RegionStart, out.RegionEnd, offset, offset+length)
+	}
+
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("reading clone: %v", err)
+	}
+
+	if int64(len(got)) < out.RegionEnd {
+		t.Fatalf("clone is %d bytes, want at least %d", len(got), out.RegionEnd)
+	}
+
+	if string(got[out.RegionStart:out.RegionEnd]) != string(ref[out.RegionStart:out.RegionEnd]) {
+		t.Error("clone content mismatch against the repository fixture")
+	}
+}

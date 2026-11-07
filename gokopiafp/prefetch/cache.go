@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/pkg/errors"
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
@@ -23,6 +25,46 @@ const (
 
 	growChunk = 4 << 20 // matches DomainSession.read's Swift-side chunk size
 )
+
+// Byte cap (prompts/132). The cache holds at most
+//
+//	min(MaxBytes, max(2*window, (free + cached) / FreeSpaceDivisor))
+//
+// bytes, where free is the volume's available space (statfs f_bavail) and
+// cached is what the cache already holds. Counting the cache's own bytes
+// keeps the cap from shrinking just because the cache filled the disk it
+// measures. The 2*window floor keeps one sequential reader's read-ahead
+// alive under disk pressure; without it every growth would be dropped and
+// fetched again. Free space is read once per growth step: one statfs call
+// next to a repository read of up to a window.
+const (
+	DefaultMaxBytes  = 2 << 30 // 2 GiB
+	FreeSpaceDivisor = 10      // 10% of (free + cached)
+)
+
+// FreeSpaceFunc reports the bytes available on the volume holding dir.
+// Injectable for tests.
+type FreeSpaceFunc func(dir string) (int64, error)
+
+// StatfsFree is the default FreeSpaceFunc.
+func StatfsFree(dir string) (int64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return 0, errors.Wrap(err, "statfs")
+	}
+
+	return int64(st.Bavail) * int64(st.Bsize), nil //nolint:gosec
+}
+
+// Options configures OpenOptions. Zero fields take the Default* values; a
+// nil FreeSpace means StatfsFree.
+type Options struct {
+	Window              int64
+	MaxFiles            int
+	MaxConcurrentGrowth int
+	MaxBytes            int64
+	FreeSpace           FreeSpaceFunc
+}
 
 var bucketPrefetch = []byte("prefetch")
 
@@ -44,41 +86,67 @@ type persistedEntry struct {
 // at the cost of not letting two concurrent requests for the *same* item
 // grow different regions simultaneously. FileProvider requests for one item
 // are effectively sequential in practice, so this doesn't cost much.
+//
+// bytes (the sum of region widths) and busy are guarded by Cache.mu, not
+// lock. busy counts Ensure calls between getOrCreate and release. A busy
+// entry is never evicted by the caps, so its file can't vanish under a
+// growth or under the clone into a caller's destPath.
 type entry struct {
 	objectID string
 	regions  []Region
 	lock     sync.Mutex
+
+	bytes int64
+	busy  int
 }
 
 // Cache is the directory-of-sparse-files prefetch cache for one domain.
 type Cache struct {
-	dir      string
-	db       *bolt.DB
-	window   int64
-	maxFiles int
-	growSem  chan struct{}
-	rec      *stats.Recorder
+	dir       string
+	db        *bolt.DB
+	window    int64
+	maxFiles  int
+	maxBytes  int64
+	freeSpace FreeSpaceFunc
+	growSem   chan struct{}
+	rec       *stats.Recorder
 
-	mu      sync.Mutex
-	entries map[string]*entry
-	lru     *list.List
-	lruElem map[string]*list.Element
+	mu       sync.Mutex
+	entries  map[string]*entry
+	lru      *list.List
+	lruElem  map[string]*list.Element
+	bytes    int64 // sum of entry.bytes
+	reserved int64 // bytes of growths in flight, not yet in bytes
+	byteCap  int64 // cap from the latest free-space reading
 }
 
 // Open opens (creating if necessary) the cache in dir. window/maxFiles/
-// maxConcurrentGrowth fall back to the Default* constants when <= 0. rec may
-// be nil.
+// maxConcurrentGrowth fall back to the Default* constants when <= 0. The
+// byte cap takes its defaults. rec may be nil.
 func Open(dir string, window int64, maxFiles, maxConcurrentGrowth int, rec *stats.Recorder) (*Cache, error) {
-	if window <= 0 {
-		window = DefaultWindow
+	return OpenOptions(dir, Options{Window: window, MaxFiles: maxFiles, MaxConcurrentGrowth: maxConcurrentGrowth}, rec)
+}
+
+// OpenOptions is Open with the byte cap's knobs exposed (prompts/132).
+func OpenOptions(dir string, o Options, rec *stats.Recorder) (*Cache, error) {
+	if o.Window <= 0 {
+		o.Window = DefaultWindow
 	}
 
-	if maxFiles <= 0 {
-		maxFiles = DefaultMaxFiles
+	if o.MaxFiles <= 0 {
+		o.MaxFiles = DefaultMaxFiles
 	}
 
-	if maxConcurrentGrowth <= 0 {
-		maxConcurrentGrowth = DefaultMaxConcurrentGrowth
+	if o.MaxConcurrentGrowth <= 0 {
+		o.MaxConcurrentGrowth = DefaultMaxConcurrentGrowth
+	}
+
+	if o.MaxBytes <= 0 {
+		o.MaxBytes = DefaultMaxBytes
+	}
+
+	if o.FreeSpace == nil {
+		o.FreeSpace = StatfsFree
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -91,15 +159,17 @@ func Open(dir string, window int64, maxFiles, maxConcurrentGrowth int, rec *stat
 	}
 
 	c := &Cache{
-		dir:      dir,
-		db:       db,
-		window:   window,
-		maxFiles: maxFiles,
-		growSem:  make(chan struct{}, maxConcurrentGrowth),
-		rec:      rec,
-		entries:  map[string]*entry{},
-		lru:      list.New(),
-		lruElem:  map[string]*list.Element{},
+		dir:       dir,
+		db:        db,
+		window:    o.Window,
+		maxFiles:  o.MaxFiles,
+		maxBytes:  o.MaxBytes,
+		freeSpace: o.FreeSpace,
+		growSem:   make(chan struct{}, o.MaxConcurrentGrowth),
+		rec:       rec,
+		entries:   map[string]*entry{},
+		lru:       list.New(),
+		lruElem:   map[string]*list.Element{},
 	}
 
 	if err := c.load(); err != nil {
@@ -108,6 +178,15 @@ func Open(dir string, window int64, maxFiles, maxConcurrentGrowth int, rec *stat
 	}
 
 	c.reconcile()
+
+	// A cache left by an older build, or by a fuller disk, can already be
+	// over the cap: trim it now rather than at the first growth.
+	free, ferr := c.freeSpace(c.dir)
+
+	c.mu.Lock()
+	c.byteCap = c.byteCapLocked(free, ferr)
+	c.trimLocked("")
+	c.mu.Unlock()
 
 	return c, nil
 }
@@ -126,7 +205,9 @@ func (c *Cache) load() error {
 			}
 
 			id := string(k)
-			c.entries[id] = &entry{objectID: pe.ObjectID, regions: pe.Regions}
+			e := &entry{objectID: pe.ObjectID, regions: pe.Regions}
+			c.entries[id] = e
+			c.setBytesLocked(e, regionBytes(e.regions))
 			c.lruElem[id] = c.lru.PushBack(id)
 
 			return nil
@@ -158,12 +239,89 @@ func (c *Cache) reconcile() {
 
 		if err != nil || fi.Size() < furthest {
 			e.regions = nil
+			c.setBytesLocked(e, 0)
 			c.persistLocked(id, e)
 			c.rec.Record(stats.PrefetchEvent{Item: id, Op: "reconcile-reset"})
 		}
 
 		e.lock.Unlock()
 	}
+}
+
+// regionBytes is an entry's resident size. Its regions don't overlap.
+func regionBytes(rs []Region) int64 {
+	n := int64(0)
+	for _, r := range rs {
+		n += r.Width()
+	}
+
+	return n
+}
+
+// byteCapLocked computes the byte cap from a free-space reading (see the
+// DefaultMaxBytes comment). A failed reading falls back to maxBytes.
+func (c *Cache) byteCapLocked(free int64, ferr error) int64 {
+	if ferr != nil {
+		return c.maxBytes
+	}
+
+	share := (free + c.bytes) / FreeSpaceDivisor
+	if floor := 2 * c.window; share < floor {
+		share = floor
+	}
+
+	if share < c.maxBytes {
+		return share
+	}
+
+	return c.maxBytes
+}
+
+// setBytesLocked records e's new resident size.
+func (c *Cache) setBytesLocked(e *entry, n int64) {
+	c.bytes += n - e.bytes
+	e.bytes = n
+}
+
+// trimLocked LRU-evicts whole entries until the cache is under both the
+// file-count cap and the byte cap. It skips busy entries and keep. When only
+// those are left, the cache stays over the cap until they're released.
+func (c *Cache) trimLocked(keep string) {
+	for el := c.lru.Front(); el != nil && c.overLocked(); {
+		next := el.Next()
+
+		id, _ := el.Value.(string)
+		if e := c.entries[id]; id != keep && e.busy == 0 {
+			c.dropLocked(id, "evict")
+		}
+
+		el = next
+	}
+}
+
+func (c *Cache) overLocked() bool {
+	return len(c.entries) > c.maxFiles || c.bytes+c.reserved > c.byteCap
+}
+
+// dropLocked removes an entry, its sparse file and its bbolt row.
+func (c *Cache) dropLocked(id, op string) {
+	if el, ok := c.lruElem[id]; ok {
+		c.lru.Remove(el)
+		delete(c.lruElem, id)
+	}
+
+	if e, ok := c.entries[id]; ok {
+		c.bytes -= e.bytes
+		delete(c.entries, id)
+	}
+
+	os.Remove(c.pathForLocked(id)) //nolint:errcheck
+
+	c.db.Update(func(tx *bolt.Tx) error { //nolint:errcheck
+		return tx.Bucket(bucketPrefetch).Delete([]byte(id))
+	})
+
+	c.rec.Record(stats.PrefetchEvent{Item: id, Op: op})
 }
 
 func (c *Cache) pathForLocked(itemID string) string {
@@ -176,47 +334,58 @@ func (c *Cache) PathFor(itemID string) string {
 	return c.pathForLocked(itemID)
 }
 
-// getOrCreate returns the entry for itemID, evicting the least-recently-used
-// resident entry first if the cache is at its file-count cap and this is a
-// new item.
+// getOrCreate returns the entry for itemID, marked busy; the caller must
+// release it. A new item can put the cache over its file-count cap, so the
+// least-recently-used idle entry is evicted then.
 func (c *Cache) getOrCreate(itemID, objectID string) *entry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if e, ok := c.entries[itemID]; ok {
 		c.lru.MoveToBack(c.lruElem[itemID])
+		e.busy++
+
 		return e
 	}
 
-	if len(c.entries) >= c.maxFiles {
-		c.evictOldestLocked()
-	}
-
-	e := &entry{objectID: objectID}
+	e := &entry{objectID: objectID, busy: 1}
 	c.entries[itemID] = e
 	c.lruElem[itemID] = c.lru.PushBack(itemID)
+
+	c.trimLocked(itemID)
 
 	return e
 }
 
-func (c *Cache) evictOldestLocked() {
-	front := c.lru.Front()
-	if front == nil {
-		return
+// release ends one Ensure's hold on e and trims the cache to its caps.
+//
+// served says the caller already has its bytes (a clone in destPath). Then
+// an entry that alone is larger than the byte cap is dropped at once:
+// served but not retained, instead of flushing every other entry to make
+// room for it. Without a clone the caller still has to read the cache file,
+// so e stays and the other entries go ("keep only it"); e is then the
+// first to go once another item is touched.
+func (c *Cache) release(itemID string, e *entry, served bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	e.busy--
+
+	if c.entries[itemID] != e {
+		return // Evict dropped it while we held it
 	}
 
-	id, _ := front.Value.(string)
-	c.lru.Remove(front)
-	delete(c.lruElem, id)
-	delete(c.entries, id)
+	keep := itemID
 
-	os.Remove(c.pathForLocked(id)) //nolint:errcheck
+	if served {
+		keep = ""
 
-	c.db.Update(func(tx *bolt.Tx) error { //nolint:errcheck
-		return tx.Bucket(bucketPrefetch).Delete([]byte(id))
-	})
+		if e.busy == 0 && e.bytes > c.byteCap {
+			c.dropLocked(itemID, "evict-oversized")
+		}
+	}
 
-	c.rec.Record(stats.PrefetchEvent{Item: id, Op: "evict"})
+	c.trimLocked(keep)
 }
 
 // Evict drops an item's cache entry and sparse file outright — used when a
@@ -233,25 +402,18 @@ func (c *Cache) Evict(itemID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if el, ok := c.lruElem[itemID]; ok {
-		c.lru.Remove(el)
-		delete(c.lruElem, itemID)
+	if _, wasResident := c.entries[itemID]; wasResident {
+		// Distinct from trimLocked's "evict" Op: this is a caller
+		// explicitly reclaiming disk, not the cache's own caps kicking in.
+		c.dropLocked(itemID, "evict-requested")
+		return
 	}
 
-	_, wasResident := c.entries[itemID]
-
-	delete(c.entries, itemID)
 	os.Remove(c.pathForLocked(itemID)) //nolint:errcheck
 
 	c.db.Update(func(tx *bolt.Tx) error { //nolint:errcheck
 		return tx.Bucket(bucketPrefetch).Delete([]byte(itemID))
 	})
-
-	if wasResident {
-		// Distinct from evictOldestLocked's "evict" Op: this is a caller
-		// explicitly reclaiming disk, not the cache's own LRU cap kicking in.
-		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "evict-requested"})
-	}
 }
 
 func (c *Cache) persistLocked(itemID string, e *entry) {
@@ -273,8 +435,27 @@ func (c *Cache) persistLocked(itemID string, e *entry) {
 // item underneath it. Returns the sparse file path and the *whole* covering
 // region (deliberately generous — see prompts/018-prefetch-cache.md), not just
 // the requested slice.
+//
+// The caller reads the returned path after Ensure returns, so the file can
+// be evicted under it. FileProvider callers use EnsureInto instead.
 func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, objectID string, fileSize, offset, length int64) (string, Region, error) {
+	return c.ensure(ctx, r, deJSON, itemID, objectID, fileSize, offset, length, "")
+}
+
+// EnsureInto is Ensure, then an APFS clone of the sparse file into destPath
+// (which must not exist), made before the entry can be evicted. The caller
+// gets bytes the caps can't take away, and the cache can drop the entry
+// right after (prompts/132).
+func (c *Cache) EnsureInto(ctx context.Context, r Reader, deJSON []byte, itemID, objectID string, fileSize, offset, length int64, destPath string) (Region, error) {
+	_, cov, err := c.ensure(ctx, r, deJSON, itemID, objectID, fileSize, offset, length, destPath)
+	return cov, err
+}
+
+func (c *Cache) ensure(ctx context.Context, r Reader, deJSON []byte, itemID, objectID string, fileSize, offset, length int64, destPath string) (string, Region, error) {
 	e := c.getOrCreate(itemID, objectID)
+
+	served := false
+	defer func() { c.release(itemID, e, served) }() // runs after e.lock.Unlock
 
 	e.lock.Lock()
 	defer e.lock.Unlock()
@@ -284,31 +465,78 @@ func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 		// bytes read against the old ObjectID.
 		e.objectID = objectID
 		e.regions = nil
+
+		c.mu.Lock()
+		c.setBytesLocked(e, 0)
+		c.mu.Unlock()
+
 		os.Remove(c.pathForLocked(itemID)) //nolint:errcheck
 		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "invalidate"})
 	}
 
 	end := offset + length
 
-	if cov, ok := covering(e.regions, offset, end); ok {
+	cov, ok := covering(e.regions, offset, end)
+	if ok {
 		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "hit", RegionStart: cov.Start, RegionEnd: cov.End})
-		return c.pathForLocked(itemID), cov, nil
+	} else {
+		var err error
+
+		cov, err = c.grow(ctx, r, deJSON, itemID, e, fileSize, offset, end, destPath != "")
+		if err != nil {
+			return "", Region{}, err
+		}
 	}
 
+	if destPath != "" {
+		if err := cloneFile(c.pathForLocked(itemID), destPath); err != nil {
+			return "", Region{}, err
+		}
+
+		served = true
+	}
+
+	return c.pathForLocked(itemID), cov, nil
+}
+
+// grow fetches whatever [offset,end) needs, records the new regions and
+// size, and returns the covering region. Caller holds e.lock. cloning says
+// the caller will clone the result (EnsureInto).
+func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) (Region, error) {
 	select {
 	case c.growSem <- struct{}{}:
 		defer func() { <-c.growSem }()
 	case <-ctx.Done():
-		return "", Region{}, ctx.Err()
+		return Region{}, ctx.Err()
 	}
 
 	target, idx, fetchFrom, fetchTo := growthTarget(e.regions, c.window, fileSize, offset, end)
 
+	// Reserve the growth first and make room for it, so the disk peak stays
+	// near the cap instead of overshooting by every in-flight growth (one
+	// fetchContents can grow a whole file in one step). An entry that will be
+	// cloned and is too big to keep gets dropped after the clone, so it
+	// doesn't push the other entries out.
+	need := max64(0, fetchTo-fetchFrom)
+
+	c.mu.Lock()
+	c.reserved += need
+
+	if !cloning || e.bytes+need <= c.byteCap {
+		c.trimLocked(itemID)
+	}
+	c.mu.Unlock()
+
 	start := time.Now()
 
 	if err := c.growTo(r, deJSON, itemID, fetchFrom, fetchTo); err != nil {
+		c.mu.Lock()
+		c.reserved -= need
+		c.mu.Unlock()
+
 		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "grow", Err: err.Error()})
-		return "", Region{}, err
+
+		return Region{}, err
 	}
 
 	if idx >= 0 {
@@ -319,6 +547,15 @@ func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 
 	e.regions = mergeAdjacent(e.regions)
 	c.persistLocked(itemID, e)
+
+	// Size and free space changed: refresh the byte cap. release trims.
+	free, ferr := c.freeSpace(c.dir)
+
+	c.mu.Lock()
+	c.reserved -= need
+	c.setBytesLocked(e, regionBytes(e.regions))
+	c.byteCap = c.byteCapLocked(free, ferr)
+	c.mu.Unlock()
 
 	op := "extend"
 	if idx < 0 {
@@ -334,10 +571,42 @@ func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 
 	cov, ok := covering(e.regions, offset, end)
 	if !ok {
-		return "", Region{}, errors.New("prefetch: grown region unexpectedly does not cover request")
+		return Region{}, errors.New("prefetch: grown region unexpectedly does not cover request")
 	}
 
-	return c.pathForLocked(itemID), cov, nil
+	return cov, nil
+}
+
+// cloneFile makes dst an APFS clone of src, falling back to a byte copy
+// when the volume can't clone (same as Foundation's copyItem, which the
+// Swift side used before prompts/132).
+func cloneFile(src, dst string) error {
+	err := unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, unix.ENOTSUP) && !errors.Is(err, unix.EXDEV) {
+		return errors.Wrap(err, "cloning prefetch cache file")
+	}
+
+	in, err := os.Open(src)
+	if err != nil {
+		return errors.Wrap(err, "opening prefetch cache file")
+	}
+	defer in.Close() //nolint:errcheck
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return errors.Wrap(err, "creating clone destination")
+	}
+
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close() //nolint:errcheck
+		return errors.Wrap(err, "copying prefetch cache file")
+	}
+
+	return errors.Wrap(out.Close(), "closing clone destination")
 }
 
 // growTo reads [from,to) through r and writes it directly into the item's
@@ -403,4 +672,22 @@ func (c *Cache) ResidentCount() int {
 	defer c.mu.Unlock()
 
 	return len(c.entries)
+}
+
+// ResidentBytes reports the cache's resident size, the sum of its region
+// widths (test/diagnostic helper).
+func (c *Cache) ResidentBytes() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.bytes
+}
+
+// ByteCap reports the cap from the latest free-space reading
+// (test/diagnostic helper).
+func (c *Cache) ByteCap() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.byteCap
 }

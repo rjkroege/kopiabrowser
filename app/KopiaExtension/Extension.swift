@@ -473,8 +473,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // on the same item reuses the same growth, and a clone
                     // (not a fresh read) is what's handed to the completion
                     // handler (prompts/018-prefetch-cache.md).
-                    let region = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size)
-                    url = try session.cloneForCompletionHandler(cachePath: region.cachePath, domain: self.domain)
+                    let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size,
+                                                                         domain: self.domain)
+                    url = clone
                     bytesReported = region.regionEnd - region.regionStart
                 }
 
@@ -560,8 +561,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // already resident, per prompts/018-prefetch-cache.md: this is
                     // what collapses a sequential reader's request count
                     // instead of just answering each one a bit faster.
-                    let region = try session.ensureMaterialized(itemID: storeID, offset: start, length: length)
-                    url = try session.cloneForCompletionHandler(cachePath: region.cachePath, domain: self.domain)
+                    let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: start, length: length,
+                                                                         domain: self.domain)
+                    url = clone
                     reportedStart = region.regionStart
                     reportedLength = region.regionEnd - region.regionStart
                 }

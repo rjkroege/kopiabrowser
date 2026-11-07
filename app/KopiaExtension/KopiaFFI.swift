@@ -373,16 +373,20 @@ public struct RepoValidateArgs: Encodable {
 /// content.ensure (prompts/018-prefetch-cache.md): materialize [offset,offset+length)
 /// of a clean item's content into the prefetch cache's sparse file, growing
 /// it if needed, and return the whole covering region — which can be, and
-/// usually is, larger than what was asked for.
+/// usually is, larger than what was asked for. With destPath, Go also clones
+/// the cache file there before returning (prompts/132): the byte cap can then
+/// evict the cache entry right away without racing the caller.
 public struct ContentEnsureArgs: Encodable {
     public var itemID: String
     public var offset: Int64
     public var length: Int64
+    public var destPath: String?
 
-    public init(itemID: String, offset: Int64, length: Int64) {
+    public init(itemID: String, offset: Int64, length: Int64, destPath: String? = nil) {
         self.itemID = itemID
         self.offset = offset
         self.length = length
+        self.destPath = destPath
     }
 }
 

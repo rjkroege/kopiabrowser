@@ -648,11 +648,18 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 // Only clean (non-dirty) file items go through this path: dirty content can
 // change under us via UpdateContent, so it is never cached here and keeps
 // using the existing delta-area read path (Manager.Read/kfp_read).
+//
+// destPath (optional, prompts/132): clone the cache file there before
+// returning. The FileProvider callers pass a fresh scratch path and hand it
+// to the completion handler. Cloning Go-side, while the entry is held, lets
+// the byte cap evict the entry right after without racing the caller.
+// cachePath is still returned, but with destPath it may already be gone.
 func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ItemID string `json:"itemID"`
-		Offset int64  `json:"offset"`
-		Length int64  `json:"length"`
+		ItemID   string `json:"itemID"`
+		Offset   int64  `json:"offset"`
+		Length   int64  `json:"length"`
+		DestPath string `json:"destPath"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -684,7 +691,14 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 
 	err = s.readRetryingMissingBlob(ctx, "content.ensure", a.ItemID, func() error {
 		var rerr error
-		path, region, rerr = s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
+
+		if a.DestPath == "" {
+			path, region, rerr = s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
+			return rerr
+		}
+
+		path = s.prefetch.PathFor(a.ItemID)
+		region, rerr = s.prefetch.EnsureInto(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length, a.DestPath)
 
 		return rerr
 	})
