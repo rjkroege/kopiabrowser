@@ -1,7 +1,7 @@
 ---
 id: 125
 title: "\"Restore from…\" is refused for a source that already has a domain: 091's subpath overlap check applies to pinned domains"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-11-05
@@ -10,7 +10,7 @@ tags: [domains, restore, subpath, regression, put-back]
 related: [054, 061, 063, 075, 091]
 ---
 
-## Status (2026-11-07): implemented, live-verified except Put Back
+## Status (2026-11-07): done (the user confirmed, incl. Put Back)
 
 **Decision (the user, 2026-11-07):** any r/o subdomain, live read-only or
 pinned, full or subpath, is mountable beside anything, including a r/w
