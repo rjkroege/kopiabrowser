@@ -149,5 +149,5 @@ non-bugs get a one-line refutation with the evidence.
 ### Results
 
 - 9: fixed in [[135-rw-capabilities-cached-after-domain-turns-ro]]
-  (branch `135-rw-capabilities-after-ro`, not yet live-verified): r/o
+  (branch `135-rw-capabilities-after-ro`, VM-verified 2026-11-07 for create/modify): r/o
   create/modify → `.cannotSynchronize`, delete → `.deletionRejected`.

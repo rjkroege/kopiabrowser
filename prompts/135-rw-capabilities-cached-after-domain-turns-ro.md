@@ -1,7 +1,7 @@
 ---
 id: 135
 title: "When a r/w domain opens read-only, fileproviderd keeps the items' r/w capabilities and retries writes forever"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-11-07
@@ -13,11 +13,11 @@ related: [124, 121, 129]
 ## Restart notes (2026-11-07)
 
 - Branch `135-rw-capabilities-after-ro`, from `main` at `29741090`.
-- Phase 1 is done: both fixes are implemented, Go tests pass
-  (`go test -race ./...`), the extension sources typecheck. Nothing is
-  built, deployed or tested on the VM yet.
-- Next: the VM plan under "Left to verify". Swift tests first.
-- One user decision is open (below). The code takes the default.
+  Not merged.
+- Done: implemented (`5688b217`), Swift tests and the VM acceptance pass.
+  Results under "VM results".
+- One user decision is open (below), for review. The code takes (a).
+- Guest left on a fresh `make vm-fixture`, writer registered and running.
 
 ## Problem
 
@@ -136,9 +136,9 @@ don't stop shell writes, or in the moment before the re-report lands):
 (a) never loses what the user typed. (b) keeps the mount exactly equal to
 the repository.
 
-## Left to verify (VM)
+## VM plan
 
-Plan, in order (see 124 "Writer off" for the earlier run):
+In order (see 124 "Writer off" for the earlier run):
 1. `make vm-test-swift` (`ARGS=--fixture` if fixture-count tests fail).
 2. `make vm-deploy`; on the guest `pkill -TERM -x KopiaWriter` (130);
    `make vm-fixture`.
@@ -157,3 +157,52 @@ Plan, in order (see 124 "Writer off" for the earlier run):
 8. Writer back: launch the app plainly (`WriterAgent.ensureRegistered`
    reloads the r/w domains). Expect `capabilities changed … now
    read-write`, and any file kept in step 6 to upload (snapshot list).
+
+## VM results (2026-11-07, guest, build `5688b217cf2c`)
+
+- **Swift tests:** ext 161 (1 skipped), app 91, 0 failures, including the
+  new `testCapsResyncAfterModeChange` and the read-only mapping tests.
+  - The first two runs failed 44 ext tests with `decrypt blob … cipher:
+    message authentication failed`. Cause: the tests' scratch container
+    (`$TMPDIR/kopiabrowser-test-container/kopia/cache`) kept the previous
+    fixture repo's cached `kopia.repository`. `--fixture` makes a new repo
+    but doesn't clear that cache. Deleting it fixed the run. Not 135; worth
+    a fix in `tools/vm/test-swift.sh --fixture`.
+- **Deploy:** `make vm-deploy`, then `pkill -TERM -x KopiaWriter`. The
+  writer used afterwards logged `KopiaWriter started pid 37737 rev
+  5688b217cf2c` at 04:51:17 (after the rsync).
+- **Baseline r/w:** `echo > base135.txt` committed through the writer
+  (snapshot 04:51:59).
+- **Writer off** (`--writer-unregister --reload-domains`, 04:52:28):
+  - `session opened, handle 1 via in-process (read-only)`, then
+    `capabilities changed … now read-only`, then `workingSet.changes: +9`
+    (every registered item).
+  - Every re-reported item got the `uchg` flag on disk (`ls -lO`).
+  - Shell, in the mount root:
+    - `echo more >> README.txt`: `Operation not permitted`.
+    - `rm empty.txt`: `Operation not permitted`.
+    - `mv base135.txt …`: `Operation not permitted`.
+    - `echo x > docs/t135-sub`: `Operation not permitted`.
+    - `echo x > t135` and `mkdir d135`: succeed locally. The mount root
+      itself carries no `uchg`, so new top-level entries can still be made.
+  - Those two reached the Provider once each (04:53:13,
+    `createItem failed … read-only`). `fileproviderctl dump`:
+    `create-item: 🛑 … next:'never' count:1 error:'NSError: FP -2005 "This
+    KopiaBrowser mount is read-only. …"' domain:cannotSynchronize`.
+  - 5 min 39 s later: still `count:1`, `next:'never'`, no more
+    `createItem` calls, `stream reset: no`. **Acceptance met.**
+- **Writer back** (plain app launch, 04:59): `writer: notRegistered →
+  enabled`; the app's reload reconnected the domain. The next read
+  started the writer (`pid 38044 rev 5688b217cf2c`):
+  - `session opened … via KopiaWriter`, `capabilities changed … now
+    read-write`, `workingSet.changes: +12`.
+  - `t135` and `d135` were retried at once (`createItem done`, 05:02:39)
+    and committed (snapshot 05:02:44, files 65 → 66, dirs 12 → 13).
+  - `uchg` gone from `README.txt` and `docs`.
+- Not tested: `deleteItem` → `.deletionRejected`. On this mount no delete
+  reaches the Provider (the system refuses it first). Only the unit test
+  covers it.
+- Side note: after the reload, the app logs `reloadExtension: disconnecting`
+  but nothing on success; fileproviderd's `is being re-connected` line is
+  the confirmation. The Provider only starts on the next request, so an
+  `ls` alone may not show a new session.
