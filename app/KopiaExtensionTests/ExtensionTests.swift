@@ -147,6 +147,38 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(resultURL)).count, 0)
     }
 
+    // MARK: fetchPartialContents
+
+    // prompts/136: a partial fetch of a 0-byte file must return an existing,
+    // empty file and the range [0,0). It used to fail with "no such file".
+    func testFetchPartialContentsEmptyFileReturnsExistingEmptyFile() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let itemID = try TestDomainHarness.resolveItemID(try ext.session(), path: "empty.txt")
+
+        for alignment in [4096, 1] {
+            let exp = expectation(description: "fetchPartialContents align=\(alignment)")
+            var resultURL: URL?
+            var resultRange = NSRange(location: -1, length: -1)
+            _ = ext.fetchPartialContents(for: NSFileProviderItemIdentifier(itemID), version: dummyVersion,
+                                         request: NSFileProviderRequest(),
+                                         minimalRange: NSRange(location: 0, length: 4096),
+                                         aligningTo: alignment, options: []) { url, _, range, _, error in
+                XCTAssertNil(error)
+                resultURL = url
+                resultRange = range
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+
+            let url = try XCTUnwrap(resultURL)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertEqual(try Data(contentsOf: url).count, 0)
+            XCTAssertEqual(resultRange, NSRange(location: 0, length: 0))
+        }
+    }
+
     // MARK: fetchPartialContents (alignment math)
 
     func testFetchPartialContentsAlignmentMath() throws {

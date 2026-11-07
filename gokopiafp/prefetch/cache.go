@@ -345,16 +345,20 @@ func (c *Cache) Ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 // the sparse file *is* the destination for every repository read this
 // mechanism performs. A short/EOF read stops early rather than erroring,
 // same convention as DomainSession.read.
+//
+// The file is created even when [from,to) is empty: Ensure returns its path
+// and the caller clones it, so it must exist. A 0-byte item grows to the
+// region [0,0) and reads nothing (prompts/136).
 func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) error {
-	if to <= from {
-		return nil
-	}
-
 	f, err := os.OpenFile(c.pathForLocked(itemID), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return errors.Wrap(err, "opening prefetch cache file")
 	}
 	defer f.Close() //nolint:errcheck
+
+	if to <= from {
+		return nil
+	}
 
 	buf := make([]byte, growChunk)
 	pos := from

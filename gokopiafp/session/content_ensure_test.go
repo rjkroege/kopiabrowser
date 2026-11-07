@@ -77,6 +77,34 @@ func TestOpContentEnsureServesCleanFile(t *testing.T) {
 	}
 }
 
+// TestOpContentEnsureEmptyFile: the fixture's 0-byte empty.txt asked for
+// [0,0) must come back as [0,0) with a cache file that exists and is empty.
+// The Swift side clones that path; before prompts/136 it was never created.
+func TestOpContentEnsureEmptyFile(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+
+	empty := enumerate(t, m, handle, "root")["empty.txt"]
+	if empty.Size != 0 {
+		t.Fatalf("empty.txt size = %d, want 0", empty.Size)
+	}
+
+	out := contentEnsure(t, m, handle, empty.ID, 0, 0)
+
+	if out.RegionStart != 0 || out.RegionEnd != 0 {
+		t.Fatalf("region = [%d,%d), want [0,0)", out.RegionStart, out.RegionEnd)
+	}
+
+	fi, err := os.Stat(out.CachePath)
+	if err != nil {
+		t.Fatalf("cache file missing: %v", err)
+	}
+
+	if fi.Size() != 0 {
+		t.Fatalf("cache file size = %d, want 0", fi.Size())
+	}
+}
+
 func TestOpContentEnsureSecondCallIsAHit(t *testing.T) {
 	m := NewManager()
 	handle := openSession(t, m, false)

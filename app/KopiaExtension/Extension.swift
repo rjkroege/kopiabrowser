@@ -397,7 +397,15 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let reportedStart: Int64
                 let reportedLength: Int64
 
-                if ffi.dirty == true {
+                if ffi.size == 0 {
+                    // An empty file has nothing to fetch: hand back an empty
+                    // scratch file for [0,0), as fetchContents does. Going
+                    // through the prefetch cache here used to return a cache
+                    // path that was never created (prompts/136).
+                    url = try session.makeScratchFile(domain: self.domain)
+                    reportedStart = 0
+                    reportedLength = 0
+                } else if ffi.dirty == true {
                     // Dirty content: unchanged direct read from the delta area
                     // (prompts/018-prefetch-cache.md scope — never cached).
                     url = try session.makeScratchFile(domain: self.domain)

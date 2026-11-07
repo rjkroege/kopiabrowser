@@ -453,3 +453,52 @@ func TestEnsureSurvivesReopen(t *testing.T) {
 		t.Fatalf("expected a cache hit after reopen with no new reads, region=%v", region)
 	}
 }
+
+// TestEnsureEmptyFileCreatesCacheFile: a 0-byte item grows to [0,0) and
+// reads nothing. Ensure still returns a path, which the caller clones, so
+// the file must exist. Before prompts/136 it did not, and `cat` of an empty
+// file failed with "no such file".
+func TestEnsureEmptyFileCreatesCacheFile(t *testing.T) {
+	c, dir := openTestCache(t, 1000, 64)
+	r := &fakeReader{size: 0}
+
+	check := func(c *Cache, label string) {
+		t.Helper()
+
+		path, region, err := c.Ensure(context.Background(), r, nil, "empty", "obj1", 0, 0, 0)
+		if err != nil {
+			t.Fatalf("%s: Ensure: %v", label, err)
+		}
+
+		if region != (Region{Start: 0, End: 0}) {
+			t.Fatalf("%s: region = %v, want [0,0)", label, region)
+		}
+
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("%s: cache file missing: %v", label, err)
+		}
+
+		if fi.Size() != 0 {
+			t.Fatalf("%s: cache file size = %d, want 0", label, fi.Size())
+		}
+	}
+
+	check(c, "fresh")
+	check(c, "hit")
+	c.Close()
+
+	// After a reopen the persisted [0,0) region is either a hit or reset by
+	// reconcile; either way the path must exist.
+	c2, err := Open(dir, 1000, 64, 0, nil)
+	if err != nil {
+		t.Fatalf("reopening: %v", err)
+	}
+	defer c2.Close()
+
+	check(c2, "reopen")
+
+	if n := atomic.LoadInt64(&r.reads); n != 0 {
+		t.Fatalf("expected no repository reads for an empty file, got %d", n)
+	}
+}
