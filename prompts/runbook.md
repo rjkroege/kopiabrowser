@@ -70,7 +70,10 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
 - **Rebuilding while it runs:** it's a process of the old build, like a
   Provider. After deploying a new build, kill it (`pkill -x KopiaWriter`;
   SIGTERM closes its sessions, which flushes pending edits). launchd starts
-  the new binary on the next connection.
+  the new binary on the next connection. Kill it *after* the new files are
+  in place: a connected Provider gets it relaunched at once, and a writer
+  started before the copy keeps the old build (prompts/130). Each start
+  writes a `go archive revision` line to its log, which names the build (`dev` from `make app`).
 
 **Picking up a code change in the running extension: do not `kill` the
 `Provider` process.** `fileproviderd` treats an unannounced process death as

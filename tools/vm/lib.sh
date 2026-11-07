@@ -83,6 +83,21 @@ stop_if_running() {
 GUEST_QUIT_APP="pkill -TERM -f 'KopiaBrowser\\.app/Contents/MacOS/KopiaBrowser' 2>/dev/null
   for i in \$(seq 20); do pgrep -f 'KopiaBrowser\\.app/Contents/MacOS/KopiaBrowser' >/dev/null || break; sleep 0.5; done; true"
 
+# GUEST_STOP_WRITER: guest shell snippet that stops KopiaWriter and waits
+# for it to exit. SIGTERM closes its sessions, which flushes pending edits
+# (launchd's ExitTimeOut is 120 s). A connected Provider makes launchd start
+# it again on its next request, from whatever files are in place then.
+GUEST_STOP_WRITER="pkill -TERM -x KopiaWriter && for i in \$(seq 120); do pgrep -x KopiaWriter >/dev/null || break; sleep 1; done; true"
+
+# writer_check [--since EPOCH] [--go-rev REV]: runs guest-writer-check.sh
+# on the guest. Fails if the running KopiaWriter isn't the deployed build
+# (prompts/130). EPOCH is on the guest's clock.
+writer_check() {
+  local here
+  here="$(dirname "${BASH_SOURCE[0]}")"
+  ssh -o BatchMode=yes "$SSH_HOST" bash -s -- "$@" <"$here/guest-writer-check.sh"
+}
+
 # icloud_guard: runs guest-icloud-check.sh on the guest. Exits the calling
 # script when the guest is signed in to iCloud, or when that can't be read.
 # Every script that touches the guest's app, Keychain or test repo calls

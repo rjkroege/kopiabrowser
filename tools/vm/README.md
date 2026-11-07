@@ -40,7 +40,7 @@ testing" covers the workflow.
 | `vm-ssh` | `vm.sh ssh` | shell on the guest |
 | `vm-run CMD='…'` | `vm.sh run` | one command on the guest, after the iCloud check |
 | `vm-build` | `build.sh` | host Debug build into `build/vm` (see rule 2) |
-| `vm-deploy` | `deploy.sh` | build, then rsync the app to `~/Deploy/KopiaBrowser.app`, register it, unregister other copies, copy `/usr/local/bin/kopia` to `~/Deploy/bin/kopia` (`NOBUILD=1` skips the build) |
+| `vm-deploy` | `deploy.sh` | build, then rsync the app to `~/Deploy/KopiaBrowser.app`, register it, unregister other copies, stop KopiaWriter again and check a relaunched one runs the new build (`guest-writer-check.sh`), copy `/usr/local/bin/kopia` to `~/Deploy/bin/kopia` (`NOBUILD=1` skips the build) |
 | `vm-make-repo` | `make-repo.sh [--fresh]` | `tools/mkrepo.sh` on the guest with the deployed CLI (`KOPIA_BIN`) |
 | `vm-attach` | `attach.sh [--reset]` | `--add-test-domain` on the guest; waits for the KopiaTest mount |
 | `vm-fixture` | `vm.sh fixture` | fresh repo + `attach --reset` |
@@ -87,6 +87,15 @@ Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default
   in `timeout` silently disables the XCTest injection (the app just sits
   with no window). The Debug build's `get-task-allow` is enough for the
   injection; no re-signing.
+- A connected guest Provider makes launchd relaunch KopiaWriter as soon as
+  it is stopped, from whatever files are in place (prompts/130,
+  2026-11-07). Stopping it only before the rsync left it running the old
+  build. `deploy.sh` stops it again after the rsync and lsregister, then
+  `guest-writer-check.sh` compares the running writer's start time, the
+  inodes it maps (`lsof`) and its `go archive revision` log line with the
+  deployed build. `strings` on the deployed file can't tell: it reads the
+  new file, not what the process mapped. `build.sh` stamps the Go archive
+  with the revision so that log line means something in a Debug build.
 - kopia saving its password to the guest's login keychain fails over ssh
   (locked keychain, exit status 36). `make-repo.sh` sets
   `KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false`; every caller passes

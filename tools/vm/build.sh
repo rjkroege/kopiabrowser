@@ -46,7 +46,17 @@ unregister() {
 trap unregister EXIT
 
 echo "== FFI archive + entitlements check (no quit-app) =="
-make check-entitlements build/libkopiafp.a
+# Stamp the Go archive with REV, as `make release` does, so the Provider's
+# and KopiaWriter's logs say which build they run ("go archive revision",
+# checked by guest-writer-check.sh; prompts/130). make's mtime rule can't see
+# a flag change, so rebuild unless this script built the archive last with
+# the same REV. The stamp records REV and the archive's mtime, so `make app`
+# or `make release` rebuilding it in between also forces a rebuild.
+STAMP=build/libkopiafp.rev
+archive_id() { echo "$REV $(stat -f %m build/libkopiafp.a 2>/dev/null)"; }
+[ "$(cat "$STAMP" 2>/dev/null)" = "$(archive_id)" ] || rm -f build/libkopiafp.a
+make check-entitlements build/libkopiafp.a GOEXTRA="-ldflags '-X main.revision=$REV'"
+archive_id >"$STAMP"
 
 echo "== xcodebuild Debug -> $VM_BUILD (revision $REV, CFBundleVersion 1) =="
 (cd app && xcodebuild -project KopiaBrowser.xcodeproj \

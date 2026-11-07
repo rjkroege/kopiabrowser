@@ -5,7 +5,8 @@
 # 3 unreachable; 4 signed in to iCloud (or that can't be ruled out).
 #
 # Checks, in order: utmctl status, ssh, the iCloud rule, the deployed app's
-# KopiaGitRevision against the host's build/vm build, the Provider's
+# KopiaGitRevision against the host's build/vm build, that a running
+# KopiaWriter maps the deployed files and Go revision, the Provider's
 # PlugInKit registration, and, if the guest has a KopiaTest domain, that it
 # serves a file (which also shows the extension is enabled).
 set -uo pipefail
@@ -35,7 +36,10 @@ if [ -z "$GUEST_REV" ]; then
 elif [ -n "$HOST_REV" ] && [ "$GUEST_REV" != "$HOST_REV" ]; then
   PROBLEMS+=("deployed revision $GUEST_REV != host build $HOST_REV (make vm-deploy)")
 fi
-echo "kopia CLI: $(guest "cat $DEPLOY_DIR/bin/kopia.version 2>/dev/null || echo '<not deployed>'")"
+if [ -n "$GUEST_REV" ] && ! writer_check --go-rev "$GUEST_REV"; then
+  PROBLEMS+=("KopiaWriter isn't running the deployed build (make vm-deploy stops it)")
+fi
+echo "kopia CLI:$(guest "cat $DEPLOY_DIR/bin/kopia.version 2>/dev/null || echo '<not deployed>'")"
 
 REG=$(guest "pluginkit -m -v -A -i $PROVIDER_ID" 2>&1)
 echo "registration: ${REG:-<not registered>}"

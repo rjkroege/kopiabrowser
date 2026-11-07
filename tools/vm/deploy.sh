@@ -40,10 +40,11 @@ done
 echo "guest UDID $GUEST_UDID is provisioned"
 
 echo "== stop the guest's KopiaWriter (prompts/124) =="
-# It's a process of the old build. SIGTERM closes its sessions, which flushes
-# pending edits (launchd's ExitTimeOut is 120 s); launchd starts the new
-# binary on the next Provider connection.
-guest "pkill -TERM -x KopiaWriter && for i in \$(seq 120); do pgrep -x KopiaWriter >/dev/null || break; sleep 1; done; true"
+# It's a process of the old build. Stopping it here flushes its pending
+# edits while the old build is still in place. This alone isn't enough: a
+# connected Provider gets it relaunched at once, on the old files
+# (prompts/130), so it is stopped again after the rsync.
+guest "$GUEST_STOP_WRITER"
 
 echo "== quit KopiaBrowser on the guest =="
 # Quitting the UI doesn't stop a Provider serving a domain, and rsync below
@@ -57,6 +58,8 @@ guest "$GUEST_QUIT_APP; sleep 1
 echo "== rsync $LOCAL_APP -> $SSH_HOST:$DEPLOY_DIR/ =="
 guest "mkdir -p $DEPLOY_DIR/bin"
 rsync -a --delete "$LOCAL_APP" "$SSH_HOST:Deploy/"
+# Guest clock. Any writer that starts after this runs the new files.
+DEPLOYED_AT=$(guest "date +%s")
 
 echo "== set the bundle's mtime an hour back =="
 # LaunchServices re-registers an app on launch until ~5 minutes after its
@@ -76,6 +79,12 @@ guest "LSR=$LSREGISTER; mine=\$HOME/Deploy/$APP_NAME
   done
   \$LSR -f -R -trusted \"\$mine\""
 
+echo "== stop the guest's KopiaWriter again (prompts/130) =="
+# A writer relaunched between the first stop and the rsync maps the old
+# files and would keep running them. Stop it now that the new build is in
+# place and registered; the next one launchd starts is the new build.
+guest "$GUEST_STOP_WRITER"
+
 echo "== kopia CLI -> $SSH_HOST:$DEPLOY_DIR/bin/kopia =="
 rsync -a "$HOST_KOPIA" "$SSH_HOST:Deploy/bin/kopia"
 KV=$("$HOST_KOPIA" --version | head -1)
@@ -88,3 +97,9 @@ echo "guest revision: $GUEST_REV (host build: $REV)"
 [ "$GUEST_REV" = "$REV" ] || die "FAIL: guest revision doesn't match the host build"
 sleep 2
 guest "pluginkit -m -v -A -i $PROVIDER_ID"
+# A connected Provider has likely relaunched the writer by now. If so, it
+# must have started after the rsync, map the deployed files and carry the
+# build's Go revision (build.sh stamps it). If none runs, the next start
+# loads the deployed files.
+writer_check --since "$DEPLOYED_AT" --go-rev "$REV" ||
+  die "FAIL: the guest's KopiaWriter isn't the deployed build (see above)"
