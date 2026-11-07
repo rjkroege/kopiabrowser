@@ -453,14 +453,31 @@ final class DomainSession {
     /// while the cache entry is held, lets the byte cap (prompts/132) evict
     /// the entry right after without racing this caller. The destination must
     /// not exist, so this doesn't use makeScratchFile (which pre-creates one).
+    ///
+    /// The sandboxed writer can't create files in FileProvider's temp dir, so
+    /// with the writer Go clones into the App Group container and this moves
+    /// the clone over (a rename: both are on the Data volume).
     func ensureMaterialized(itemID: String, offset: Int64, length: Int64,
                             domain: NSFileProviderDomain) throws -> (region: ContentEnsureResult, url: URL) {
         let dest = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
-        let region: ContentEnsureResult = try KopiaFFI.call(
-            op: "content.ensure", handle: handle, via: transport,
-            args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length, destPath: dest.path))
+        let target = viaWriter ? try WriterClient.outgoingPath() : dest.path
 
-        return (region, dest)
+        do {
+            let region: ContentEnsureResult = try KopiaFFI.call(
+                op: "content.ensure", handle: handle, via: transport,
+                args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length, destPath: target))
+
+            if target != dest.path {
+                try FileManager.default.moveItem(atPath: target, toPath: dest.path)
+            }
+
+            return (region, dest)
+        } catch {
+            if target != dest.path {
+                try? FileManager.default.removeItem(atPath: target)
+            }
+            throw error
+        }
     }
 
     private func scratchDirectory(domain: NSFileProviderDomain) -> URL {

@@ -219,4 +219,17 @@ extension WriterClient {
         }
         return dst
     }
+
+    /// The other direction (prompts/132): a fresh path in the App Group
+    /// container for the writer to create a file at, since it can't write
+    /// FileProvider's temp dir either. The caller moves the file out (a
+    /// rename on the same volume) or removes it.
+    static func outgoingPath() throws -> String {
+        guard let c = Shared.containerURL else {
+            throw KopiaFFI.FFIError(code: "internal", message: "no App Group container")
+        }
+        let dir = c.appendingPathComponent("writer-outgoing", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(UUID().uuidString).path
+    }
 }
