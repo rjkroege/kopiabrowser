@@ -305,3 +305,15 @@ was not built. It would only help after fileproviderd evicts its own copy
 (for example the disk-pressure purge seen in the first VM run), and it
 still needs the byte-cap vs. size-threshold decision. File it separately if
 that case matters.
+
+### Host live check (2026-11-07, release d04949508687)
+
+Domain debugexercise (throwaway source, r/w, via KopiaWriter,
+`stream reset: no`). 50 MB random file `c050-live-060959.bin` (item i8,
+kept in place): createItem 06:09:59, snapshot.completed 06:10:34. 120 s
+later `fileproviderctl evaluate`: isDownloaded=1,
+isMostRecentVersionDownloaded=1, version `local:1`; read 0 s, md5 matches.
+No `fetchContents` in the Provider's log (its createItem and snapshot
+lines are there). The host's fileproviderd logs no item-level lines, so
+the VM run is the one with fileproviderd's own view. `stream reset: no`
+afterwards.
