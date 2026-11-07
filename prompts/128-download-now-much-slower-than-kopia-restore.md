@@ -7,7 +7,7 @@ type: bug
 created: 2026-11-06
 updated: 2026-11-06
 tags: [performance, download, fetchContents, writer, prefetch]
-related: [124]
+related: [124, 129, 132]
 ---
 
 Terms as in design.md §0.
@@ -20,6 +20,10 @@ Terms as in design.md §0.
   fair measurement, not a fix.
 - The host runs the notarized release with KopiaWriter (124, `f07ae4b4`
   plus a `-dirty` stamp). Every download goes through the writer.
+
+- 124 closed 2026-11-07; its download-speed re-test and any performance
+  fixes live here now. Keep the in-process read path as the control:
+  [[129-writer-only-remove-go-from-appex]] is blocked on this issue.
 
 ## The report
 

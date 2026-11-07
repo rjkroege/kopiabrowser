@@ -1,11 +1,11 @@
 ---
 id: 124
 title: "Two r/w subdomains of one kTLD that commit at overlapping times can lose one subdomain's edits: read-latest → splice → save is not atomic across Provider processes"
-status: in-progress  # fixed; notarized release on the host; download-speed re-test pending
+status: done
 priority: high
 type: bug
 created: 2026-11-05
-updated: 2026-11-06
+updated: 2026-11-07
 tags: [subdomain, subpath, lineage, snapshot, concurrency, data-loss, one-writer]
 ---
 
@@ -843,3 +843,15 @@ constraint.
   need disjointness (design.md §0).
 - Related: [[075-ui-mount-state-stale-when-backing-snapshot-removed]] item 3
   (a subdomain whose subpath was deleted in the latest snapshot).
+
+## Closed (2026-11-07)
+
+Fixed by KopiaWriter (4b076df5, f07ae4b4), live-verified on the VM and
+installed on the host. The download-speed question (the host re-test with
+the priority fix, and the XPC read path) moves to
+[[128-download-now-much-slower-than-kopia-restore]], which carries any
+performance fixes if they turn out to be needed. Follow-ups filed:
+[[129-writer-only-remove-go-from-appex]] (all sessions through the writer,
+including r/o; replaces the B4 "scope bug" note),
+[[134-writer-jetsam-thread-limit]] and
+[[135-rw-capabilities-cached-after-domain-turns-ro]].
