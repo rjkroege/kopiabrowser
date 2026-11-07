@@ -5,10 +5,79 @@ status: open
 priority: high
 type: bug
 created: 2026-11-05
-updated: 2026-11-05
+updated: 2026-11-07
 tags: [domains, restore, subpath, regression, put-back]
 related: [054, 061, 063, 075, 091]
 ---
+
+## Restart notes (2026-11-07): start here
+
+**State.** Nothing implemented. Branch `125-restore-domain-refused-beside-live-mount`
+is cut from main at `90522980` (050 and 124 merged, 129–135 filed). The
+host runs release `d04949508687` with only `debugexercise` mounted (a
+throwaway source); don't add or remove host domains, the user does that.
+
+**The code, as of today (line numbers checked 2026-11-07):**
+- `app/KopiaBrowser/DomainModel.swift:570` `addDomain`. The 071 duplicate
+  guard first (keep as is), then at ~589 the overlap check runs whenever
+  `subpath != nil` or the source already has any domain.
+- `DomainModel.swift:641` `canMountSubpath(source:subpath:)`: loops over
+  every domain of the source, ignores `readOnly` and `pinnedManifestID`,
+  and "no subpath" counts as overlapping everything. That loop is the bug.
+- Callers: `addDomain` itself; `SubpathPickerView.swift:103` (inline
+  feedback) and `:209` (mount), both for r/w slices (`readOnly: false`);
+  `addRestoreDomain` (`DomainModel.swift` just below `addDomain`) goes
+  through `addDomain` with `readOnly: true` + a pin, from
+  `SnapshotPickerView.swift:536`.
+- Tests: `app/KopiaBrowserTests/DomainModelTests.swift:315` onward. They
+  set `model.domains` directly (no FileProvider registration), so the new
+  cases can do the same.
+
+**Plan (the Fix section below, made concrete):**
+1. A predicate "commits to the lineage": `!readOnly && pinnedManifestID == nil`.
+2. `canMountSubpath` gains the candidate's `readOnly` and
+   `pinnedManifestID` (default to r/w unpinned so the picker's calls keep
+   their meaning). If the candidate doesn't commit, return ok. In the
+   loop, skip existing domains that don't commit.
+3. `addDomain` passes them through. Keep the error text for the real
+   r/w-vs-r/w conflicts.
+4. **Ask the user before coding** the one open decision: may a live
+   read-only full-source domain sit beside a live r/w domain of the same
+   source? It can't corrupt the lineage (never commits). Recommendation:
+   allow it, since the predicate then needs no special case; but it is two
+   Finder views of the same live tree.
+5. Tests listed under "Tests" below, plus: the picker case (a r/w slice
+   beside a pinned full-source domain is allowed) and the unchanged r/w
+   rejections.
+
+**Things to check while there:**
+- Go side: nothing refuses two sessions of one source. Sessions are keyed
+  by state dir (`gokopiafp/session/session.go:784`, `openKey` includes
+  source, subpath, readOnly, manifest), and 124's commit lock is taken
+  only on commit. Since 124 every session, pinned ones too, opens in
+  KopiaWriter (the 129 "scope" behaviour); confirm a pinned and a live
+  session of one source coexist there in the VM run.
+- Put Back (061/063, `PutBackView.swift`): its common flow (pinned domain
+  of a source → that source's live r/w domain) becomes reachable for the
+  first time since 091. It may have its own bugs; note them, file
+  separately unless trivial.
+
+**Where to run things:**
+- Swift unit tests: `make vm-test-swift` (runbook §10). Never
+  `make test-swift*` on the host while a domain is mounted (quit-app
+  refuses anyway).
+- Live: VM only. `make vm-deploy`, then **restart the guest writer**
+  (`pkill -TERM -x KopiaWriter` on the guest) because of
+  [[130-vm-deploy-writer-relaunch-race]]. `make vm-fixture` (or
+  `race124.sh setup` for subdomains), mount the source r/w, then "Restore
+  from…" an older snapshot, then Put Back one file. Watch the guest disk
+  (`df -h /tmp`; see [[132-prefetch-cache-byte-cap]]).
+- No Go changes are expected, so `actionaudit` isn't required unless Put
+  Back testing commits something unexpected.
+
+**Done when:** the tests below pass in the VM, the live sequence works,
+design.md/runbook mention the rule ("overlap applies only between
+domains that commit"), status → done, merged with the user's OK.
 
 ## Symptom
 
