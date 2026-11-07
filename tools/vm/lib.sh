@@ -86,8 +86,13 @@ GUEST_QUIT_APP="pkill -TERM -f 'KopiaBrowser\\.app/Contents/MacOS/KopiaBrowser' 
 # GUEST_STOP_WRITER: guest shell snippet that stops KopiaWriter and waits
 # for it to exit. SIGTERM closes its sessions, which flushes pending edits
 # (launchd's ExitTimeOut is 120 s). A connected Provider makes launchd start
-# it again on its next request, from whatever files are in place then.
-GUEST_STOP_WRITER="pkill -TERM -x KopiaWriter && for i in \$(seq 120); do pgrep -x KopiaWriter >/dev/null || break; sleep 1; done; true"
+# it again on its next request, from whatever files are in place then. So
+# wait for the signalled pids to exit, not for "no KopiaWriter": a
+# relaunched one would keep that wait going for the full 120 s (seen
+# 2026-11-07).
+GUEST_STOP_WRITER="old=\$(pgrep -x KopiaWriter); [ -n \"\$old\" ] && kill -TERM \$old &&
+  for i in \$(seq 120); do alive=; for p in \$old; do kill -0 \$p 2>/dev/null && alive=1; done; [ -z \"\$alive\" ] && break; sleep 1; done
+  echo \"stopped KopiaWriter \${old:-<none running>}\"; true"
 
 # writer_check [--since EPOCH] [--go-rev REV]: runs guest-writer-check.sh
 # on the guest. Fails if the running KopiaWriter isn't the deployed build
