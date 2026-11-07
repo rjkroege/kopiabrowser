@@ -117,6 +117,8 @@ guest() {
 
 # app_revision <path-to-KopiaBrowser.app>: its KopiaGitRevision (host side).
 app_revision() {
+  # PlistBuddy reports a missing file on stdout, not stderr.
+  [ -f "$1/Contents/Info.plist" ] || return 0
   /usr/libexec/PlistBuddy -c "Print :KopiaGitRevision" "$1/Contents/Info.plist" 2>/dev/null
 }
 
