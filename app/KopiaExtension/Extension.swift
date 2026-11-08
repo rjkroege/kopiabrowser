@@ -72,58 +72,168 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         Self.writerLock.unlock()
     }
 
-    // MARK: the KopiaWriter (prompts/124)
+    // MARK: the KopiaWriter (prompts/124, 135)
 
-    /// Every Extension instance in this process, for the writer-loss reset.
+    /// Every Extension instance in this process, for the writer-loss reset
+    /// and the move to the writer.
     private static let live = NSHashTable<Extension>.weakObjects()
     private static let writerLock = NSLock()
-    private static var lastWriterAttempt: Date?
-    /// Sessions open in-process (not through the writer), under writerLock.
-    private static var inProcessSessions = 0
+    /// Serializes connect attempts, which can take a whole retry window: a
+    /// domain opening meanwhile waits for that answer instead of starting
+    /// its own. Taken before writerLock, never under it.
+    private static let connectLock = NSLock()
+    /// When the last connect attempt gave up, under writerLock.
+    private static var lastWriterFailure: Date?
+    /// Sessions open in-process read-only although their domain is
+    /// configured r/w (DomainSession.isForcedReadOnly), under writerLock.
+    private static var forcedReadOnlySessions = 0
+    /// Tries the writer while forcedReadOnlySessions > 0, under writerLock.
+    private static var writerRetryTimer: DispatchSourceTimer?
+    private static let writerRetryQueue = DispatchQueue(label: "org.liqui.kopiabrowser.writer-retry")
+    /// Least time between failed attempts before a session open, and the
+    /// background retry's period.
+    static let writerRetryInterval: TimeInterval = 30
 
-    /// Route all FFI calls to the KopiaWriter when it answers; otherwise stay
-    /// in-process, where every mount is read-only. Tried before opening a
-    /// session, at most every 30 s, and only while no in-process session is
-    /// open in this process (calls of one session must all go to one place).
-    /// So once the app registers the writer and reloads the domains, the
-    /// next session opens through the writer.
-    static func connectWriterIfNeeded() {
+    /// Route new sessions to the KopiaWriter when it answers; otherwise they
+    /// open in-process, where every mount is read-only. Tried before opening
+    /// a session: with `WriterRetryPolicy()` (about 30 s) for a domain
+    /// configured r/w, so a slow writer start doesn't flip the mount to r/o,
+    /// and with one hello for the rest. After a failed attempt, session opens
+    /// skip it for writerRetryInterval (`throttled`); the background retry
+    /// doesn't.
+    ///
+    /// Each session keeps the transport it was opened with, so open sessions
+    /// are unaffected; install() then moves the forced-r/o ones.
+    static func connectWriterIfNeeded(policy: WriterRetryPolicy, throttled: Bool = true) {
+        guard !Shared.isRunningTests else { return }
+        connectLock.lock()
+        defer { connectLock.unlock() }
+
         writerLock.lock()
-        defer { writerLock.unlock() }
-        guard KopiaFFI.transport == nil, !Shared.isRunningTests else { return }
-        if let last = lastWriterAttempt, Date().timeIntervalSince(last) < 30 { return }
-        guard inProcessSessions == 0 else { return }
-        lastWriterAttempt = Date()
+        let skip = KopiaFFI.transport != nil
+            || (throttled && lastWriterFailure.map { Date().timeIntervalSince($0) < writerRetryInterval } ?? false)
+        writerLock.unlock()
+        if skip { return }
 
-        guard let client = WriterClient.connect() else {
-            extLog.info("KopiaWriter not available: this Provider runs in-process, read-only")
+        let (client, attempts) = policy.run { WriterClient.connect(timeout: $0) }
+        guard let client else {
+            writerLock.lock()
+            lastWriterFailure = Date()
+            writerLock.unlock()
+            extLog.info("KopiaWriter not available after \(attempts) attempt(s): new sessions run in-process, read-only")
             return
         }
+        if attempts > 1 {
+            extLog.info("KopiaWriter answered on attempt \(attempts)")
+        }
+        install(client)
+    }
+
+    /// Make the writer the transport for new sessions, then move every
+    /// forced-r/o in-process session to it (reopenThroughWriter). The pass
+    /// runs on every install, and asynchronously: the caller may hold its own
+    /// sessionLock, and a session that opened in-process just before this
+    /// is only visible once its opener lets go of that lock.
+    private static func install(_ client: WriterClient) {
         client.onInterrupted = {
             writerLock.lock()
             let all = live.allObjects
             writerLock.unlock()
             for e in all { e.writerLost() }
         }
+
+        writerLock.lock()
         KopiaFFI.transport = client
+        lastWriterFailure = nil
+        writerRetryTimer?.cancel()
+        writerRetryTimer = nil
+        let forced = forcedReadOnlySessions
+        let all = live.allObjects
+        writerLock.unlock()
+
+        if forced > 0 {
+            extLog.info("KopiaWriter answered: moving \(forced) read-only in-process session(s) to it")
+        }
+        DispatchQueue.global(qos: .utility).async {
+            for e in all { e.reopenThroughWriter() }
+        }
+    }
+
+    /// Count forced-r/o sessions; run the background retry while any is open.
+    private static func noteSession(_ s: DomainSession, opened: Bool) {
+        guard s.isForcedReadOnly else { return }
+        writerLock.lock()
+        defer { writerLock.unlock() }
+        forcedReadOnlySessions += opened ? 1 : -1
+
+        if forcedReadOnlySessions <= 0 {
+            forcedReadOnlySessions = 0
+            writerRetryTimer?.cancel()
+            writerRetryTimer = nil
+        } else if writerRetryTimer == nil, KopiaFFI.transport == nil {
+            let t = DispatchSource.makeTimerSource(queue: writerRetryQueue)
+            t.schedule(deadline: .now() + writerRetryInterval, repeating: writerRetryInterval)
+            t.setEventHandler { retryWriterInBackground() }
+            t.resume()
+            writerRetryTimer = t
+        }
+    }
+
+    /// The background retry: one hello per tick while a forced-r/o session
+    /// is open.
+    private static func retryWriterInBackground() {
+        writerLock.lock()
+        let done = KopiaFFI.transport != nil || forcedReadOnlySessions == 0
+        if done {
+            writerRetryTimer?.cancel()
+            writerRetryTimer = nil
+        }
+        writerLock.unlock()
+        if done { return }
+
+        connectWriterIfNeeded(policy: .single, throttled: false)
+    }
+
+    /// The writer is the transport now: close this domain's forced-r/o
+    /// in-process session and have fileproviderd ask again, which opens a
+    /// r/w session through the writer. That open returns capsResync, so
+    /// noteModeChanged re-reports the items r/w and lifts the
+    /// .cannotSynchronize back-off on writes refused meanwhile. A domain
+    /// configured r/o, or pinned, keeps its in-process session: it is r/o
+    /// either way, and its next session opens through the writer.
+    func reopenThroughWriter() {
+        sessionLock.lock()
+        guard KopiaFFI.transport != nil, let s = cachedSession, s.isForcedReadOnly else {
+            sessionLock.unlock()
+            return
+        }
+        pollTimer?.cancel()
+        pollTimer = nil
+        cachedSession = nil
+        // In-process, and under sessionLock: its store is closed before the
+        // writer can open it.
+        s.close()
+        sessionLock.unlock()
+        Self.noteSession(s, opened: false)
+
+        extLog.info("KopiaWriter is back: closed the read-only session for \(self.domain.identifier.rawValue, privacy: .public); reopening through the writer")
+        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { error in
+            if let error { extLog.error("signal working set: \(error.localizedDescription, privacy: .public)") }
+        }
     }
 
     /// The writer died and took this domain's session with it. Forget the
     /// handle (it's gone, so no repo.close) and let FileProvider re-ask;
     /// the next request opens a fresh session, and launchd restarts the
-    /// writer on that first message.
-    static func noteSession(opened: Bool) {
-        writerLock.lock()
-        defer { writerLock.unlock() }
-        inProcessSessions += opened ? 1 : -1
-    }
-
+    /// writer on that first message. In-process sessions are unaffected.
     func writerLost() {
         sessionLock.lock()
-        let had = cachedSession != nil
-        pollTimer?.cancel()
-        pollTimer = nil
-        cachedSession = nil
+        let had = cachedSession?.viaWriter == true
+        if had {
+            pollTimer?.cancel()
+            pollTimer = nil
+            cachedSession = nil
+        }
         sessionLock.unlock()
 
         guard had else { return }
@@ -178,12 +288,16 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             return s
         }
 
-        Self.connectWriterIfNeeded()
+        // A r/w domain waits up to WriterRetryPolicy's window for the writer
+        // rather than opening r/o at once (prompts/135); the mode, and so
+        // any capability re-report, is decided only after that.
+        let wantsWriter = DomainSession.wantsWriter(DomainConfig.find(id: domain.identifier.rawValue))
+        Self.connectWriterIfNeeded(policy: wantsWriter ? WriterRetryPolicy() : .single)
         extLog.info("opening session (no cached session) for \(self.domain.identifier.rawValue, privacy: .public)")
         let s = try DomainSession.open(domain: domain)
-        extLog.info("session opened, handle \(s.handle) via \(s.viaWriter ? "KopiaWriter" : (s.isReadOnly ? "in-process (read-only)" : "in-process"), privacy: .public)")
+        extLog.info("session opened, handle \(s.handle) via \(s.viaWriter ? "KopiaWriter" : (s.isReadOnly ? "in-process (read-only)" : "in-process"), privacy: .public)\(s.isForcedReadOnly ? "; retrying the writer every \(Int(Self.writerRetryInterval)) s" : "", privacy: .public)")
         cachedSession = s
-        if !s.viaWriter { Self.noteSession(opened: true) }
+        Self.noteSession(s, opened: true)
         if s.capsResync { noteModeChanged(s) }
 
         // A pinned-manifest domain's view never changes (prompts/054), so the
@@ -223,7 +337,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         extLog.info("invalidate for \(self.domain.identifier.rawValue, privacy: .public)")
         pollTimer?.cancel()
         pollTimer = nil
-        if let s = cachedSession, !s.viaWriter { Self.noteSession(opened: false) }
+        if let s = cachedSession { Self.noteSession(s, opened: false) }
         cachedSession?.close()
         cachedSession = nil
     }

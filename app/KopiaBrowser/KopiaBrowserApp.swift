@@ -19,8 +19,9 @@ struct KopiaBrowserApp: App {
 
     init() {
         // Before the hooks: --writer-unregister must win over this launch's
-        // own registration.
-        if !CommandLine.arguments.contains("--writer-unregister") {
+        // own registration; --writer-register registers without the reload.
+        let args = CommandLine.arguments
+        if !args.contains("--writer-unregister") && !args.contains("--writer-register") {
             WriterAgent.ensureRegistered()
         }
         Self.applyScriptingHooks(CommandLine.arguments)
@@ -41,7 +42,12 @@ struct KopiaBrowserApp: App {
         if args.contains("--writer-unregister") {
             WriterAgent.unregister()
         }
-        if args.contains("--writer-status") || args.contains("--writer-unregister") {
+        // prompts/135: turn the writer back on without reloading any domain,
+        // to check that r/o-fallback Providers move to it by themselves.
+        if args.contains("--writer-register") && !args.contains("--writer-unregister") {
+            WriterAgent.ensureRegistered(reloadDomains: false)
+        }
+        if args.contains("--writer-status") || args.contains("--writer-unregister") || args.contains("--writer-register") {
             WriterAgent.report()
         }
 
@@ -268,7 +274,10 @@ enum WriterAgent {
     /// (e.g. ProcessType) only takes effect after unregister + register.
     private static let registeredPlistKey = "writerRegisteredPlist"
 
-    static func ensureRegistered() {
+    /// reloadDomains false (the --writer-register hook) leaves running
+    /// Providers alone: they find the writer by themselves within 30 s
+    /// (prompts/135's background retry).
+    static func ensureRegistered(reloadDomains: Bool = true) {
         let before = service.status
         let plist = bundledPlist
         let defaults = UserDefaults.standard
@@ -290,8 +299,9 @@ enum WriterAgent {
         appLog.info("writer: \(describe(before), privacy: .public) → \(describe(after), privacy: .public)")
 
         // Providers already running chose in-process read-only at their
-        // start; restart them so they connect to the writer.
-        if after == .enabled {
+        // start; restart them so they connect to the writer now. (Without
+        // the reload they move to it within 30 s, prompts/135.)
+        if after == .enabled && reloadDomains {
             Task { @MainActor in
                 let model = DomainModel()
                 for config in DomainConfig.loadAll() where !config.readOnly {

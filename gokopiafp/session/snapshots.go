@@ -394,6 +394,20 @@ type WorkingSetChanges struct {
 // item churn accumulated: upload-state transitions and rebase-driven
 // additions/removals/touched containers.
 func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, error) {
+	return s.workingSetChangesBatch(ctx, 0)
+}
+
+// workingSetChangesArgs are workingset.changes' optional args.
+type workingSetChangesArgs struct {
+	// BatchSize is the change observer's suggestedBatchSize (Swift resolves
+	// an absent or 0 value to its own default). It bounds the capability
+	// re-report batch; 0 or absent means capsResyncBatch (prompts/135).
+	BatchSize int `json:"batchSize"`
+}
+
+// workingSetChangesBatch is workingSetChanges with the capability re-report
+// batch bounded by batch (0: capsResyncBatch).
+func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (WorkingSetChanges, error) {
 	// A missing source is logged once, by noteBacking, not on every feed.
 	if rerr := s.rebaseToLatest(ctx); rerr != nil && !errors.Is(rerr, ErrSourceGone) {
 		log.Printf("[%s] rebase to latest failed: %v", tag, rerr)
@@ -440,7 +454,7 @@ func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, err
 
 	// prompts/135: after a mode change, re-report every item so
 	// fileproviderd drops the old mode's capabilities.
-	resync, more := s.capsResyncNext(ctx, reported)
+	resync, more := s.capsResyncNext(ctx, reported, batch)
 	out.Added = append(out.Added, resync...)
 	out.More = more
 

@@ -18,7 +18,9 @@ public protocol KopiaTransport: AnyObject {
 }
 
 public enum KopiaFFI {
-    /// nil = in-process. Set once, before the first call.
+    /// nil = in-process. Where new sessions open; an open session keeps the
+    /// transport it was opened with (DomainSession.transport). The Provider
+    /// sets it when the KopiaWriter answers (prompts/124, 135).
     public static var transport: KopiaTransport?
 
     /// True when calls go to the KopiaWriter process.
@@ -98,10 +100,21 @@ public enum KopiaFFI {
     public static func call<Args: Encodable, Result: Decodable>(
         op: String, handle: UInt64? = nil, requestID: String? = nil, args: Args?
     ) throws -> Result {
+        try call(op: op, handle: handle, requestID: requestID, via: transport, args: args)
+    }
+
+    /// The same, through `via` (nil: in-process) instead of the current
+    /// `transport`. A session sends every call to where it was opened
+    /// (DomainSession.transport), even after `transport` changes
+    /// (prompts/135: the Provider moves to the writer while in-process
+    /// sessions are still open).
+    public static func call<Args: Encodable, Result: Decodable>(
+        op: String, handle: UInt64? = nil, requestID: String? = nil, via: KopiaTransport?, args: Args?
+    ) throws -> Result {
         let request = try encoder.encode(Envelope(op: op, requestId: requestID, handle: handle, args: args))
         let requestString = String(data: request, encoding: .utf8)!
 
-        let responseString = try transport?.call(requestString) ?? callInProcess(requestString)
+        let responseString = try via?.call(requestString) ?? callInProcess(requestString)
 
         let response = try decoder.decode(Response<Result>.self, from: Data(responseString.utf8))
 
@@ -120,14 +133,26 @@ public enum KopiaFFI {
 
     /// Convenience for ops with no result payload worth decoding.
     public static func callVoid<Args: Encodable>(op: String, handle: UInt64? = nil, requestID: String? = nil, args: Args?) throws {
-        let _: AnyResult = try call(op: op, handle: handle, requestID: requestID, args: args)
+        let _: AnyResult = try call(op: op, handle: handle, requestID: requestID, via: transport, args: args)
+    }
+
+    /// callVoid through `via` (nil: in-process); see call(op:handle:requestID:via:args:).
+    public static func callVoid<Args: Encodable>(op: String, handle: UInt64? = nil, requestID: String? = nil,
+                                                 via: KopiaTransport?, args: Args?) throws {
+        let _: AnyResult = try call(op: op, handle: handle, requestID: requestID, via: via, args: args)
     }
 
     /// Ranged content read (backs fetchContents / partial fetch). Returns
     /// bytes read (0 = EOF) or throws on negative FFI codes.
     public static func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        if let transport {
-            return try transport.read(handle: handle, itemID: itemID, offset: offset, into: buffer)
+        try read(via: transport, handle: handle, itemID: itemID, offset: offset, into: buffer)
+    }
+
+    /// read through `via` (nil: in-process).
+    public static func read(via: KopiaTransport?, handle: UInt64, itemID: String, offset: Int64,
+                            into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        if let via {
+            return try via.read(handle: handle, itemID: itemID, offset: offset, into: buffer)
         }
 
         let n = readInProcess(handle: handle, itemID: itemID, offset: offset, into: buffer)

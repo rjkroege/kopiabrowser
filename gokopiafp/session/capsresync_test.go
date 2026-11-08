@@ -227,3 +227,95 @@ func TestCapsResyncLegacyStore(t *testing.T) {
 
 	call(t, m2, map[string]any{"op": "repo.close", "handle": o.Handle})
 }
+
+// drainResyncOp is drainResync through the workingset.changes op, with args
+// (nil: none). It returns the re-reported IDs and how many calls it took.
+func drainResyncOp(t *testing.T, m *Manager, handle uint64, args map[string]any) (map[string]bool, int) {
+	t.Helper()
+
+	got := map[string]bool{}
+
+	for calls := 1; ; calls++ {
+		if calls > 1000 {
+			t.Fatal("feed never finishes")
+		}
+
+		req := map[string]any{"op": "workingset.changes", "handle": handle}
+		if args != nil {
+			req["args"] = args
+		}
+
+		var ch WorkingSetChanges
+		if err := json.Unmarshal(call(t, m, req), &ch); err != nil {
+			t.Fatal(err)
+		}
+
+		if bs, _ := args["batchSize"].(int); bs > 0 && len(ch.Added) > bs {
+			t.Fatalf("one feed reported %d items, batchSize %d", len(ch.Added), bs)
+		}
+
+		for _, it := range ch.Added {
+			got[it.ID] = true
+		}
+
+		if !ch.More {
+			return got, calls
+		}
+	}
+}
+
+// The re-report batch follows workingset.changes' batchSize (the change
+// observer's suggestedBatchSize); without it, capsResyncBatch.
+func TestCapsResyncBatchSizeArg(t *testing.T) {
+	old := capsResyncBatch
+	capsResyncBatch = 1 << 20 // the fallback: everything in one feed
+	t.Cleanup(func() { capsResyncBatch = old })
+
+	stateDir := t.TempDir()
+
+	m := NewManager()
+	o := openMode(t, m, stateDir, false)
+	call(t, m, map[string]any{"op": "dir.enumerate", "handle": o.Handle, "args": map[string]any{"itemID": "root"}})
+	want := registeredIDs(t, m, o.Handle)
+	call(t, m, map[string]any{"op": "repo.close", "handle": o.Handle})
+
+	if len(want) < 3 {
+		t.Fatalf("test source too small to page: %d items", len(want))
+	}
+
+	// batchSize 2: paged, at most 2 per feed, everything covered.
+	o = openMode(t, m, stateDir, true)
+	got, calls := drainResyncOp(t, m, o.Handle, map[string]any{"batchSize": 2})
+	if minCalls := (len(want) + 1) / 2; calls < minCalls {
+		t.Errorf("batchSize 2, %d items: %d feed calls, want at least %d", len(want), calls, minCalls)
+	}
+
+	for id := range want {
+		if !got[id] {
+			t.Errorf("batchSize 2: item %q not re-reported", id)
+		}
+	}
+
+	call(t, m, map[string]any{"op": "repo.close", "handle": o.Handle})
+
+	// No args (an older Provider): the fallback batch, one feed.
+	o = openMode(t, m, stateDir, false)
+	if !o.CapsResync {
+		t.Fatal("r/w open of a r/o store: capsResync=false")
+	}
+
+	got, calls = drainResyncOp(t, m, o.Handle, nil)
+	if calls != 1 || len(got) < len(want) {
+		t.Errorf("no batchSize: %d calls, %d items; want 1 call, %d items", calls, len(got), len(want))
+	}
+
+	call(t, m, map[string]any{"op": "repo.close", "handle": o.Handle})
+
+	// batchSize 0 also means the fallback.
+	o = openMode(t, m, stateDir, true)
+	if _, calls = drainResyncOp(t, m, o.Handle, map[string]any{"batchSize": 0}); calls != 1 {
+		t.Errorf("batchSize 0: %d calls, want 1 (fallback batch)", calls)
+	}
+
+	call(t, m, map[string]any{"op": "repo.close", "handle": o.Handle})
+}

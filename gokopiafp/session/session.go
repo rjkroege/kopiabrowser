@@ -604,7 +604,13 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		})
 	case "workingset.changes":
 		return m.withSession(req.Handle, func(s *Session) []byte {
-			ch, err := s.workingSetChanges(ctx)
+			var a workingSetChangesArgs
+			if len(req.Args) > 0 && string(req.Args) != "null" {
+				if err := json.Unmarshal(req.Args, &a); err != nil {
+					return errResponse(CodeInvalidRequest, "workingset.changes args: %v", err)
+				}
+			}
+			ch, err := s.workingSetChangesBatch(ctx, a.BatchSize)
 			if err != nil {
 				return errResponse(CodeOpFailed, "working set changes: %v", err)
 			}

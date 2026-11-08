@@ -10,8 +10,8 @@ package session
 //
 // So the store remembers which mode the items were last reported in
 // (metaCapsMode). When a session opens in the other mode, the working-set
-// change feed re-reports every registered item, capsResyncBatch at a
-// time with moreComing, and then records the new mode. The cursor is
+// change feed re-reports every registered item, one batch (the observer's
+// suggestedBatchSize, else capsResyncBatch) at a time with moreComing, and then records the new mode. The cursor is
 // persisted, so a Provider recycle mid-walk resumes where it stopped.
 
 import (
@@ -31,9 +31,21 @@ const (
 	metaCapsWalkMode = "capsResyncMode"
 )
 
-// capsResyncBatch bounds the items one working-set feed re-reports, so one
-// reply stays small. var for tests.
+// capsResyncBatch bounds the items one working-set feed re-reports when the
+// caller passes no batch size (workingset.changes without batchSize). Swift
+// passes the change observer's suggestedBatchSize instead; fileproviderd
+// enforces at most 100x that per reply. var for tests.
 var capsResyncBatch = 1000
+
+// resolveCapsBatch is the re-report batch for a requested size: the
+// request when positive, else capsResyncBatch.
+func resolveCapsBatch(requested int) int {
+	if requested > 0 {
+		return requested
+	}
+
+	return capsResyncBatch
+}
 
 func capsModeOf(readOnly bool) string {
 	if readOnly {
@@ -59,10 +71,11 @@ func (s *Session) capsResyncPending() bool {
 	return recordedCapsMode(s.st) != capsModeOf(s.readOnly) || s.st.GetMeta(metaCapsCursor) != ""
 }
 
-// capsResyncNext returns the next batch of items to re-report, skipping IDs
-// in reported (and adding to it). more is true while the walk isn't done;
-// when it is, the new mode is recorded. Nothing when no resync is pending.
-func (s *Session) capsResyncNext(ctx context.Context, reported map[string]bool) (items []Item, more bool) {
+// capsResyncNext returns the next batch (at most batch IDs; 0 means
+// capsResyncBatch) of items to re-report, skipping IDs in reported (and
+// adding to it). more is true while the walk isn't done; when it is, the
+// new mode is recorded. Nothing when no resync is pending.
+func (s *Session) capsResyncNext(ctx context.Context, reported map[string]bool, batch int) (items []Item, more bool) {
 	if !s.capsResyncPending() {
 		return nil, false
 	}
@@ -75,7 +88,8 @@ func (s *Session) capsResyncNext(ctx context.Context, reported map[string]bool) 
 		s.st.SetMeta(metaCapsWalkMode, mode)
 	}
 
-	ids := s.st.ItemIDsAfter(cursor, capsResyncBatch)
+	batch = resolveCapsBatch(batch)
+	ids := s.st.ItemIDsAfter(cursor, batch)
 
 	for _, id := range ids {
 		// A package's descendants are invisible to fileproviderd
@@ -97,7 +111,7 @@ func (s *Session) capsResyncNext(ctx context.Context, reported map[string]bool) 
 		items = append(items, s.markUploading(s.itemFromRecordLive(ctx, rec)))
 	}
 
-	if len(ids) < capsResyncBatch {
+	if len(ids) < batch {
 		s.st.SetMeta(metaCapsMode, mode)
 		s.st.SetMeta(metaCapsCursor, "")
 		s.st.SetMeta(metaCapsWalkMode, "")

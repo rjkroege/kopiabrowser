@@ -137,6 +137,67 @@ public final class WriterClient: KopiaTransport {
     }
 }
 
+/// How long a session open for a r/w domain waits for the KopiaWriter before
+/// falling back to in-process read-only (prompts/135). The mode is decided at
+/// open, so giving up too soon turns a slow writer start (launchd starting it,
+/// a busy machine) into a r/o mount and two full capability re-reports.
+///
+/// Each attempt is one hello with `helloTimeout`. A hello that times out has
+/// already waited; one that fails at once (the Mach service is not
+/// registered, or launchd refused it) is followed by a pause, doubling from
+/// `initialPause`. Attempts start while the window lasts. With the defaults:
+/// three 10 s hellos for a writer that never answers, or tries at 0, 2, 6
+/// and 14 s for one that isn't registered; about 30 s either way.
+public struct WriterRetryPolicy {
+    public var window: TimeInterval = 30
+    public var helloTimeout: TimeInterval = 10
+    public var initialPause: TimeInterval = 2
+    /// No hello waits less than this, so a try at the window's end still
+    /// gives the writer a moment.
+    public var minimumTimeout: TimeInterval = 1
+
+    public init() {}
+
+    /// The 124 behavior: one hello, no retry. For the background retry
+    /// (which repeats on its own timer) and for domains that are r/o anyway.
+    public static let single: WriterRetryPolicy = {
+        var p = WriterRetryPolicy()
+        p.window = 0
+        return p
+    }()
+
+    /// Runs `attempt(timeout)` until it returns non-nil or the window is
+    /// spent. Returns the result and the number of attempts. `now` and
+    /// `sleep` are injectable for tests.
+    public func run<T>(now: () -> Date = Date.init,
+                       sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                       attempt: (TimeInterval) -> T?) -> (result: T?, attempts: Int) {
+        let start = now()
+        var pause = initialPause
+        var attempts = 0
+
+        while true {
+            let remaining = window - now().timeIntervalSince(start)
+            if attempts > 0 && remaining <= 0 { return (nil, attempts) }
+
+            attempts += 1
+            // window 0 (single): one full hello.
+            let timeout = remaining > 0 ? max(min(helloTimeout, remaining), minimumTimeout) : helloTimeout
+            let tried = now()
+            if let r = attempt(timeout) { return (r, attempts) }
+
+            let left = window - now().timeIntervalSince(start)
+            if left <= 0 { return (nil, attempts) }
+
+            // A timeout already waited; a fast failure pauses first.
+            if now().timeIntervalSince(tried) < timeout {
+                sleep(min(pause, left))
+                pause *= 2
+            }
+        }
+    }
+}
+
 extension WriterClient {
     /// The writer is sandboxed and can't read FileProvider's temp file
     /// (`~/Library/Application Support/FileProvider/…/wharf/…`), so hand it a

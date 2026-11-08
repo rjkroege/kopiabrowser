@@ -58,8 +58,12 @@ final class DomainSession {
     /// config.readOnly, or true when the KopiaWriter isn't available: without
     /// the writer every mount is read-only (prompts/124).
     let readOnly: Bool
+    /// Where every call of this session goes: the KopiaWriter it was opened
+    /// through, or nil for in-process. Fixed at open, so a session never
+    /// splits across processes when KopiaFFI.transport changes (prompts/135).
+    let transport: KopiaTransport?
     /// Opened through the KopiaWriter rather than in-process.
-    let viaWriter: Bool
+    var viaWriter: Bool { transport != nil }
     /// The items were last reported in the other mode (r/o vs r/w), so
     /// fileproviderd holds stale capabilities until the working-set feed
     /// re-reports them (prompts/135). The opener signals the working set.
@@ -71,13 +75,35 @@ final class DomainSession {
     /// external-change poll timer for it (Extension.swift).
     var isPinned: Bool { config.pinnedManifestID != nil }
 
-    private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool, capsResync: Bool) {
+    /// Configured r/w but open read-only because the KopiaWriter didn't
+    /// answer (prompts/135). The Provider keeps trying the writer while such
+    /// a session is open, and reopens it through the writer when it answers.
+    var isForcedReadOnly: Bool {
+        Self.isForcedReadOnly(configReadOnly: config.readOnly, pinned: isPinned,
+                              readOnly: readOnly, viaWriter: viaWriter)
+    }
+
+    /// isForcedReadOnly's rule. A configured-r/o or pinned domain is r/o
+    /// anyway: it has no reason to move to the writer.
+    static func isForcedReadOnly(configReadOnly: Bool, pinned: Bool, readOnly: Bool, viaWriter: Bool) -> Bool {
+        readOnly && !configReadOnly && !pinned && !viaWriter
+    }
+
+    /// Whether opening a session for `config` should wait for the KopiaWriter
+    /// (WriterRetryPolicy) before falling back to in-process r/o.
+    static func wantsWriter(_ config: DomainConfig?) -> Bool {
+        guard let config else { return false }
+        return !config.readOnly && config.pinnedManifestID == nil
+    }
+
+    private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool, capsResync: Bool,
+                 transport: KopiaTransport?) {
         self.handle = handle
         self.baseManifest = baseManifest
         self.config = config
         self.readOnly = readOnly
         self.capsResync = capsResync
-        self.viaWriter = KopiaFFI.usesWriter
+        self.transport = transport
     }
 
     /// FileProvider identifier ↔ store item ID mapping. The store root has
@@ -107,9 +133,11 @@ final class DomainSession {
         // connection comes from the Keychain and is passed to the Go side in
         // memory: there is no config file (prompts/095, 096).
         // Unit tests drive r/w sessions in-process, as before the writer.
-        let readOnly = config.readOnly || !(KopiaFFI.usesWriter || Shared.isRunningTests)
+        // Read once: the session keeps this transport for its whole life.
+        let transport = KopiaFFI.transport
+        let readOnly = config.readOnly || !(transport != nil || Shared.isRunningTests)
         let args: RepoOpenArgs
-        if KopiaFFI.usesWriter {
+        if transport != nil {
             args = RepoOpenArgs(writerInjectedSource: config.source, stateDir: stateDir.path,
                                 readOnly: readOnly, manifestID: config.pinnedManifestID, subpath: config.subpath)
         } else {
@@ -127,7 +155,7 @@ final class DomainSession {
 
         let result: RepoOpenResult
         do {
-            result = try KopiaFFI.call(op: "repo.open", args: args)
+            result = try KopiaFFI.call(op: "repo.open", via: transport, args: args)
         } catch {
             // Log the underlying open failure (bad password, unreachable
             // backend, unregistered storage type, …) to our subsystem so
@@ -140,16 +168,16 @@ final class DomainSession {
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
 
         return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config,
-                             readOnly: readOnly, capsResync: result.capsResync ?? false)
+                             readOnly: readOnly, capsResync: result.capsResync ?? false, transport: transport)
     }
 
     func close() {
-        try? KopiaFFI.callVoid(op: "repo.close", handle: handle, args: nil as KopiaFFI.Nothing?)
+        try? KopiaFFI.callVoid(op: "repo.close", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
     }
 
     func item(identifier: NSFileProviderItemIdentifier) throws -> FFIItem {
         let result: ItemResult = try KopiaFFI.call(
-            op: "item.get", handle: handle,
+            op: "item.get", handle: handle, via: transport,
             args: ["itemID": Self.storeID(identifier)])
 
         return result.item
@@ -157,7 +185,7 @@ final class DomainSession {
 
     func enumerate(container: NSFileProviderItemIdentifier) throws -> [FFIItem] {
         let result: ItemsResult = try KopiaFFI.call(
-            op: "dir.enumerate", handle: handle,
+            op: "dir.enumerate", handle: handle, via: transport,
             args: DirEnumerateArgs(itemID: Self.storeID(container)))
 
         return result.items
@@ -171,7 +199,7 @@ final class DomainSession {
     /// pre-filtered to exclude dirty (un-snapshotted) files.
     func evictableDescendants(of identifier: NSFileProviderItemIdentifier) throws -> HierarchyEvictableResult {
         try KopiaFFI.call(
-            op: "hierarchy.evictable", handle: handle,
+            op: "hierarchy.evictable", handle: handle, via: transport,
             args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
     }
 
@@ -188,13 +216,13 @@ final class DomainSession {
     /// completion handlers report which candidates actually succeeded.
     func evictFromPrefetchCache(itemIDs: [String]) throws {
         guard !itemIDs.isEmpty else { return }
-        try KopiaFFI.callVoid(op: "prefetch.evict", handle: handle, args: PrefetchEvictArgs(itemIDs: itemIDs))
+        try KopiaFFI.callVoid(op: "prefetch.evict", handle: handle, via: transport, args: PrefetchEvictArgs(itemIDs: itemIDs))
     }
 
     /// Re-list the source's snapshots and report what changed (design Q4).
     @discardableResult
     func poll() throws -> PollResult {
-        try KopiaFFI.call(op: "repo.poll", handle: handle, args: nil as KopiaFFI.Nothing?)
+        try KopiaFFI.call(op: "repo.poll", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
     }
 
     // MARK: mutations (design §7)
@@ -229,33 +257,33 @@ final class DomainSession {
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {
         var args = args
-        let staged = try args.contentPath.map(Self.stageContent)
-        defer { staged.map(Self.unstage) }
+        let staged = try args.contentPath.map(stageContent)
+        defer { staged.map(unstage) }
         if let staged { args.contentPath = staged }
 
-        let r: ItemResult = try KopiaFFI.call(op: "item.create", handle: handle, args: args)
+        let r: ItemResult = try KopiaFFI.call(op: "item.create", handle: handle, via: transport, args: args)
         return r.item
     }
 
     func modifyItem(_ args: ModifyArgs) throws -> FFIItem {
         var args = args
-        let staged = try args.contentPath.map(Self.stageContent)
-        defer { staged.map(Self.unstage) }
+        let staged = try args.contentPath.map(stageContent)
+        defer { staged.map(unstage) }
         if let staged { args.contentPath = staged }
 
-        let r: ItemResult = try KopiaFFI.call(op: "item.modify", handle: handle, args: args)
+        let r: ItemResult = try KopiaFFI.call(op: "item.modify", handle: handle, via: transport, args: args)
         return r.item
     }
 
     /// With the writer, FileProvider's temp file is cloned into the App Group
     /// container, where the sandboxed writer can read it; Go copies it into
     /// the store's delta area before the call returns.
-    private static func stageContent(_ path: String) throws -> String {
-        KopiaFFI.usesWriter ? try WriterClient.stageForWriter(path) : path
+    private func stageContent(_ path: String) throws -> String {
+        viaWriter ? try WriterClient.stageForWriter(path) : path
     }
 
-    private static func unstage(_ staged: String) {
-        guard KopiaFFI.usesWriter else { return }
+    private func unstage(_ staged: String) {
+        guard viaWriter else { return }
         try? FileManager.default.removeItem(atPath: staged)
     }
 
@@ -265,7 +293,7 @@ final class DomainSession {
     }
 
     func deleteItem(_ itemID: String, recursive: Bool) throws {
-        try KopiaFFI.callVoid(op: "item.delete", handle: handle, args: DeleteArgs(itemID: itemID, recursive: recursive))
+        try KopiaFFI.callVoid(op: "item.delete", handle: handle, via: transport, args: DeleteArgs(itemID: itemID, recursive: recursive))
     }
 
     /// history.putback.resolve's {dirPath, dirEntry} response — dirEntry
@@ -284,7 +312,7 @@ final class DomainSession {
     /// the result to that domain's own process via
     /// NSFileProviderServicing/getService and calls putBackAccept there.
     func putBackResolve(_ itemID: String) throws -> PutBackResolution {
-        try KopiaFFI.call(op: "history.putback.resolve", handle: handle, args: ["itemID": itemID])
+        try KopiaFFI.call(op: "history.putback.resolve", handle: handle, via: transport, args: ["itemID": itemID])
     }
 
     struct PutBackAcceptArgs: Encodable {
@@ -300,7 +328,7 @@ final class DomainSession {
     /// belonging to another session.
     func putBackAccept(dirPath: String, dirEntry: String) throws -> FFIItem {
         let r: ItemResult = try KopiaFFI.call(
-            op: "history.putback.accept", handle: handle,
+            op: "history.putback.accept", handle: handle, via: transport,
             args: PutBackAcceptArgs(dirPath: dirPath, dirEntry: dirEntry))
         return r.item
     }
@@ -313,7 +341,7 @@ final class DomainSession {
     @discardableResult
     func snapshotNow() throws -> String {
         let r: SnapshotResult = try KopiaFFI.call(
-            op: "snapshot.create", handle: handle, args: ["trigger": "manual"])
+            op: "snapshot.create", handle: handle, via: transport, args: ["trigger": "manual"])
         return r.manifest.id
     }
 
@@ -336,21 +364,29 @@ final class DomainSession {
     /// rebase-driven adds/removes/touched containers — prompts/054 dropped the
     /// `.snapshots` manifest-set anchor this used to be).
     func workingSetAnchor() throws -> String {
-        let r: WorkingSetAnchor = try KopiaFFI.call(op: "workingset.anchor", handle: handle, args: nil as KopiaFFI.Nothing?)
+        let r: WorkingSetAnchor = try KopiaFFI.call(op: "workingset.anchor", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
         return r.anchor
     }
 
     /// The working set's initial item baseline — always empty (prompts/054:
     /// there is no more `.snapshots` folder set to seed).
     func workingSetBaseline() throws -> [FFIItem] {
-        let r: ItemsResult = try KopiaFFI.call(op: "workingset.baseline", handle: handle, args: nil as KopiaFFI.Nothing?)
+        let r: ItemsResult = try KopiaFFI.call(op: "workingset.baseline", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
         return r.items
+    }
+
+    struct WorkingSetChangesArgs: Encodable {
+        /// The change observer's suggestedBatchSize, resolved
+        /// (DirectoryEnumerator.resolvedSize). Bounds a capability re-report
+        /// batch; Go falls back to 1000 without it (prompts/135).
+        let batchSize: Int
     }
 
     /// Working-set change feed: pending upload-state transitions and
     /// rebase-driven additions/removals/touched containers.
-    func workingSetChanges() throws -> WorkingSetChanges {
-        try KopiaFFI.call(op: "workingset.changes", handle: handle, args: nil as KopiaFFI.Nothing?)
+    func workingSetChanges(batchSize: Int) throws -> WorkingSetChanges {
+        try KopiaFFI.call(op: "workingset.changes", handle: handle, via: transport,
+                          args: WorkingSetChangesArgs(batchSize: batchSize))
     }
 
     /// Lists snapshot manifests for `source` (defaults to this session's own
@@ -359,9 +395,9 @@ final class DomainSession {
     func listSnapshots(source: String? = nil) throws -> [ManifestOut] {
         let r: SnapshotListResult
         if let source {
-            r = try KopiaFFI.call(op: "snapshot.list", handle: handle, args: ["source": source])
+            r = try KopiaFFI.call(op: "snapshot.list", handle: handle, via: transport, args: ["source": source])
         } else {
-            r = try KopiaFFI.call(op: "snapshot.list", handle: handle, args: nil as KopiaFFI.Nothing?)
+            r = try KopiaFFI.call(op: "snapshot.list", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
         }
         return r.manifests
     }
@@ -384,7 +420,7 @@ final class DomainSession {
             let want = Int(min(Int64(chunkSize), length - done))
 
             let n = try buf.withUnsafeMutableBytes { raw in
-                try KopiaFFI.read(handle: handle, itemID: itemID, offset: offset + done,
+                try KopiaFFI.read(via: transport, handle: handle, itemID: itemID, offset: offset + done,
                                   into: UnsafeMutableRawBufferPointer(rebasing: raw[0..<want]))
             }
 
@@ -409,7 +445,7 @@ final class DomainSession {
     /// Dirty items are rejected Go-side (CodeUnimplemented); callers should
     /// only reach this for clean file items.
     func ensureMaterialized(itemID: String, offset: Int64, length: Int64) throws -> ContentEnsureResult {
-        try KopiaFFI.call(op: "content.ensure", handle: handle,
+        try KopiaFFI.call(op: "content.ensure", handle: handle, via: transport,
                            args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length))
     }
 
@@ -430,7 +466,7 @@ final class DomainSession {
         struct Args: Encodable { let itemID: String; let destPath: String }
 
         let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
-        let _: ItemResult = try KopiaFFI.call(op: "package.materialize", handle: handle,
+        let _: ItemResult = try KopiaFFI.call(op: "package.materialize", handle: handle, via: transport,
                                               args: Args(itemID: itemID, destPath: url.path))
 
         return url

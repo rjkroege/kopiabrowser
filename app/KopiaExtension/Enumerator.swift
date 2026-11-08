@@ -179,10 +179,11 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         extLog.info("workingSet.enumerateChanges")
         DispatchQueue.global().async {
             do {
-                let changes = try self.ext.session().workingSetChanges()
-                extLog.info("workingSet.changes: +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)")
-
+                // Also bounds a capability re-report batch in Go (prompts/135):
+                // the system takes at most 100x the suggested size per reply.
                 let batchSize = DirectoryEnumerator.resolvedSize(observer.suggestedBatchSize)
+                let changes = try self.ext.session().workingSetChanges(batchSize: batchSize)
+                extLog.info("workingSet.changes: +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)\(changes.more == true ? " (more)" : "", privacy: .public) batch \(batchSize)")
 
                 if let added = changes.added, !added.isEmpty {
                     for chunk in EnumerationPaging.chunks(added, size: batchSize) {

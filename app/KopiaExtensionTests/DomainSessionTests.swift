@@ -234,7 +234,7 @@ final class DomainSessionTests: XCTestCase {
         let baseline = try session.workingSetBaseline()
         XCTAssertTrue(baseline.isEmpty)
 
-        let changes = try session.workingSetChanges()
+        let changes = try session.workingSetChanges(batchSize: 1000)
         XCTAssertTrue(changes.added?.isEmpty ?? true)
         XCTAssertTrue(changes.removed?.isEmpty ?? true)
     }
@@ -404,5 +404,144 @@ final class DomainSessionTests: XCTestCase {
         XCTAssertEqual(url.deletingLastPathComponent().resolvingSymlinksInPath().path,
                        FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    // MARK: transport per session (prompts/135)
+
+    /// A transport that must never be used.
+    private final class RefusingTransport: KopiaTransport {
+        var calls = 0
+        func call(_ requestJSON: String) throws -> String {
+            calls += 1
+            throw KopiaFFI.FFIError(code: "test-refused", message: "routed to the wrong transport")
+        }
+        func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+            calls += 1
+            throw KopiaFFI.FFIError(code: "test-refused", message: "routed to the wrong transport")
+        }
+    }
+
+    /// A session opened in-process keeps calling in-process after the
+    /// Provider switches KopiaFFI.transport to the writer, so it never splits
+    /// across processes before reopenThroughWriter closes it.
+    func testSessionKeepsItsTransportAfterTransportChanges() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        XCTAssertNil(KopiaFFI.transport)
+        let s = try DomainSession.open(domain: domain)
+        XCTAssertFalse(s.viaWriter)
+
+        let other = RefusingTransport()
+        KopiaFFI.transport = other
+        defer { KopiaFFI.transport = nil }
+
+        XCTAssertEqual(try s.item(identifier: .rootContainer).id, "root")
+        _ = try s.enumerate(container: .rootContainer)
+        _ = try s.workingSetChanges(batchSize: 10)
+        s.close()
+        XCTAssertEqual(other.calls, 0, "an in-process session's calls went to the new transport")
+    }
+
+    func testIsForcedReadOnly() {
+        // Configured r/w, r/o because the writer didn't answer: forced.
+        XCTAssertTrue(DomainSession.isForcedReadOnly(configReadOnly: false, pinned: false, readOnly: true, viaWriter: false))
+        // Configured r/o, or pinned: r/o anyway, nothing to move.
+        XCTAssertFalse(DomainSession.isForcedReadOnly(configReadOnly: true, pinned: false, readOnly: true, viaWriter: false))
+        XCTAssertFalse(DomainSession.isForcedReadOnly(configReadOnly: false, pinned: true, readOnly: true, viaWriter: false))
+        // r/w, or already through the writer.
+        XCTAssertFalse(DomainSession.isForcedReadOnly(configReadOnly: false, pinned: false, readOnly: false, viaWriter: false))
+        XCTAssertFalse(DomainSession.isForcedReadOnly(configReadOnly: false, pinned: false, readOnly: true, viaWriter: true))
+    }
+
+    func testOpenedSessionInTestsIsNotForced() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let s = try DomainSession.open(domain: domain)
+        defer { s.close() }
+        XCTAssertFalse(s.isForcedReadOnly, "unit tests open r/w in-process")
+    }
+}
+
+/// WriterRetryPolicy (prompts/135) against a fake clock.
+final class WriterRetryPolicyTests: XCTestCase {
+    /// A clock that only moves when the code under test sleeps or an
+    /// attempt "waits".
+    private final class FakeClock {
+        var t = Date(timeIntervalSinceReferenceDate: 0)
+        var elapsed: TimeInterval { t.timeIntervalSinceReferenceDate }
+        func now() -> Date { t }
+        func advance(_ d: TimeInterval) { t += d }
+    }
+
+    /// The writer never answers: every hello waits out its timeout.
+    func testTimeoutsSpanTheWindow() {
+        let clock = FakeClock()
+        var timeouts: [TimeInterval] = []
+        var slept: TimeInterval = 0
+        let (r, n): (Int?, Int) = WriterRetryPolicy().run(
+            now: clock.now, sleep: { slept += $0; clock.advance($0) },
+            attempt: { timeouts.append($0); clock.advance($0); return nil })
+        XCTAssertNil(r)
+        XCTAssertEqual(n, 3)
+        XCTAssertEqual(timeouts, [10, 10, 10])
+        XCTAssertEqual(slept, 0, "a timeout already waited")
+        XCTAssertEqual(clock.elapsed, 30, accuracy: 0.001)
+    }
+
+    /// Not registered: each hello fails at once; pauses double.
+    func testFastFailuresBackOff() {
+        let clock = FakeClock()
+        var starts: [TimeInterval] = []
+        let (r, n): (Int?, Int) = WriterRetryPolicy().run(
+            now: clock.now, sleep: { clock.advance($0) },
+            attempt: { _ in starts.append(clock.elapsed); return nil })
+        XCTAssertNil(r)
+        XCTAssertEqual(n, 4)
+        XCTAssertEqual(starts, [0, 2, 6, 14])
+        XCTAssertEqual(clock.elapsed, 30, accuracy: 0.001)
+    }
+
+    /// A slow writer start: the first hello times out, the second answers.
+    func testSlowWriterAnswersWithinTheWindow() {
+        let clock = FakeClock()
+        var n = 0
+        let (r, attempts): (String?, Int) = WriterRetryPolicy().run(
+            now: clock.now, sleep: { clock.advance($0) },
+            attempt: { timeout in
+                n += 1
+                if n == 1 { clock.advance(timeout); return nil }
+                clock.advance(3)
+                return "writer"
+            })
+        XCTAssertEqual(r, "writer")
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(clock.elapsed, 13, accuracy: 0.001)
+    }
+
+    /// The last hello never waits less than minimumTimeout, nor past
+    /// helloTimeout.
+    func testTimeoutIsClampedToTheWindow() {
+        var p = WriterRetryPolicy()
+        p.window = 15
+        let clock = FakeClock()
+        var timeouts: [TimeInterval] = []
+        _ = p.run(now: clock.now, sleep: { clock.advance($0) },
+                  attempt: { (t: TimeInterval) -> Int? in timeouts.append(t); clock.advance(t); return nil })
+        XCTAssertEqual(timeouts, [10, 5])
+    }
+
+    /// .single: one full hello, no retry (background retry, r/o domains).
+    func testSingleIsOneFullHello() {
+        let clock = FakeClock()
+        var timeouts: [TimeInterval] = []
+        var slept = false
+        let (r, n): (Int?, Int) = WriterRetryPolicy.single.run(
+            now: clock.now, sleep: { _ in slept = true },
+            attempt: { timeouts.append($0); return nil })
+        XCTAssertNil(r)
+        XCTAssertEqual(n, 1)
+        XCTAssertEqual(timeouts, [10])
+        XCTAssertFalse(slept)
     }
 }
