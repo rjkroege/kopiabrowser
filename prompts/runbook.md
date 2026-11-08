@@ -74,8 +74,13 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   writer`, then `session opened … via KopiaWriter` and `capabilities
   changed … now read-write`. No reload needed.
 - `open KopiaBrowser.app --args --writer-register` turns the writer back on
-  without reloading domains (a plain launch registers and reloads the r/w
-  domains).
+  without reloading domains, and signals each r/w domain's working set
+  (`writer: signalling the working set of <name>`). A plain launch
+  registers and reloads the r/w domains. The signal is needed because
+  fileproviderd invalidates an idle Provider about 5 s after its last
+  request and the process exits, taking its 30 s retry with it. Turning
+  the writer back on in System Settings sends no signal: the mount stays
+  r/o until something next calls the Provider.
 - When a mount's mode changes (writer off or back), the Provider logs
   `capabilities changed for <domain>: now read-only; re-reporting items`,
   and the next `workingSet.changes` lines report every item, one

@@ -169,8 +169,8 @@ size the re-report batch by `suggestedBatchSize`.
      0, 2, 6 and 14 s for one that isn't registered. About 30 s either
      way.
    Why 30 s: it covers a cold launchd start of a Go-runtime agent several
-   times over (in the VM runs the writer answers within a second of
-   being started), and it matches the existing 30 s throttle, so a
+   times over (in the VM runs below, launchd's `KopiaWriter started` to
+   the Provider's `writer: connected` takes 10–20 ms), and it matches the existing 30 s throttle, so a
    Provider that gave up doesn't try again on every request. Longer would
    hold the first request of a writer-off mount longer: that request
    waits for the whole window (only when the writer is really off, the
@@ -216,17 +216,84 @@ size the re-report batch by `suggestedBatchSize`.
    `capsResyncBatch` (1000) is only the fallback for no or 0 batch size.
    The headers say the system enforces at most 100× the suggested size.
 4. **App hook** `--writer-register`: registers the writer without
-   reloading domains, to check that Providers move to it by themselves.
-   A plain app launch still registers and reloads the r/w domains.
+   reloading domains, then signals each r/w domain's working set
+   (`WriterAgent.wakeReadWriteDomains`). A plain app launch still
+   registers and reloads the r/w domains. Why the signal: found in the
+   VM run (below). fileproviderd invalidates an idle Provider about 5 s
+   after its last request, and the process exits soon after. That closes
+   the forced session and takes the background retry with it. Then
+   nothing calls the Provider until the user does something that needs
+   it, and refused writes stay backed off until a signal. The signal
+   starts the Provider; its session open finds the writer. The 30 s
+   timer only matters while the Provider is kept busy.
 5. Tests: Go `TestCapsResyncBatchSizeArg` (paging by `batchSize`, the
    fallback without it or with 0). Swift `WriterRetryPolicyTests` (fake
    clock: timeouts, fast failures, slow writer answering on try 2,
    clamping, `.single`), `DomainSessionTests.testSessionKeepsItsTransportAfterTransportChanges`,
    `testIsForcedReadOnly`, `testOpenedSessionInTestsIsNotForced`.
 
-### Review fixes: VM results
+### Review fixes: VM results (2026-11-08, guest)
 
-(pending)
+- **Go** (host): `go test ./session/... ./store/...` pass, including
+  `TestCapsResyncBatchSizeArg`.
+- **Swift** (`make vm-test-swift ARGS=--fixture`, build `cb4051c2`): ext
+  170 (1 skipped), app 91, 0 failures. No decrypt-blob failures this time.
+- Deployed `ca6a3b5b` for (i), then `2bc8744a` (the `--writer-register`
+  signal) for (ii); `make vm-fixture` after the first deploy.
+- `suggestedBatchSize` on this guest's working-set observer is **200**
+  (`workingSet.changes: … batch 200`).
+- **(i) slow writer at session open.** Domains reloaded, no Provider
+  running, writer `SIGSTOP`ped. `echo > t1-slow.txt` at 04:22:49; writer
+  `SIGCONT` 15 s later:
+  - `createItem start name=t1-slow.txt` 04:22:50
+  - `writer: not available (timeout)` 04:23:00
+  - `writer: connected …` / `KopiaWriter answered on attempt 2` 04:23:04
+  - `session opened, handle 2 via KopiaWriter`; `createItem done …
+    elapsed_ms=14839`. No r/o fallback, no `capabilities changed`.
+  - Committed (snapshot 04:23:10, files 64 → 65).
+- **(ii) writer off past the window, then back without a reload.**
+  `--writer-unregister --reload-domains` (04:30:01), then
+  `echo > t3-ro.txt` and `echo >> README.txt`:
+  - `KopiaWriter not available after 4 attempt(s)` (the fast-failure
+    tries at 0, 2, 6, 14 s; the window had started at the working-set
+    request `writerLost` signalled, so `createItem` waited 11.5 s), then
+    `session opened, handle 1 via in-process (read-only); retrying the
+    writer every 30 s`, `capabilities changed … now read-only`,
+    `workingSet.changes: +10`.
+  - `createItem failed … t3-ro.txt … read-only`, `modifyItem failed …
+    README.txt … read-only`. Both shell writes succeeded locally (see
+    below); `uchg` on README.txt afterwards.
+  - Provider invalidated at 04:30:42 and exited (no Provider process at
+    04:31:17).
+  - `--writer-register` (04:31:17): `writer: notRegistered → enabled`,
+    `writer: signalling the working set of KopiaTest`; the Provider
+    started, `writer: connected`, `session opened … via KopiaWriter`,
+    `capabilities changed … now read-write; re-reporting items`,
+    `workingSet.changes: +10`, then `createItem done … t3-ro.txt` and
+    `modifyItem done … README.txt` (04:31:17.52). Snapshot 04:31:22 has
+    t3-ro.txt (17 B) and README.txt (72 B). A new write after
+    (`after-t3-ro.txt`) committed at 04:32:31. `uchg` gone.
+  - Before the signal existed (build `ca6a3b5b`, 04:25:40): register
+    without reload, then 78 s of nothing. No Provider ran, nothing moved.
+    That is how the idle-exit finding was made.
+- **(ii) with the Provider kept busy** (a reader `cat`ting fixture files
+  every 2 s), the timer path: `t4-ro.txt` and an append refused r/o
+  (04:37:02); the signal at 04:37:15 was answered by the cached r/o
+  session; the 30 s tick at 04:37:41: `KopiaWriter answered: moving 1
+  read-only in-process session(s) to it`, `KopiaWriter is back: closed
+  the read-only session …; reopening through the writer`, `session
+  opened … via KopiaWriter`, `capabilities changed … now read-write`,
+  `createItem done … t4-ro.txt`, `modifyItem done … README.txt`. Snapshot
+  04:38:29 has both, plus `after-t4-ro.txt`.
+- **New cost, seen in (ii):** during the retry window nothing is
+  re-reported, so the items keep their r/w capabilities that much longer
+  (up to ~30 s instead of ~0). A shell append to `README.txt` in that time
+  succeeded locally. As decided in (a), it was refused with an error and
+  uploaded once the writer was back.
+- Not exercised live: two domains in one Provider process (the guest has
+  one domain); a call in flight on a forced session while it is closed.
+- Guest left with the writer registered and running, KopiaTest mounted
+  r/w, `make vm-health` healthy afterwards.
 
 ## VM plan
 
