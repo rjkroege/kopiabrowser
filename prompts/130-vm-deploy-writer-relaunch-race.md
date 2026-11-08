@@ -5,10 +5,14 @@ status: done
 priority: medium
 type: bug
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-11-08
 tags: [vm, tooling, writer, deploy]
 related: [123, 124, 050]
 ---
+
+## Status (2026-11-08): done (reviewed and accepted by the user)
+
+Merged to main. The three choices in "Work so far" stand as written.
 
 ## What happened
 
