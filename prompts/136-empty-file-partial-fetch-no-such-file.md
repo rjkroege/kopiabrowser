@@ -5,7 +5,7 @@ status: done
 priority: medium
 type: bug
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-11-08
 tags: [read, prefetch-cache, fetch-contents]
 related: [018, 050, 125]
 ---
@@ -24,11 +24,12 @@ The Provider logs, once per attempt:
       error=The file "i6" couldn't be opened because there is no such file.
     Creating internal error for "fetchContentsForItemWithID" ... Cocoa 260 ... POSIX 2
 
-## Status (2026-11-07)
+## Status (2026-11-08): done (reviewed and accepted by the user)
 
-Done. Fixed on branch `136-empty-file-partial-fetch` (`a55290e2`). Go
+Done. Fixed on branch `136-empty-file-partial-fetch` (`2108523d`, rebased from `a55290e2`). Go
 tests pass on the host, Swift tests pass on the VM, and the live check
-on the VM passes on r/w, r/o and pinned subdomains (see Live check).
+on the VM passes on r/w, r/o and pinned subdomains (see Live check). Merged
+to main.
 
 ## Cause (found 2026-11-07)
 
