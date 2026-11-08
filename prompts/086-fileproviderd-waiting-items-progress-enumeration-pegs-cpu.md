@@ -1,13 +1,17 @@
 ---
 id: 086
 title: "fileproviderd pegs a CPU re-enumerating its NSProgress waiting-items tree for domain \"a\" while the pending backlog sits static — not a KopiaBrowser code bug, but provoked by a long-static large waiting set"
-status: moot
+status: done
 priority: medium
 type: bug
 created: 2026-09-08
-updated: 2026-09-14
+updated: 2026-11-08
 tags: [fileproviderd, reconciliation, performance, cpu, nsprogress, wharf]
 ---
+
+## Closed (2026-11-08)
+
+Was `moot`; closed at the user's request, nothing left to do (see the moot resolution below).
 
 ## Goal
 

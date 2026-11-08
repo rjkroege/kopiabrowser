@@ -1,13 +1,17 @@
 ---
 id: 052
 title: "Filesystem perf benchmark: KopiaBrowser-mounted existing files vs local-only filesystem"
-status: moot
+status: done
 priority: medium
 type: research
 created: 2026-08-17
-updated: 2026-09-14
+updated: 2026-11-08
 tags: [performance, benchmark, fileprovider]
 ---
+
+## Closed (2026-11-08)
+
+Was `moot`; closed at the user's request, nothing left to do (see the moot resolution below).
 
 ## Goal
 

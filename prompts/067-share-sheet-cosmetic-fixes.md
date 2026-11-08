@@ -1,13 +1,17 @@
 ---
 id: 067
 title: "Cosmetic fixes to the \"Put Back To…\" Share Extension dialog: list position, wasted vertical space, button alignment"
-status: moot
+status: done
 priority: low
 type: bug
 created: 2026-08-28
-updated: 2026-08-28
+updated: 2026-11-08
 tags: [ui, share-extension, appkit, cosmetic]
 ---
+
+## Closed (2026-11-08)
+
+Was `moot`; closed at the user's request, nothing left to do (see the moot resolution below).
 
 ## Moot (2026-08-28)
 

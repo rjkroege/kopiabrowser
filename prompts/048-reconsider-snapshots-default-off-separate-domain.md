@@ -1,13 +1,17 @@
 ---
 id: 048
 title: "`.snapshots/` should not exist by default: make history browsing an explicit, separately-created read-only domain scoped to chosen snapshots, with a cross-domain put-back"
-status: moot
+status: superseded
 priority: high
 type: refactor
 created: 2026-08-17
-updated: 2026-08-30
+updated: 2026-11-08
 tags: [snapshots, spotlight, indexing, fileproviderd, reconciliation, domain-model]
 ---
+
+## Closed (2026-11-08)
+
+Was `moot`; closed at the user's request, superseded by 054 (see the Moot note below).
 
 ## Goal
 

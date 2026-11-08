@@ -1,13 +1,17 @@
 ---
 id: 082
 title: "Benchmark WorkingSetEnumerator.enumerateChanges time-to-reply, without touching the live domain"
-status: moot
+status: done
 priority: medium
 type: research
 created: 2026-09-04
-updated: 2026-09-14
+updated: 2026-11-08
 tags: [performance, enumerator, working-set, benchmark, spotlight]
 ---
+
+## Closed (2026-11-08)
+
+Was `moot`; closed at the user's request, nothing left to do (see the moot resolution below).
 
 ## Goal
 
