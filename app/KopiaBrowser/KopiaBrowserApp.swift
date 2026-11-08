@@ -46,6 +46,7 @@ struct KopiaBrowserApp: App {
         // to check that r/o-fallback Providers move to it by themselves.
         if args.contains("--writer-register") && !args.contains("--writer-unregister") {
             WriterAgent.ensureRegistered(reloadDomains: false)
+            WriterAgent.wakeReadWriteDomains()
         }
         if args.contains("--writer-status") || args.contains("--writer-unregister") || args.contains("--writer-register") {
             WriterAgent.report()
@@ -306,6 +307,28 @@ enum WriterAgent {
                 let model = DomainModel()
                 for config in DomainConfig.loadAll() where !config.readOnly {
                     model.reloadExtension(config)
+                }
+            }
+        }
+    }
+
+    /// Signal each r/w domain's working set, without a reload (prompts/135).
+    /// fileproviderd invalidates an idle Provider within seconds and its
+    /// process exits, taking the Provider's own background writer retry with
+    /// it; then nothing asks the Provider anything until the user does. The
+    /// signal starts it: the working-set feed opens a session, which finds
+    /// the writer, opens r/w, re-reports capabilities and lifts the
+    /// .cannotSynchronize back-off on writes refused while r/o. A Provider
+    /// still running with a forced-r/o session moves on its own retry tick.
+    static func wakeReadWriteDomains() {
+        guard service.status == .enabled else { return }
+        for config in DomainConfig.loadAll() where !config.readOnly && config.pinnedManifestID == nil {
+            let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
+                                              displayName: config.displayName)
+            appLog.info("writer: signalling the working set of \(config.displayName, privacy: .public)")
+            NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { error in
+                if let error {
+                    appLog.error("writer: signal \(config.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
         }
