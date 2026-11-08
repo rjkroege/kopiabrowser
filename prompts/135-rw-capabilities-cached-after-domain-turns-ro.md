@@ -5,7 +5,7 @@ status: done
 priority: medium
 type: bug
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-11-08
 tags: [read-only, capabilities, fileproviderd, writer]
 related: [124, 121, 129]
 ---
@@ -13,12 +13,13 @@ related: [124, 121, 129]
 ## Restart notes (2026-11-07)
 
 - Branch `135-rw-capabilities-after-ro`, from `main` at `29741090`.
-  Not merged.
+  Merged to main 2026-11-08.
 - Done: implemented (`5688b217`), Swift tests and the VM acceptance pass.
   Results under "VM results".
 - The user decision below is made: (a).
-- Review fixes (2026-11-08) on branch `135-review-retry-reopen`, from
-  `359990a6`: see "Review fixes". Not merged.
+- Review fixes (2026-11-08): see "Review fixes". Reviewed and accepted
+  by the user; folded into `135-rw-capabilities-after-ro` and merged to
+  main.
 
 ## Problem
 
@@ -226,6 +227,10 @@ size the re-report batch by `suggestedBatchSize`.
    it, and refused writes stay backed off until a signal. The signal
    starts the Provider; its session open finds the writer. The 30 s
    timer only matters while the Provider is kept busy.
+
+   **Accepted (the user, 2026-11-08):** turning the writer back on in
+   System Settings sends no signal, so a mount forced r/o stays r/o
+   until something next calls its Provider; that open goes r/w.
 5. Tests: Go `TestCapsResyncBatchSizeArg` (paging by `batchSize`, the
    fallback without it or with 0). Swift `WriterRetryPolicyTests` (fake
    clock: timeouts, fast failures, slow writer answering on try 2,
