@@ -16,8 +16,9 @@ related: [124, 121, 129]
   Not merged.
 - Done: implemented (`5688b217`), Swift tests and the VM acceptance pass.
   Results under "VM results".
-- One user decision is open (below), for review. The code takes (a).
-- Guest left on a fresh `make vm-fixture`, writer registered and running.
+- The user decision below is made: (a).
+- Review fixes (2026-11-08) on branch `135-review-retry-reopen`, from
+  `359990a6`: see "Review fixes". Not merged.
 
 ## Problem
 
@@ -101,7 +102,8 @@ From the macOS 27.2 SDK headers, not memory:
    `repo.open` returns `capsResync: true` when the session's mode differs.
    The Provider then signals the working set (`Extension.noteModeChanged`).
    `workingset.changes` re-reports every registered item,
-   1000 per call (`Store.ItemIDsAfter`), with `more: true` until done; Swift
+   1000 per call (`Store.ItemIDsAfter`; since the review fixes, the
+   observer's `suggestedBatchSize`), with `more: true` until done; Swift
    passes it as `moreComing`. Then the new mode is recorded. The cursor is
    persisted, so a Provider recycle resumes the walk. A walk cut short by
    another mode change starts over. Package descendants are skipped, as
@@ -118,23 +120,113 @@ From the macOS 27.2 SDK headers, not memory:
 
 Costs:
 - One re-report of every registered item per mode change. Fine for the
-  fixture; for a big subdomain it is many `item.get`-sized records in
-  1000-item batches.
-- A r/o subdomain whose store predates 135 re-reports once on its next
-  open (missing meta counts as `rw`). Go can't tell a configured r/o
-  subdomain from a forced one.
+  fixture; for a big subdomain it is many `item.get`-sized records, one
+  `suggestedBatchSize` batch per feed call.
+- One extra re-report per configured-r/o subdomain, once, when the 135
+  build is first deployed: only for a domain that already exists, with
+  its state dir. Its store has no `capsMode` meta, which reads as `rw`,
+  so its first r/o open re-reports every item and records `ro`. It
+  doesn't happen again on an app or Provider restart, and never for a
+  domain added later: a fresh domain records its mode on hydrate. With no
+  domains mounted at deploy time it never happens. (Go can't tell a
+  configured r/o subdomain from a forced one, so it can't skip this.)
 
-## User decision (open)
+## User decision (decided)
 
 A write that still reaches the Provider on a r/o mount (if capabilities
 don't stop shell writes, or in the moment before the re-report lands):
-- **(a) keep it, with an error (implemented)**: the file stays in the
-  mount with a sync error; it uploads when the writer is back.
-- **(b) undo it**: answer `modifyItem` with the stored item (fileproviderd
+- **(a) keep it, with an error**: the file stays in the mount with a sync
+  error; it uploads when the writer is back.
+- (b) undo it: answer `modifyItem` with the stored item (fileproviderd
   puts back the old name/content and drops the edit), and `createItem`
   with a deletion. Nothing local survives.
 (a) never loses what the user typed. (b) keeps the mount exactly equal to
 the repository.
+
+**Decided by the user (2026-11-08): (a), keep the write with an error.**
+That is what the code does.
+
+## Review fixes (2026-11-08)
+
+Review finding: a session's mode is decided once, at open. Before this
+fix, `connectWriterIfNeeded` sent one hello with a 10 s timeout. No answer
+(the writer merely slow to start, e.g. launchd launching it) opened a r/w
+domain in-process r/o, and it stayed r/o for the whole session: no retry
+ran while an in-process session was open. Each flip also cost a full
+capability re-report, twice for the round trip. (A writer crash doesn't
+cause this: `writerLost` drops the session, the transport stays, launchd
+relaunches the writer.) The user's decisions: retry, then reopen; and
+size the re-report batch by `suggestedBatchSize`.
+
+1. **Retry before the fallback** (`WriterRetryPolicy`, WriterClient.swift).
+   A session open for a domain configured r/w (not pinned) tries the
+   writer for a 30 s window before opening r/o:
+   - each try is one hello with a 10 s timeout (the 124 value);
+   - a hello that times out has already waited, so the next follows at
+     once; one that fails at once (the Mach service isn't registered, or
+     launchd refused it) is followed by a pause of 2 s, doubling;
+   - so: three 10 s hellos for a writer that never answers, or tries at
+     0, 2, 6 and 14 s for one that isn't registered. About 30 s either
+     way.
+   Why 30 s: it covers a cold launchd start of a Go-runtime agent several
+   times over (in the VM runs the writer answers within a second of
+   being started), and it matches the existing 30 s throttle, so a
+   Provider that gave up doesn't try again on every request. Longer would
+   hold the first request of a writer-off mount longer: that request
+   waits for the whole window (only when the writer is really off, the
+   user's choice). Configured-r/o and pinned domains keep the one 10 s
+   hello: they are r/o either way.
+   The mode, and so `capsMode` and any re-report, is only decided after
+   the window: nothing is recorded as `ro` while the writer may still
+   answer.
+2. **Reopen through the writer when it answers** (Extension.swift).
+   - Each `DomainSession` keeps the transport it was opened with
+     (`DomainSession.transport`, `KopiaFFI.call(…, via:)`). Before, every
+     call read the process-global `KopiaFFI.transport`, which is why
+     `inProcessSessions` had to block any switch. Now a session never
+     splits across processes, and the transport can change while
+     in-process sessions are open.
+   - While a *forced* r/o session is open (configured r/w, opened
+     in-process r/o: `DomainSession.isForcedReadOnly`), a process-wide
+     30 s timer sends one hello per tick. When any attempt succeeds
+     (that timer, or a session open), `install` makes the writer the
+     transport and, asynchronously, every Extension in the process runs
+     `reopenThroughWriter`: under its `sessionLock` it closes its forced
+     in-process session (so its store is closed before the writer opens
+     it) and signals the working set. fileproviderd asks again; the
+     session opens r/w via the writer, returns `capsResync`, and
+     `noteModeChanged` re-reports r/w and calls
+     `signalErrorResolved(.cannotSynchronize)`, so writes refused while
+     r/o upload.
+   - **Configured-r/o and pinned domains don't move.** They are r/o
+     either way, so a switch would only cost a close and reopen. They
+     keep their in-process session until it closes; their next session
+     opens through the writer (124 B4: r/o domains go through the writer
+     whenever it is up). Because each session keeps its own transport,
+     mixed routing in one process is safe. They never re-report: their
+     mode doesn't change.
+   - `writerLost` now drops only sessions opened through the writer.
+   - A call already in flight on the forced session when it closes fails
+     once (unknown handle); fileproviderd retries it. Not observed;
+     inferred from the code.
+3. **Re-report batch size.** `workingset.changes` takes `batchSize`: the
+   working-set change observer's `suggestedBatchSize`, resolved like
+   `DirectoryEnumerator.resolvedSize` (absent or 0 → 2000, capped at
+   19 999). Go bounds the re-report batch by it (`capsResyncNext`);
+   `capsResyncBatch` (1000) is only the fallback for no or 0 batch size.
+   The headers say the system enforces at most 100× the suggested size.
+4. **App hook** `--writer-register`: registers the writer without
+   reloading domains, to check that Providers move to it by themselves.
+   A plain app launch still registers and reloads the r/w domains.
+5. Tests: Go `TestCapsResyncBatchSizeArg` (paging by `batchSize`, the
+   fallback without it or with 0). Swift `WriterRetryPolicyTests` (fake
+   clock: timeouts, fast failures, slow writer answering on try 2,
+   clamping, `.single`), `DomainSessionTests.testSessionKeepsItsTransportAfterTransportChanges`,
+   `testIsForcedReadOnly`, `testOpenedSessionInTestsIsNotForced`.
+
+### Review fixes: VM results
+
+(pending)
 
 ## VM plan
 

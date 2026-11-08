@@ -63,9 +63,24 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   is still `extension-stderr.log`, for in-process r/o sessions).
 - A Provider logs `session opened, handle N via KopiaWriter` or
   `via in-process (read-only)`.
+- A r/w domain's session open waits up to about 30 s for the writer
+  (prompts/135): `writer: not available (…)` per failed hello, then either
+  `KopiaWriter answered on attempt N` or `KopiaWriter not available after
+  N attempt(s)`. So the first request on a mount with the writer off takes
+  ~30 s. A r/o fallback logs `… via in-process (read-only); retrying the
+  writer every 30 s`; when the writer answers, `KopiaWriter answered:
+  moving N read-only in-process session(s) to it`, then `KopiaWriter is
+  back: closed the read-only session for <domain>; reopening through the
+  writer`, then `session opened … via KopiaWriter` and `capabilities
+  changed … now read-write`. No reload needed.
+- `open KopiaBrowser.app --args --writer-register` turns the writer back on
+  without reloading domains (a plain launch registers and reloads the r/w
+  domains).
 - When a mount's mode changes (writer off or back), the Provider logs
   `capabilities changed for <domain>: now read-only; re-reporting items`,
-  and the next `workingSet.changes` lines report every item (prompts/135).
+  and the next `workingSet.changes` lines report every item, one
+  `batch N` (the observer's `suggestedBatchSize`) per line, `(more)` until
+  the last (prompts/135).
   A write refused while r/o shows as a sync error on the item
   (`.cannotSynchronize`); it uploads once the mount is r/w again.
 - Sessions outlive their Provider. When the Provider comes back, it adopts

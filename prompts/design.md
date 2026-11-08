@@ -914,9 +914,18 @@ Common preamble to prepend to every prompt:
   last reported in (`capsMode` meta; missing = r/w). A session that opens
   in the other mode (writer off, or back) returns `capsResync`; the
   Provider signals the working set, and the feed re-reports every
-  registered item, 1000 per batch with `moreComing`, before recording the
-  new mode. Back in r/w, the Provider also calls `signalErrorResolved` for
+  registered item, one `suggestedBatchSize` batch per call (1000 when
+  none is passed) with `moreComing`, before recording the new mode. Back
+  in r/w, the Provider also calls `signalErrorResolved` for
   `.cannotSynchronize`, so writes refused while r/o upload.
+  A domain configured r/w waits about 30 s for the KopiaWriter at session
+  open (`WriterRetryPolicy`) before falling back to in-process r/o, so a
+  slow writer start doesn't flip the mount. While such a forced-r/o
+  session is open, the Provider tries the writer every 30 s; when it
+  answers, the forced sessions close and reopen r/w through it. Each
+  session keeps the transport it was opened with, so configured-r/o and
+  pinned sessions stay in-process until they close (prompts/135 "Review
+  fixes").
 - **Conflict detection** (Q8, LWW): before a snapshot, if the kTLD's latest
   manifest advanced past the store's base, emit `conflict.detected` (→ os_log
   now, app-UI notice later) + a stats `conflict` event; snapshot proceeds
