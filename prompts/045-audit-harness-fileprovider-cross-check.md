@@ -5,9 +5,96 @@ status: backlog
 priority: high
 type: tooling
 created: 2026-08-15
-updated: 2026-11-03
+updated: 2026-11-08
 tags: [audit, childaudit, fileproviderctl, staleness]
 ---
+
+## Restart notes (2026-11-08)
+
+Start here. Below this section the history is in order; "Going-forward
+proposal (2026-11-03)" is the plan these notes build on.
+
+**State:** not started. The original Task (store.bbolt vs fileproviderd's
+item tree, per directory) has no code. `actionaudit` (the 2026-08-16
+addendum) is a different, finished tool and stays separate.
+
+**Read first:** this issue's "Going-forward proposal"; 120 "Context" and
+"Sub-prompt Z" (it plans the same comparison, from inside the extension);
+080 and `gokopiafp/cmd/backlogserver/reconcile.go` (read-only sqlite
+access, and why auto-discovery can pick the wrong db); runbook §4 (kvdump
+and the live store lock) and §9; design.md §0 terms; `childaudit`'s
+`loadItems`/`buildChildren` (store side, with `bolt.Options.Timeout`).
+
+**What changed since 2026-11-03:**
+- 124: every r/w session runs in KopiaWriter, so the writer, not the
+  Provider, holds `store.bbolt` open (flock). The store is still at
+  `Shared.stateDir(for: domainID)`
+  (`<App Group>/domains/<id>/store/store.bbolt`, checked on the guest).
+  Copy it with `cp` first or
+  open it read-only with a timeout.
+- The VM (guest `goldenmac.local`, `make vm-fixture`) is the place to build
+  and baseline this. Its fixture KopiaTest domain is small (79
+  fileproviderd rows) and disposable. 120's sub-prompt Z targets the
+  host's production `debugexercise` mount and needs the user's go-ahead
+  per session; this doesn't.
+
+**Verified 2026-11-08 on the guest (read-only, on a `cp` of the db):**
+- fileproviderd's db for our domain is
+  `~/Library/Application Support/FileProvider/<uuid>/database/db` (+ `-wal`,
+  `-shm`; copy all three). Tables include `FP_snapshot`, `FS_snapshot`,
+  `enumeration_view`, `reconciliation_table`, `tombstone_table`,
+  `engine_state`, `jobs`.
+- **`FP_snapshot` is the item tree, keyed by our store IDs, unobfuscated:**
+  `id`, `parent_id` (BLOBs that cast to text: `i6`, `i5`, …), `filename`
+  (real names), `metadata_kind` (0 file, 1 dir, 2 symlink),
+  `metadata_is_dataless`, sizes, dates, `content_version`,
+  `structural_version`. The root is `NSFileProviderRootContainerItemIdentifier`
+  (store `root`), filename `source`; trash is
+  `NSFileProviderTrashContainerItemIdentifier`. So the Task's
+  "obfuscated `X{N}Y` identifiers" problem does not exist on this route.
+- Not yet checked: what `FS_snapshot` and `enumeration_view` hold (likely
+  the on-disk side and which containers were enumerated: the "skip
+  directories fileproviderd never enumerated" input).
+- **"Which db is ours" is still open.** `.../FileProvider/org.liqui.kopiabrowser.provider/Domains.plist`
+  lists our domain identifiers (here `B86B1BEB-…`, DisplayName `KopiaTest`)
+  but no `<uuid>` dir name, and that identifier does not appear in the db
+  or its WAL. Candidates: a link through `engine_state` or another plist;
+  else require the db's root children to equal the store's root children
+  and fail loudly otherwise.
+
+**Decide with the user before coding:**
+1. Standalone tool (`gokopiafp/cmd/fpaudit`, reads a copied sqlite db plus
+   a copied store) versus 120 Z's in-extension "Audit Subtree" action
+   (`enumeratorForMaterializedItems`, no private db). Recommendation: the
+   sqlite tool first. It is read-only, needs no build or deploy, works on
+   release builds (no logs; see 109), and the ID mapping is verified. Z
+   can call it later.
+2. Whether 045 then closes as superseded by 120 Z, or stays as the spec of
+   this one check.
+
+**First steps:**
+1. On the guest: `.schema` of `FS_snapshot`, `enumeration_view`,
+   `engine_state`; find the domain↔uuid link.
+2. Write the comparer: for each directory present in both, its children in
+   `FP_snapshot` (`parent_id`) vs the store's live (non-tombstoned)
+   children. Report `STALE_LIVE`, `GHOST_LIVE`, `META_DRIFT` (as defined
+   in the proposal), plus a header with the pending count from
+   `reconciliation_table` (refuse or warn when not near 0). Map `root` ↔
+   `NSFileProviderRootContainerItemIdentifier`; skip trash and package
+   descendants (fileproviderd never sees those, session/package.go).
+3. Go tests with a small synthetic sqlite db and store.
+4. Baseline on a settled fresh VM fixture: expect zero findings. Then
+   provoke the 044 shape (for example, change the source with the CLI,
+   `--poll-now`, check before and after the enumerator signal) and see
+   that it is reported.
+5. Runbook §9 entry; update its stale "actionaudit is not expected to
+   pass clean until 047" line while there.
+
+**Constraints:** never run `make app`/`release`/`test-swift*`/`quit-app`
+or KopiaBrowser on the host (live release with a mounted domain). Never
+recursively `find` a mounted domain. Never open a live `store.bbolt`
+without `Options.Timeout`, or a live fileproviderd db other than read-only
+on a copy. Use `/usr/bin/log`.
 
 ## Summary of existing text (2026-11-03)
 
