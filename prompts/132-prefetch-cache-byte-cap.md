@@ -5,17 +5,25 @@ status: done
 priority: medium
 type: bug
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-11-08
 tags: [prefetch, disk, cache, eviction]
 related: [018, 050, 124, 128]
 ---
 
-## Status (2026-11-07): done
+## Status (2026-11-08): done (reviewed and accepted by the user)
 
-Branch `132-prefetch-cache-byte-cap`, not merged. Steps 1 and 2 are
-implemented and verified on the VM (results at the end). Step 3 is
-deliberately left out (the user's call, 2026-11-07). The user still
-reviews the clone-into-Go change.
+Merged to main 2026-11-08. Steps 1 and 2 are implemented and verified on
+the VM (results at the end). Step 3 is deliberately left out (the user's
+call, 2026-11-07). The user reviewed and accepted the clone-into-Go
+change.
+
+Rebased onto main (after 130, 136, 135) before the merge: `0311183a` is
+now `007f4c14`, `8d95baba` is now `28035bed`. The VM results below name
+the pre-rebase builds that ran. Two conflicts, both in
+`DomainSession.ensureMaterialized`: the `content.ensure` call goes
+through the session's own transport (135), and the choice to stage in
+`writer-outgoing` uses the session's `viaWriter`, not the process-wide
+`KopiaFFI.usesWriter`.
 
 ## Problem
 
@@ -209,3 +217,17 @@ sparse). A recreated file would hand fileproviderd zeros. Now:
   only the new KopiaTest dir is left. Free 24 GB.
 - Not checked: the prefetch evict/evict-oversized stat counts. This build
   wrote no stats file under the media subdomain's state dir.
+
+## VM results after the rebase (2026-11-08, build `7afa4e8b6c53`)
+
+Main with 130, 136 and 135 merged, plus 132 rebased on it.
+- `make vm-deploy`: the guest runs `7afa4e8b6c53`, the same as the host build.
+- Guest test cache (`$TMPDIR/kopiabrowser-test-container/kopia/cache`)
+  cleared by hand, then `make vm-fixture`.
+- `make vm-test-swift ARGS=--fixture`: ext 170 tests (1 skipped), app 91,
+  0 failures.
+- Live, KopiaTest (r/w, through the writer): `cat empty.txt` exits 0;
+  `diff -r /tmp/kopiabrowser-testrepo/source <mount>` differs only by
+  `.Trash`; a shell write (`merged132.txt`) was created with r/w
+  capabilities and is in the next snapshot (07:41:13, `kopia show`
+  prints its content). `writer-outgoing` is empty afterwards.
