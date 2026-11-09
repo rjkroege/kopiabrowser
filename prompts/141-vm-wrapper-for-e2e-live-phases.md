@@ -5,10 +5,75 @@ status: backlog
 priority: medium
 type: tooling
 created: 2026-11-08
-updated: 2026-11-08
+updated: 2026-11-09
 tags: [vm, testing, e2e, merge-gate]
 related: [123, 139]
 ---
+
+## Restart notes (2026-11-09)
+
+Start here.
+
+**State:** not started. It is the last hole in the merge gate (runbook
+§10): every merge since 139 says "e2e live phases not run". 137 (merged
+dbb59055) removed the gate's other manual step, the stale test kopia
+cache, so `make vm-fixture` / `vm-test-swift ARGS=--fixture` now need no
+cleanup and can be called freely from the new script.
+
+**Read first:** `tools/vm/package-roundtrip.sh` (the model: `icloud_guard`,
+`guest`, perl `alarm` wrapper `$T`, `fail()`, one `PASS`/`FAIL` line);
+`tools/vm/lib.sh` (`guest`, `icloud_guard` ~line 110, `GUEST_QUIT_APP`
+~line 83); `tools/vm/vkopia.sh` (kopia CLI on the guest against the
+fixture); `tools/vm/attach.sh` (`--reset`); `tools/testsnap.sh`
+(`accept`, `write-accept` ~line 150, `count`, `nfolders`, `delete-newest`:
+what to port); `tools/e2e.sh` (phases 0–5); the `--poll-now` hook in
+`app/KopiaBrowser/KopiaBrowserApp.swift` (~line 133: calls
+`DomainModel.refresh` for every `DomainConfig`); runbook §10;
+`tools/vm/README.md`.
+
+**What's known (checked 2026-11-09):**
+- Mount on the guest: `~/Library/CloudStorage/KopiaBrowser-KopiaTest`
+  (`make vm-attach` waits for it). The guest app is
+  `~/Deploy/KopiaBrowser.app`.
+- `--poll-now` only acts in a fresh app process: `open` reuses a running
+  instance and the scripting hooks run once, in `init()` (deployment
+  skill rule 7). So `guest "$GUEST_QUIT_APP"`, then
+  `open -n ~/Deploy/KopiaBrowser.app --args --poll-now`. Never osascript
+  over ssh (Automation consent dialog) and never `pkill` the Provider.
+- Every mount access needs the `$T` alarm wrapper: a dead domain hangs
+  `ls`. Don't `find` the mount (forces full enumeration).
+- testsnap.sh's `write-accept` changes are: append to `README.txt`, create
+  `newfile.txt`, delete `empty.txt`. Port those, but assert on
+  `vkopia.sh diff`, don't print it.
+- KopiaTest on the guest is read-write (vm-package-roundtrip writes
+  through it and gets a snapshot), so write-accept should work as is;
+  the debounce delay decides the timeout (look it up in
+  `gokopiafp/session`, don't guess).
+
+**Decide with the user before coding:** the two questions under "Decide
+while doing it" below. Recommendation: `tools/e2e.sh` stays host-only for
+its Go phase and gets a pointer to `make vm-e2e`; delete testsnap.sh's
+`fresh` (stale `rm -rf $CONTAINER/kopia`/`credentials`, `pkill`) since
+runbook §9 already says live tests run in the VM.
+
+**First steps:**
+1. Branch `141-vm-e2e` from main.
+2. `tools/vm/e2e.sh` from a copy of `package-roundtrip.sh`'s skeleton;
+   `trap` that runs `tools/vm/vm.sh fixture` on exit, pass or fail.
+3. accept: count `.snapshots` folders, `vkopia.sh snapshot create` on the
+   fixture source, `--poll-now`, poll the count (+1, timeout), delete the
+   newest manifest, `--poll-now`, poll back to baseline.
+4. write-accept: record the newest manifest, make the three changes,
+   poll `vkopia.sh snapshot list` for a new manifest, assert the diff.
+5. `make vm-e2e` target + `.PHONY` + the Makefile header comment list;
+   README row; runbook §10 list, dropping the "run them by hand" note.
+6. Negative checks (Done when): a build with the `--poll-now` branch
+   emptied must FAIL accept; one that never commits must FAIL
+   write-accept. Deploy those to the guest only (`make vm-deploy`), then
+   redeploy main's build.
+
+**Acceptance:** "Done when" below, plus the full merge gate on the
+branch's build.
 
 ## Problem
 
