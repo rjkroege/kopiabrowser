@@ -1,7 +1,7 @@
 ---
 id: 141
 title: "A vm- wrapper for e2e.sh's live phases (testsnap.sh accept, write-accept), so the merge gate can run them on the guest"
-status: in-progress
+status: done
 priority: medium
 type: tooling
 created: 2026-11-08
@@ -10,10 +10,9 @@ tags: [vm, testing, e2e, merge-gate]
 related: [123, 139]
 ---
 
-## Status (2026-11-09, branch 141-vm-e2e, e757e429)
+## Status (2026-11-09): done, merged to main (e757e429)
 
-Implemented and verified on the branch; **not merged**. Waiting on the user
-to merge (then status: done).
+Implemented, verified, merged (fast-forward; not pushed).
 
 - Decisions (with the user): `tools/e2e.sh` got a `--vm` mode (Go on the
   host, then `vm-test-swift ARGS=--fixture` and `vm-e2e`); its host Swift
