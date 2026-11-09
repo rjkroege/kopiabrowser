@@ -645,10 +645,13 @@ written **before** acting.
    Write the expected final state as a table (path, type, size, owner
    bits, xattrs, tag, symlink target, materialized?) into the issue first.
 
-2. **Store view.** The live store is held under bbolt's file lock.
-   `kvdump` waits 3 s for that lock and exits (both "safe" and "can't
-   read it"); [[122-kvdump-against-live-store-empirical-check]] confirms
-   this by running it and aligns `design.md` §5 with `runbook.md` §4. A bolt read-only open needs
+2. **Store view.** The live store is held under bbolt's file lock, by
+   KopiaWriter (for r/w, r/o and pinned domains whenever the writer is
+   reachable). [[122-kvdump-against-live-store-empirical-check]] measured
+   it on 2026-11-09: `kvdump` waits 3 s, exits 1 with `timeout` and
+   doesn't disturb the domain. To read it, clone it with `cp -c`
+   (clonefile, atomic) and open the clone. `design.md` §5
+   and `runbook.md` §4 now say this. A bolt read-only open needs
    `Options.Timeout` or it hangs. Preferred: a new read-only FFI op
    (`debug.subtree`, item JSON for a subtree via `ChildrenOf`) reached
    through a new custom action **"Audit Subtree"** (Info.plist, TRUEPREDICATE).

@@ -1056,15 +1056,39 @@ store scales to millions of registered items. Buckets: `items` (itemID →
 Record JSON), `children` (parentID␀name → itemID), `modified` (IDs of records
 that change the base snapshot — the only bucket loaded at open), `meta`
 (`baseManifest`, `syncAnchor`, `seq`). A store directory holds `store.bbolt`
-plus `delta/` with dirty content named `<itemID>.<generation>`.
+plus `delta/` with dirty content named `<itemID>.<generation>`, and
+`prefetch/prefetch.bbolt`. Path: `$CONTAINER/domains/<id>/store/store.bbolt`.
 
-Inspector: `gokopiafp/cmd/kvdump` (read-only; safe against a live domain).
+Inspector: `gokopiafp/cmd/kvdump` (read-only). It **can't read a live
+domain's store**, and trying does no harm. The session's process holds
+bbolt's exclusive file lock for the session's lifetime: KopiaWriter whenever
+it's reachable (r/w, r/o and pinned domains alike), Provider.appex only for
+the in-process read-only fallback (`design.md` §5 "Lock discipline").
+kvdump waits 3 s for the shared lock, then exits 1 with
+`kvdump: opening …/store.bbolt: timeout`. The live domain keeps serving
+(122, guest macOS 27.2, 2026-11-09).
+
+To look at a live store, clone it and read the clone:
+`cp -c …/store/store.bbolt /tmp/s.bbolt && kvdump -store /tmp/s.bbolt …`.
+`-c` uses clonefile(2), which is atomic ("expected to be atomic", its man
+page). So the clone is the file as of one instant: at worst mid-commit,
+and then bbolt opens the previous commit, because a half-written meta
+page fails its checksum. This is the sound way to read a live store, for
+people and for tools (080's four-state tool uses it). The clone must be on
+the same APFS volume (`/tmp` is), or `cp -c` silently falls back to a byte
+copy. Don't use a plain `cp`: it reads the meta pages first and the data
+after, so a copy that spans two or more commits can pair the older meta
+with data pages a later commit has reused, and nothing detects that.
+(Under write load, 405 plain copies and 406 clones all passed
+`tx.Check`; 122.) Never add a tool that opens
+`store.bbolt` without `bolt.Options.Timeout`: against a live store it
+blocks forever.
 
 ```sh
 cd gokopiafp   # GOMODCACHE=/Users/rjkroege/.go-mod for all go commands
 
 # dump everything as JSON lines (jq-friendly)
-go run ./cmd/kvdump -store "$CONTAINER/domains/<id>/store.bbolt"
+go run ./cmd/kvdump -store "$CONTAINER/domains/<id>/store/store.bbolt"
 
 # single item, live children of a directory, or the meta bucket
 go run ./cmd/kvdump -store … -item <itemID>

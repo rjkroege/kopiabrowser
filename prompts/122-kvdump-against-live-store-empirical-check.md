@@ -1,7 +1,7 @@
 ---
 id: 122
 title: "Check empirically what kvdump does against a live domain's store.bbolt, and make design.md and runbook.md say the same thing"
-status: backlog
+status: implemented  # measured, docs fixed; uncommitted; 080 W2 line pending (W2 is on the 080 branch)
 priority: low
 type: research
 created: 2026-11-03
@@ -12,8 +12,21 @@ related: [080, 120, 124, 129, 130, 142]
 
 ## Restart notes (2026-11-09)
 
-Start here. Branch `122-kvdump-live-store` (from main 7fd0330e). Nothing
-done yet.
+Start here. Branch `122-kvdump-live-store` (from main 7fd0330e).
+
+**State (2026-11-09, later):** measured on the guest (see "Results"
+below). design.md §5, runbook §4 (statement + path fix), kvdump's doc
+comment and 120 step 2 updated. Not committed. Decided: `cp -c`
+(clonefile) is the sound way to read a live store, and it's sufficient
+for 080 W2 (see "For 080 W2" at the end). Left: commit/merge, copy that
+paragraph into 080's W2. W2 lives only on the unmerged branch
+`080-measure-reconciliation-backlog` (f2d295cc), so it was not edited
+from here. The guest was restored with `make vm-fixture`
+(Pin122 removed, KopiaTest fresh, `vm-health` healthy).
+
+The notes below are the plan as filed, kept for the record. One is wrong:
+r/o and pinned sessions do **not** run in Provider.appex whenever the
+writer is reachable (see Results).
 
 **What changed since this was filed (checked on the guest 2026-11-09):**
 - The lock holder is no longer "the extension" in general. Since 124 a
@@ -145,3 +158,81 @@ and `runbook.md` describe that one behaviour in matching words.
   issue confirms that by running it and fixes the wording so the next
   reader doesn't see a contradiction.
 - Never `find` under `~/Library/CloudStorage`. Never `kill` the Provider.
+
+## Results (2026-11-09, guest goldenmac macOS 27.2 26B123, deployed e757e42907cf)
+
+kvdump built on the host from c0b8aa4c (`go build ./cmd/kvdump`, arm64) and
+copied to the guest's `~/Deploy/bin`.
+
+**Live r/w store** (KopiaTest, domain `31EA8229-…`, held by KopiaWriter pid
+79729 at fd 7u, `prefetch.bbolt` at 8u):
+`time kvdump -store …/domains/31EA8229-…/store/store.bbolt -meta`
+→ exit **1**, `kvdump: opening …/store/store.bbolt: timeout`, real
+**3.16 s**. A `cat README.txt` in the mount, started 1 s into the wait,
+finished in 0.72 s with the right content. writer-stderr.log has only the
+`item.get` + prefetch lines for that read, nothing about locks.
+
+**Live pinned (read-only) store** (`--add-domain Pin122 <KopiaTest
+source> --manifest da5ad42b…`, domain `5913532D-…`, added *beside* the r/w
+domain: 142 item 3's one-domain-per-source limit didn't apply to a pinned
+one): exit **1**, `timeout`, real **2.97 s**. A concurrent `cat` in that
+mount took 0.66 s and was fine.
+
+**Lock holder correction.** lsof showed the pinned domain's store at
+KopiaWriter fd 9u/10u too. Neither Provider process (81377, 87186) held a
+`.bbolt` file. That matches the code: `Extension.swift` ~294 always calls
+`connectWriterIfNeeded` (`.single` try for r/o/pinned, the retry policy
+for r/w), and `DomainSession.open` routes every session through the writer
+transport when it's connected. Provider.appex holds a store only for the
+in-process read-only fallback (writer unreachable), until 129 removes
+that. The in-process holder wasn't measured. It runs the same Go store
+open (same `flock`), so the behaviour should be identical.
+
+**Control / copy soundness** (for 080 W2 option (b)), using a throwaway
+checker (scratchpad, not in the repo): open read-only, `tx.Check()`,
+`json.Valid` on every `items` value. Every copy was also opened with
+`kvdump -meta` and a full `kvdump`.
+- Quiescent copy: txid 14, 11 items, all checks pass, `-meta` prints
+  baseManifest/manifestSet/seq/capsMode.
+- Round 1: a write loop in the mount (create `w122-N.txt`, append to one
+  file, delete the previous one, every 0.2 s, 120 iterations) while
+  copying in a loop. **217/217 copies good**, across 136 distinct
+  committed txids (14..284, about 4–5 commits/s).
+- Round 2: two such loops with no sleeps, copies back to back.
+  **188/188 good** (35 txids; the drain batches rapid writes).
+- Analysis: the result is "never observed torn", not "can't be torn".
+  bbolt checksums only its two meta pages, and a read-only open picks the
+  newest valid one, so a copy torn *inside a commit* falls back cleanly.
+  But `cp` reads the meta pages (offset 0) first and the data pages after.
+  If two or more commits land during the copy, a page the copied meta
+  references may already be freed and reused, and nothing detects that
+  except, sometimes, `tx.Check`. The store is small (≤256 KiB here), so a
+  copy takes about a millisecond and the window is tiny. It grows with
+  the store's size and the commit rate.
+
+**Rerun with `cp -c` (clonefile(2)), 2026-11-09**, same scripts on a
+fresh fixture (domain `8F2F9BC3-…`). Source and `/tmp` are both on
+`/dev/disk3s5` (the Data volume), so `cp -c` cloned rather than falling
+back to copyfile. Round 1: **216/216 good**, 134 txids (6..246). Round 2:
+**190/190 good**, 21 txids (246..268). Quiescent clone fine.
+- Neither method produced a bad copy, so these runs can't tell plain `cp`
+  and `cp -c` apart. The case for `-c` is the argument, not the data: a
+  clone captures the file at one instant, so it can't span commits. A
+  clone taken in the middle of a commit falls back to the previous meta,
+  as a torn meta page does. Decision (user, 2026-11-09): take clonefile
+  as atomic. clonefile(2) says the calls "are expected to be atomic", and
+  `cp -c` is the supported way to read a live store. Not tested further.
+
+**Verdict / docs.** design.md §5 and runbook §4 now say the same thing:
+kvdump can't read a live store and does no harm trying (3 s, exit 1,
+`timeout`). The holder is KopiaWriter (Provider only for the in-process
+r/o fallback). To read a live store, `cp -c` it (clonefile, same APFS
+volume) and point kvdump at the clone. A plain `cp` can tear and is only
+a debugging fallback.
+
+**For 080 W2 (decided).** Option (b), in its clonefile form, is
+sufficient: the four-state tool takes a consistent snapshot of a live
+`store.bbolt` with `cp -c` (or `clonefile(2)` directly) into a scratch
+path on the same volume and opens the clone read-only with
+`bolt.Options.Timeout`. No writer RPC (option (a)) is needed. Plain `cp`
+(byte copy) is not acceptable for the tool.

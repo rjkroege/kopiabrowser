@@ -513,8 +513,12 @@ reads/writes — **never** across a kopia call. The write path stages delta cont
 the upload overlay reads the store through ordinary `Get`/`ChildrenOf` calls that
 each lock and unlock, so a minutes-long `Upload` never blocks FileProvider-facing
 store access. The only long-held lock is bbolt's OS **file** lock, held for the
-subdomain's lifetime — which is why external inspection (`kvdump`) can't open a live
-subdomain's store, but is not on any request path.
+subdomain's lifetime by the process running its session: KopiaWriter whenever it's
+reachable (r/w, r/o and pinned alike), Provider.appex only for the in-process
+read-only fallback. It is not on any request path. Because of it, external
+inspection can't read a live store: `kvdump` (read-only) waits 3 s for a shared
+lock and exits with `timeout`, without disturbing the domain. To read a live store,
+clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
 
 ## 6. Read path (browse + reify)
 

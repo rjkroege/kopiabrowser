@@ -1,5 +1,7 @@
-// kvdump inspects a KopiaBrowser metadata store (bbolt) read-only; safe to
-// run against a live domain. See prompts/runbook.md §4.
+// kvdump inspects a KopiaBrowser metadata store (bbolt) read-only. Against a
+// live domain's store it can't take the lock: it waits 3 s and exits with
+// "timeout", leaving the domain undisturbed. Point it at a clone instead
+// (cp -c, clonefile). See prompts/runbook.md §4.
 //
 // Usage:
 //
