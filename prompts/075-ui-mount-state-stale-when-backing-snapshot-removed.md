@@ -1,13 +1,20 @@
 ---
 id: 075
 title: "UI keeps showing a domain as mounted after its backing kopia content is gone (deleted snapshot/manifest), with no detection or indication"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-09-03
-updated: 2026-11-05
+updated: 2026-11-09
 tags: [ui, domainconfig, rebase, pinned-manifest, staleness]
 ---
+
+## Status (2026-11-09): done
+
+Merged to main as ae55d1de (2026-11-05). Closed with Remaining 3 (picker keeps
+a deleted snapshot's row), 4 (deleted subpath not classified as gone) and 7
+(second mount of one source refused) still open; see "Remaining" and the VM
+check below.
 
 ## Goal
 

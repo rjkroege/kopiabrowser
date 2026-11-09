@@ -1,14 +1,18 @@
 ---
 id: 139
 title: "Check: package.materialize through the KopiaWriter writes straight into FileProvider's temp dir, which the writer's sandbox can't write (as 132 found for content.ensure)"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-11-08
-updated: 2026-11-08
+updated: 2026-11-09
 tags: [writer, packages, sandbox, fetch-contents]
 related: [074, 124, 132]
 ---
+
+## Status (2026-11-09): done
+
+Confirmed and fixed; merged to main as 37cd210e after the full merge gate.
 
 ## Problem (suspected, not verified)
 
