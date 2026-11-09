@@ -7,7 +7,7 @@ type: research
 created: 2026-09-04
 updated: 2026-11-09
 tags: [fileproviderd, reconciliation, monitoring, fileproviderctl, tooling]
-related: [081, 120, 121, 122, 058, 124]
+related: [081, 120, 121, 122, 058, 124, 143, 144, 145]
 ---
 
 ## Goal
@@ -217,6 +217,9 @@ backlogserver's samples stays optional.
 
 ## Results (2026-11-09): W1–W9 carried out
 
+Follow-up work is tracked in 145 (build `fpstate`, switch backlogserver),
+143 and 144 (bugs found here), and 081 (the Spotlight lead).
+
 Every experiment ran on the guest (macOS 27.2, 26B123), against the
 KopiaTest fixture, on the Debug build of `61d56b5a` plus this branch's
 fault injection. The host was only read, in W8. Raw captures:
@@ -413,7 +416,7 @@ shaped the decoding above:
 Also: public `NSFileProviderManager.enumeratorForPendingItems()` may give
 the extension the same "pending set" through a supported API. Not tried.
 
-### W7. The tool (design; build it in its own issue)
+### W7. The tool (design; built in 145)
 
 `gokopiafp/cmd/fpstate <domain-id|display-name>`, read-only, unsandboxed.
 Inputs per run:
