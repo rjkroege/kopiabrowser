@@ -1,7 +1,7 @@
 ---
 id: 145
 title: "Build fpstate: measure a domain's reconciliation backlog and four-way consistency from a fileproviderd database clone; switch backlogserver to it"
-status: open
+status: done
 priority: high
 type: tooling
 created: 2026-11-09
@@ -10,9 +10,103 @@ tags: [fileproviderd, reconciliation, monitoring, tooling, backlogserver]
 related: [080, 081, 122, 143, 144]
 ---
 
+## Results (2026-11-09)
+
+Built on branch `145-fpstate`. Everything in "Work" is done; see
+"Verified" for what ran where.
+
+**What exists:**
+- `gokopiafp/fpdb`: `Locate` / `LocateIn` (xattr, exactly one match, else
+  `ErrNotConnected` or an error naming the candidates), `Clone` (`cp -c`
+  of `db-wal` then `db` into a temp dir, `quick_check`, 5 tries; `Close`
+  deletes it), `Open` (an existing copy, e.g. a capture), `Query`
+  (`/usr/bin/sqlite3 -readonly -json`), `CheckRevision` (refuses anything
+  but 202608311200 unless forced), `Backlog` (the W7.1 headline),
+  `LoadTables` (FP/FS/reconciliation identities and the root census),
+  `Mounted` / `Resolve` (domains by the xattr on their CloudStorage
+  folders). Fixtures in `fpdb/testdata` (README there): `e14a-2`, `e14e`,
+  `e11-b` from the 080 captures, and `backlog.db` (e1-c edited to put one
+  row in every bucket).
+- `gokopiafp/fswalk`: the walk, moved out of `cmd/fswalk` so `fpstate`
+  shares it; `Walk` refuses to run before `DatalessOff`. `cmd/fswalk`'s
+  output is unchanged.
+- `gokopiafp/cmd/fpstate <domain-id|display-name>`: headline, four-way
+  report, census; `-headline`, `-json`, `-capture <080 capture dir>`,
+  `-no-walk`, `-no-store`, `-force`. Exit 4 when a check (not an info
+  one) or the census finds a difference.
+- `session.ItemFromRecord`: exported so `fpstate` compares
+  `FP_snapshot` with exactly what the extension would report.
+- backlogserver: every sample clones each mounted domain's database
+  (located by xattr) and charts the buckets summed; `-domain` picks one;
+  an explicit `-reconciliation-db` is cloned too and keeps the ⚠ banner.
+  The newest-WAL discovery is gone.
+- `tools/vm/fpstate-probe.sh install` also copies `fpstate`.
+- Docs: `skills-reconciliation-monitoring.md` (new first section),
+  `runbook.md` (backlogserver section rewritten, `fpstate` after kvdump),
+  `restart.md` (`is_pending` notes marked superseded).
+
+**Decisions not spelled out in W7:**
+- Bucket precedence, so they can't overlap: at rest, then parked, then
+  local → extension (requires `fs_id`), then extension → disk, else
+  "unclassified". An FP-only row that isn't parked (a new remote item
+  under an enumerated directory) counts as extension → disk. Within
+  local → extension: deleting, then waiting on parent, then scheduled,
+  else "other" (`is_pending` 12 lands there).
+- Directories' versions are an info check (`dir-version`), not a
+  failure: after every commit (and after an external poll) `FP_snapshot`
+  keeps the root's and changed directories' old object ID, size and
+  mtime. Seen in every 080 capture after E6 and live on the guest. The
+  files' versions are compared strictly.
+- The structural version is compared field by field (`name|size|mtime|
+  mode|xattrsDigest`, the digest recomputed as in Item.swift), mtime
+  within 1.1 ms: fileproviderd stores it with 3 decimals.
+- Mode: owner bits only (112). Xattrs on disk aren't read; the xattrs
+  that sync are covered by the structural digest (store vs FP).
+- `.DS_Store` is left out of the walk comparison and the census: on the
+  host's moviez, at rest, it was the only file without an `FS_snapshot`
+  row (fileproviderd doesn't reconcile it).
+
+**Verified:**
+- Unit tests: `fpdb` (locate with fake xattrs, WAL-only clone, garbage
+  refused, revision, every bucket, the three captures), `fpstate`
+  (E14(a) from the capture, E11 parked, owner mode, dataless, headline
+  only, skipped checks, structural parsing, the digest), backlogserver
+  (domains by xattr in a fake `$HOME`, a stranger's database ignored, no
+  `-shm` written next to the source, explicit path, errors).
+- Every 080 capture replays with `-capture`; census matches in all of
+  them; e6-a's `notCommitted` 1 = store dirty 1.
+- Guest (65fc5145, Debug, KopiaTest): each sample cloned the database once
+  and ran both `fpstate -headline -json` and a raw histogram; a separate
+  classifier written from the W7 text agreed with `fpstate` in every
+  sample (E6 129, E10 91, E13 199, E14(d) 47; 0 mismatches).
+  - E6: local → extension (scheduled 1, other 1) under 1 s, 1 uncommitted
+    for ~30 s, then extension → disk 2 after our commit.
+  - E10: deleting 32 for ~3 s, never "retrying" (delete holds are
+    retry 0); afterwards 32 FP-side tombstones.
+  - E13: peaks other (`is_pending` 12) 6,809, scheduled 3,782, waiting on
+    parent 2,500; then 10,000 uncommitted; then extension → disk 9,763,
+    drained in ~15 s. Full report on 10,033 rows: 0.6 s, census exact
+    (10,001 materialized).
+  - E14(d) (`fetchError` on README): `cat` ETIMEDOUT; retrying 1,
+    `fp i1 job 26, retry 2, NSFileProviderErrorDomain -1004 (per item)`.
+  - E14(a) (`staleVersion` README, external change, `--poll-now`):
+    headline 0, `content-version` 1 (`fault-stale`), `disk-size` 1
+    (`README.txt: disk 67, store 99`), exit 4.
+  - `faults.json` removed, fixture rebuilt.
+- Host, read-only (clones in the scratchpad, nothing signalled): bins
+  357, debugexercise 10, moviez 45 rows, all at rest, 0 in every bucket,
+  no throttles, no tombstones (as 080 W8). Four-way and census clean on
+  all three (after the `.DS_Store` rule). Live database directories had
+  no new files after the runs. backlogserver on the host found the three
+  domains by xattr and charted zeros. Not done: a host run during a real
+  backlog (the issue's "ideally"; run `fpstate` the next time one occurs).
+- Full runbook §10 gate on 65fc5145: `make test`, `vm-test-swift
+  ARGS=--fixture` (172 + 91, 0 failures), `vm-ui-smoke`,
+  `vm-package-roundtrip`, `vm-e2e`, `vm-fixture`: all pass.
+
 ## Restart notes (2026-11-09)
 
-Start here.
+Superseded by "Results" above; kept for the record.
 
 **State:** not started. 080 is merged to main (the decoding, the guest
 probe scripts, `fswalk`, and the Debug-only fault injection in the

@@ -7,7 +7,7 @@
 #   tools/vm/fpstate-probe.sh diff <label-a> <label-b>  per-table diff of two captures
 #   tools/vm/fpstate-probe.sh sql <label> '<sql>'     query a capture's database copy
 #   tools/vm/fpstate-probe.sh rows <label>            one line per item, key columns
-#   tools/vm/fpstate-probe.sh install                 build + copy fswalk and kvdump
+#   tools/vm/fpstate-probe.sh install                 build + copy fswalk, kvdump and fpstate
 #
 # domain defaults to KopiaTest. $OUT defaults to build/fpstate on the host.
 #
@@ -31,10 +31,13 @@ GBIN='$HOME/Deploy/bin'
 GTMP=/tmp/fpstate
 
 install() {
-  (cd gokopiafp && go build -o "../$VM_BUILD/fswalk" ./cmd/fswalk && go build -o "../$VM_BUILD/kvdump" ./cmd/kvdump)
+  local t
+  for t in fswalk kvdump fpstate; do
+    (cd gokopiafp && go build -o "../$VM_BUILD/$t" "./cmd/$t")
+  done
   guest "mkdir -p $GBIN"
-  scp -q "$VM_BUILD/fswalk" "$VM_BUILD/kvdump" "$SSH_HOST:Deploy/bin/"
-  echo "installed fswalk, kvdump in ~/Deploy/bin on the guest"
+  scp -q "$VM_BUILD/fswalk" "$VM_BUILD/kvdump" "$VM_BUILD/fpstate" "$SSH_HOST:Deploy/bin/"
+  echo "installed fswalk, kvdump, fpstate in ~/Deploy/bin on the guest"
 }
 
 snap() {
