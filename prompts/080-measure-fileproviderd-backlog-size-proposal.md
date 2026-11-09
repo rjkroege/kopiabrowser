@@ -1326,3 +1326,15 @@ all.
   diagnostic tool with its own constraints; the goal here is finding a
   measurement path that degrades better under the specific load pattern
   this project's domains produce, not fixing the tool.
+
+## Follow-up work (2026-11-09)
+
+Where everything from this issue is tracked:
+
+| Work | Tracked in |
+|---|---|
+| Build the measurement tool (`fpstate`, `fpdb.Locate`) and update backlogserver | 145 (high priority) |
+| `touch -t` is undone on a mount | 143 |
+| Retry loop after `syncAnchorExpired` | 144 |
+| Spotlight lead found in 080 | 081 (backlog) |
+| Merging the 080 branch | this issue (merged after the runbook §10 gate) |
