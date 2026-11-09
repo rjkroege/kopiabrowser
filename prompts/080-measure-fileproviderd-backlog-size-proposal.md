@@ -491,12 +491,12 @@ only.
 
 ### Found along the way (file separately)
 
-1. **`touch -t` on a mount is reverted.** `modifyItem` gets
+1. **`touch -t` on a mount is reverted** (filed as 143). `modifyItem` gets
    `fields=192` (creation and modification date) without contents, and
    applies `modTime` only together with new contents
    (`Extension.swift`, `args.modTime` inside the `.contents` branch). It
    returns the old date and fileproviderd writes it back to disk.
-2. **An anchor-expired working set is a tight loop** (E14(e), 240
+2. **An anchor-expired working set is a tight loop** (filed as 144) (E14(e), 240
    calls/s). We never return `syncAnchorExpired` today. Keep it that way,
    or add our own backoff if we ever do.
 
