@@ -930,32 +930,32 @@ $K snapshot delete <manifestID>   # exercise thinning/.snapshots removal
 cat $TESTREPO/snapshots.json      # manifest IDs, oldest→newest, for tests
 ```
 
-### Driving the live domain: `tools/testsnap.sh`
+### Driving the test repository: `tools/testsnap.sh`
 
-Wraps the repo + FileProvider incantations for exercising `.snapshots/`
-history and polling (P6). Needs the P0 repo and an enabled KopiaTest domain.
+kopia CLI wrappers for the host's P0 repo; nothing in it touches a mounted
+domain. The live acceptances that used to be here (`accept`, `write-accept`
+and their `fresh`/`refresh` helpers) quit the host app, killed its Provider
+and replaced its domains and repository record; they run on the guest now
+(`make vm-e2e`, §10).
 
 ```sh
-tools/testsnap.sh state          # repo manifest count vs domain .snapshots folders
+tools/testsnap.sh list           # manifests: id, start time, root
 tools/testsnap.sh add            # new manifest (identical content — fixture stays pristine)
 tools/testsnap.sh delete-newest  # drop the most recent manifest
-tools/testsnap.sh refresh        # drive the app "Refresh" (working-set poll)
-tools/testsnap.sh fresh          # remove & re-add the domain from a clean slate
-tools/testsnap.sh debug-add      # add + refresh + print the change-feed log line
-tools/testsnap.sh accept         # full add+remove propagation acceptance (asserts PASS)
-tools/testsnap.sh write-accept   # edit/create/delete in the mount, verify snapshot (P7)
+tools/testsnap.sh diff <a> <b>   # kopia diff
 ```
 
 **Write path (P7).** Edits in the mounted domain flow createItem/modifyItem/
 deleteItem → Go delta store → a debounced snapshot (30 s quiet, 5 min cap, plus
-flush on session close). `write-accept` exercises all three and checks the new
-snapshot's `kopia diff`. Force a snapshot immediately from Finder:
+flush on session close). `make vm-e2e`'s write-accept exercises all three and
+asserts the new snapshot's `kopia diff`. Force a snapshot immediately from Finder:
 right-click the domain → **Snapshot Now** (the app's disabled "Snapshot now"
 button points here — it can't reach the extension's session cross-process).
 Conflicts (an external snapshot advancing the source while local edits are
 pending) emit `conflict.detected` to os_log and the stats log; the snapshot
-still proceeds (last-writer-wins). Both `accept` and `write-accept` add a
-manifest to the fixture repo — rerun `tools/mkrepo.sh` afterward to reset it
+still proceeds (last-writer-wins). `make vm-e2e` changes the guest's fixture
+and restores it (`make vm-fixture`) on exit; `testsnap.sh add` changes the
+host's — rerun `tools/mkrepo.sh` afterward to reset it
 for the Go unit tests. (`make test-swift` doesn't: its committing tests use
 private `test@kopiabrowser:/swifttest/…` sources and delete them.)
 
@@ -1577,9 +1577,11 @@ deletes it on other Macs.
 The live phases below mount a KopiaTest domain: run them in the VM against
 the synthetic repo (§10), not on the host next to production domains.
 
-- `tools/e2e.sh` — the gate: Go suites + live history-propagation
-  (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), then
-  restores the fixture. `--go-only` skips the phases needing an enabled domain.
+- `tools/e2e.sh` — the gate: Go suites on the host. `--vm` adds the Swift
+  suites and the live phases on the guest (`make vm-test-swift
+  ARGS=--fixture`, `make vm-e2e`): external-snapshot propagation into the
+  live mount (accept) and the write path's debounced snapshot, checked by
+  its `kopia diff` (write-accept).
 - **`gokopiafp/cmd/actionaudit` — mandatory before considering any change to
   the write path (`session/ops.go`), snapshot upload (`createsnapshot.go`),
   or rebase/poll (`rebase.go`, `session/snapshots.go`) verified.** Passing
@@ -1693,14 +1695,13 @@ make test                    # Go suites (host; mounts nothing)
 make vm-test-swift ARGS=--fixture   # both Swift suites on the guest
 make vm-ui-smoke             # the app's window lists KopiaTest
 make vm-package-roundtrip    # prompts/139: package write → snapshot → kopia restore → remount → materialize
+make vm-e2e                  # prompts/141: e2e.sh's live phases (accept, write-accept); restores the fixture
 make vm-fixture              # put the fixture back afterwards
 ```
 
 plus `cmd/actionaudit` for write-path, snapshot or rebase changes (§9).
-`tools/e2e.sh`'s live phases (`testsnap.sh accept`, `write-accept`) are
-part of the gate too, but run on the machine with the mount and have no
-guest wrapper yet (prompts/141). Until they get one, run them on the guest by hand
-(copy `tools/testsnap.sh` over) or say in the merge that they weren't run.
+`tools/e2e.sh --vm` runs `make test`, `vm-test-swift ARGS=--fixture` and
+`vm-e2e` in one go.
 A failure blocks the merge, even when it looks unrelated to the branch.
 
 **Recovery.** `make vm-health` names the problem. Unreachable:

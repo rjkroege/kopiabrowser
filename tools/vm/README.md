@@ -33,8 +33,8 @@ testing" covers the workflow.
 
 Every integration test passes on the branch's own build, deployed to the
 guest, before the branch merges: `make test`, `make vm-test-swift
-ARGS=--fixture`, `make vm-ui-smoke`, `make vm-package-roundtrip`, and the
-rest of the list in runbook §10 "Before merging any branch to main".
+ARGS=--fixture`, `make vm-ui-smoke`, `make vm-package-roundtrip`, `make
+vm-e2e`, and the rest of the list in runbook §10 "Before merging any branch to main".
 
 ## Commands
 
@@ -57,6 +57,7 @@ rest of the list in runbook §10 "Before merging any branch to main".
 | (none) | `race124.sh setup\|slow\|mutate\|analyze\|status` | prompts/124 A2: S3 repo on gofakes3 (127) with configurable latency/bandwidth, one r/w subdomain per fixture directory, deterministic mutator, snapshot analyzer |
 | (none) | `readbench.sh prep\|run\|cold\|who` | prompts/124 B4: uncached parallel download benchmark through the R124-media mount; `WRITER=off` for the in-process baseline |
 | `vm-package-roundtrip` | `package-roundtrip.sh` | prompts/139: write a package into the KopiaTest mount, check the snapshot with `kopia restore`, unmount and remount (`attach.sh --reset`), copy it back out (fetchContents → `package.materialize` through the writer), compare, and check the log for fetchContents failures and writer sandbox denials. Adds a snapshot to the fixture |
+| `vm-e2e` | `e2e.sh [accept\|write-accept]` | prompts/141: `tools/e2e.sh`'s live phases. accept: a CLI snapshot that adds, edits and deletes files in the fixture source reaches the mount after `--poll-now`; deleting that manifest again doesn't roll the mount back. write-accept: on a fresh mount, append to `README.txt`, create `newfile.txt`, delete `empty.txt`, wait for the debounced snapshot and assert its `kopia diff` holds exactly those. Runs `vm-fixture` on exit |
 | `vm-enable-extension` | `enable-extension.sh` | detect a user-disabled File Provider; open System Settings for it |
 
 Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default
