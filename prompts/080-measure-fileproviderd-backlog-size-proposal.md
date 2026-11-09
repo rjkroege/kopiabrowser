@@ -1,7 +1,7 @@
 ---
 id: 080
 title: "Proposal: a reliable way to measure fileproviderd's reconciliation backlog size — found a 2.86M-item Spotlight indexer blocking fileproviderctl dump along the way"
-status: in-progress
+status: done
 priority: high
 type: research
 created: 2026-09-04
@@ -9,6 +9,17 @@ updated: 2026-11-09
 tags: [fileproviderd, reconciliation, monitoring, fileproviderctl, tooling]
 related: [081, 120, 121, 122, 058, 124, 143, 144, 145]
 ---
+
+## Status (2026-11-09): done, merged to main
+
+W1–W9 carried out (see "Results"). The decision this proposal had to make:
+measure from a clone of fileproviderd's own database, not `fileproviderctl
+dump`; the tool is built in 145. Gate on 3a54b3ba deployed to the guest:
+`tools/e2e.sh --vm` (Go; Swift 172 (1 skipped) + 91; ACCEPT, WRITE-ACCEPT
+PASS), vm-ui-smoke PASS, vm-package-roundtrip PASS, vm-fixture, vm-health
+healthy. actionaudit not run: no write, snapshot or rebase path changed
+(the Swift change is Debug-only fault injection). Follow-ups: the table at
+the end.
 
 ## Goal
 
