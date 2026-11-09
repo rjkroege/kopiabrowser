@@ -14,7 +14,7 @@ tags: [ui, domainconfig, rebase, pinned-manifest, staleness]
 Merged to main as ae55d1de (2026-11-05). Closed with Remaining 3 (picker keeps
 a deleted snapshot's row), 4 (deleted subpath not classified as gone) and 7
 (second mount of one source refused) still open; see "Remaining" and the VM
-check below.
+check below. Filed as 142.
 
 ## Goal
 
