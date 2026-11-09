@@ -87,7 +87,7 @@ final class Item: NSObject, NSFileProviderItemProtocol {
 
     var itemVersion: NSFileProviderItemVersion {
         NSFileProviderItemVersion(
-            contentVersion: Data(ffi.version.utf8),
+            contentVersion: Data((Faults.staleVersion(ffi.id) || Faults.staleVersion(ffi.name) ? "fault-stale" : ffi.version).utf8),
             metadataVersion: Data("\(ffi.name)|\(ffi.size)|\(ffi.modTime.timeIntervalSince1970)|\(ffi.mode ?? 0)|\(Self.xattrsDigest(ffi.xattrs))".utf8))
     }
 

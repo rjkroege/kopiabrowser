@@ -389,6 +389,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 return
             }
 
+            if Faults.itemNotFound(DomainSession.storeID(identifier)) {
+                completionHandler(nil, NSFileProviderError(.noSuchItem))
+                return
+            }
+
             do {
                 let ffi = try self.session().item(identifier: identifier)
                 extLog.info("item(for:) done item=\(identifier.rawValue, privacy: .public) name=\(ffi.name, privacy: .public)")
@@ -427,6 +432,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
             let reqStart = Date()
             extLog.info("fetchContents start item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs)")
+            if Faults.fetchError(DomainSession.storeID(itemIdentifier)) {
+                completionHandler(nil, nil, NSFileProviderError(.serverUnreachable))
+                return
+            }
 
             do {
                 let session = try self.session()
@@ -515,6 +524,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             let queueWaitMs = Self.elapsedMs(since: dispatchedAt)
             let reqStart = Date()
             extLog.info("fetchPartialContents start item=\(itemIdentifier.rawValue, privacy: .public) requested=[\(requestedRange.location), \(requestedRange.location + requestedRange.length)) align=\(alignment) queue_wait_ms=\(queueWaitMs)")
+            if Faults.fetchError(DomainSession.storeID(itemIdentifier)) {
+                completionHandler(nil, nil, NSRange(), [], NSFileProviderError(.serverUnreachable))
+                return
+            }
 
             do {
                 let session = try self.session()
@@ -1196,3 +1209,63 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     }
 }
 
+
+// MARK: fault injection (prompts/080 E14; Debug builds only)
+
+/// Deliberately wrong answers to fileproviderd, to see how its database
+/// records them (prompts/080 E14). Debug only: Release has no such code.
+/// Driven by `<App Group container>/faults.json`, read at each check (a
+/// missing or unreadable file means no faults), e.g.
+///
+///     {"itemNotFound": ["i5"], "fetchError": ["i10"],
+///      "staleVersion": ["i12"], "anchorExpiredUntil": 1794230000}
+///
+/// - itemNotFound: item(for:) answers noSuchItem for these store IDs.
+/// - fetchError: fetchContents/fetchPartialContents fail with
+///   serverUnreachable (retryable) for these.
+/// - staleVersion: these (store IDs or file names) report the content
+///   version "fault-stale" whatever their content is.
+/// - anchorExpiredUntil: until this Unix time, the working set's
+///   enumerateChanges fails with syncAnchorExpired.
+///
+/// Guest only (runbook §10); remove the file and `make vm-fixture` after.
+enum Faults {
+    struct Config: Decodable {
+        var itemNotFound: [String]?
+        var fetchError: [String]?
+        var staleVersion: [String]?
+        var anchorExpiredUntil: Double?
+    }
+
+    static var config: Config? {
+        #if DEBUG
+        guard let url = Shared.containerURL?.appendingPathComponent("faults.json"),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(Config.self, from: data)
+        #else
+        return nil
+        #endif
+    }
+
+    static func itemNotFound(_ id: String) -> Bool { hit(config?.itemNotFound, id, "itemNotFound") }
+    static func fetchError(_ id: String) -> Bool { hit(config?.fetchError, id, "fetchError") }
+    static func staleVersion(_ id: String) -> Bool { config?.staleVersion?.contains(id) ?? false }
+
+    static var anchorExpired: Bool {
+        guard let until = config?.anchorExpiredUntil, Date().timeIntervalSince1970 < until else {
+            return false
+        }
+        extLog.error("FAULT anchorExpired (workingSet.enumerateChanges)")
+        return true
+    }
+
+    private static func hit(_ ids: [String]?, _ id: String, _ what: String) -> Bool {
+        guard ids?.contains(id) ?? false else {
+            return false
+        }
+        extLog.error("FAULT \(what, privacy: .public) item=\(id, privacy: .public)")
+        return true
+    }
+}

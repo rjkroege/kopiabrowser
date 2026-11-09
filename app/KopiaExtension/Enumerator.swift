@@ -178,6 +178,10 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
         extLog.info("workingSet.enumerateChanges")
         DispatchQueue.global().async {
+            if Faults.anchorExpired {
+                observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
+                return
+            }
             do {
                 // Also bounds a capability re-report batch in Go (prompts/135):
                 // the system takes at most 100x the suggested size per reply.
