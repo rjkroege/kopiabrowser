@@ -1,7 +1,7 @@
 ---
 id: 139
 title: "Check: package.materialize through the KopiaWriter writes straight into FileProvider's temp dir, which the writer's sandbox can't write (as 132 found for content.ensure)"
-status: backlog
+status: in-progress
 priority: medium
 type: bug
 created: 2026-11-08
@@ -40,3 +40,28 @@ or `open`). Look for `fetchContents failed` and sandbox denials
 As for `ensureMaterialized`: through the writer, materialize into
 `WriterClient.outgoingPath()` and move the directory into the FP temp dir;
 remove it on error. Shares the 138 cleanup.
+
+## Results (2026-11-08, VM, branch 139-package-materialize-writer)
+
+Confirmed. `tools/vm/package-roundtrip.sh` (`make vm-package-roundtrip`)
+writes an `.rtfd` (nested folders, an executable, a 300 KB binary file, an
+old mtime) into the r/w KopiaTest mount, waits for the snapshot, checks it
+with `kopia restore`, unmounts and remounts (`attach.sh --reset`), copies the
+package back out of the mount and compares paths, modes, sizes, mtimes and
+content hashes.
+
+- Build 7afa4e8b (before the fix): the snapshot and `kopia restore` were
+  correct; copying out of the remounted domain failed (`ditto: … Operation
+  timed out`), with `package.materialize failed: … mkdir
+  ~/Library/Containers/org.liqui.kopiabrowser.provider/Data/tmp/<uuid>:
+  operation not permitted` in the Provider log and writer-stderr.log.
+- Fix: `DomainSession.writeForProvider(at:_:)`, shared by
+  `ensureMaterialized` and `materializePackage`. Through the writer, Go
+  writes into `WriterClient.outgoingPath()` and the Provider moves the
+  result into place, removing it on error.
+- Fixed build: PASS, no fetchContents failures or writer denials in the
+  log, `writer-outgoing` empty afterwards. `make vm-test-swift ARGS=ext`:
+  173 tests, 0 failures. (That run included an XCTest stand-in for the
+  writer sandbox, since dropped at the user's request in favour of the live
+  script; `DomainSession.init` is back to private.)
+- `package-roundtrip.sh` is now part of the merge gate (runbook §10).

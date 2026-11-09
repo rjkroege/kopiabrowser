@@ -460,22 +460,29 @@ final class DomainSession {
     func ensureMaterialized(itemID: String, offset: Int64, length: Int64,
                             domain: NSFileProviderDomain) throws -> (region: ContentEnsureResult, url: URL) {
         let dest = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
-        let target = viaWriter ? try WriterClient.outgoingPath() : dest.path
+        let region: ContentEnsureResult = try writeForProvider(at: dest) { target in
+            try KopiaFFI.call(op: "content.ensure", handle: handle, via: transport,
+                              args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length, destPath: target))
+        }
+        return (region, dest)
+    }
 
+    /// Runs `op` with a path for Go to create a file or directory tree at,
+    /// and leaves the result at `dest`. In-process that is `dest` itself.
+    /// The sandboxed writer can't write FileProvider's temp dir (prompts/132,
+    /// 139), so with the writer Go writes into the App Group container and
+    /// this moves the result over (a rename: both are on the Data volume);
+    /// on failure it removes whatever Go left there.
+    private func writeForProvider<R>(at dest: URL, _ op: (String) throws -> R) throws -> R {
+        guard viaWriter else { return try op(dest.path) }
+
+        let target = try WriterClient.outgoingPath()
         do {
-            let region: ContentEnsureResult = try KopiaFFI.call(
-                op: "content.ensure", handle: handle, via: transport,
-                args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length, destPath: target))
-
-            if target != dest.path {
-                try FileManager.default.moveItem(atPath: target, toPath: dest.path)
-            }
-
-            return (region, dest)
+            let r = try op(target)
+            try FileManager.default.moveItem(atPath: target, toPath: dest.path)
+            return r
         } catch {
-            if target != dest.path {
-                try? FileManager.default.removeItem(atPath: target)
-            }
+            try? FileManager.default.removeItem(atPath: target)
             throw error
         }
     }
@@ -489,20 +496,23 @@ final class DomainSession {
         return FileManager.default.temporaryDirectory
     }
 
-    /// A scratch file suitable for handing to FileProvider completion
-    /// handlers (same volume as the user-visible tree).
     /// Writes a package's whole tree into a fresh scratch directory for a
-    /// fetchContents completion handler (prompts/074).
+    /// fetchContents completion handler (prompts/074). Through the writer,
+    /// via the App Group container like ensureMaterialized (prompts/139).
     func materializePackage(itemID: String, domain: NSFileProviderDomain) throws -> URL {
         struct Args: Encodable { let itemID: String; let destPath: String }
 
         let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
-        let _: ItemResult = try KopiaFFI.call(op: "package.materialize", handle: handle, via: transport,
-                                              args: Args(itemID: itemID, destPath: url.path))
+        let _: ItemResult = try writeForProvider(at: url) { target in
+            try KopiaFFI.call(op: "package.materialize", handle: handle, via: transport,
+                              args: Args(itemID: itemID, destPath: target))
+        }
 
         return url
     }
 
+    /// A scratch file suitable for handing to FileProvider completion
+    /// handlers (same volume as the user-visible tree).
     func makeScratchFile(domain: NSFileProviderDomain) throws -> URL {
         let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         FileManager.default.createFile(atPath: url.path, contents: nil)

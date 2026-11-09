@@ -29,6 +29,13 @@ testing" covers the workflow.
    the host: it replaces the production repository record on every Mac.
 4. **UI automation runs on the guest only.**
 
+## Before merging to main
+
+Every integration test passes on the branch's own build, deployed to the
+guest, before the branch merges: `make test`, `make vm-test-swift
+ARGS=--fixture`, `make vm-ui-smoke`, `make vm-package-roundtrip`, and the
+rest of the list in runbook §10 "Before merging any branch to main".
+
 ## Commands
 
 | make target | script | what it does |
@@ -49,6 +56,7 @@ testing" covers the workflow.
 | `vm-test-swift` | `test-swift.sh [--fixture] [--no-build] [ext\|app]` | host build-for-testing into `build/vm-tests`, copy Xcode's XCTest runtime and the bundles to the guest, run KopiaExtensionTests (`xctest`) and the app-hosted KopiaBrowserTests there |
 | (none) | `race124.sh setup\|slow\|mutate\|analyze\|status` | prompts/124 A2: S3 repo on gofakes3 (127) with configurable latency/bandwidth, one r/w subdomain per fixture directory, deterministic mutator, snapshot analyzer |
 | (none) | `readbench.sh prep\|run\|cold\|who` | prompts/124 B4: uncached parallel download benchmark through the R124-media mount; `WRITER=off` for the in-process baseline |
+| `vm-package-roundtrip` | `package-roundtrip.sh` | prompts/139: write a package into the KopiaTest mount, check the snapshot with `kopia restore`, unmount and remount (`attach.sh --reset`), copy it back out (fetchContents → `package.materialize` through the writer), compare, and check the log for fetchContents failures and writer sandbox denials. Adds a snapshot to the fixture |
 | `vm-enable-extension` | `enable-extension.sh` | detect a user-disabled File Provider; open System Settings for it |
 
 Config is in `lib.sh`: `VM_NAME` (default `macOS`) and `SSH_HOST` (default

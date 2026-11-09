@@ -1679,6 +1679,27 @@ Tests that count the fixture's snapshots fail after live tests deleted
 some: use `ARGS=--fixture`. `tools/vm/test-swift.sh`'s header has the
 details, including why no platform binary (`timeout`) may wrap the app.
 
+**Before merging any branch to main**, every integration test passes on
+that branch's build, deployed to the guest (`make vm-deploy`, then
+`make vm-health` says healthy and the revision matches the branch).
+Not only the tests the change touches, and not "it passed on an earlier
+branch":
+
+```sh
+make test                    # Go suites (host; mounts nothing)
+make vm-test-swift ARGS=--fixture   # both Swift suites on the guest
+make vm-ui-smoke             # the app's window lists KopiaTest
+make vm-package-roundtrip    # prompts/139: package write → snapshot → kopia restore → remount → materialize
+make vm-fixture              # put the fixture back afterwards
+```
+
+plus `cmd/actionaudit` for write-path, snapshot or rebase changes (§9).
+`tools/e2e.sh`'s live phases (`testsnap.sh accept`, `write-accept`) are
+part of the gate too, but run on the machine with the mount and have no
+guest wrapper yet (prompts/141). Until they get one, run them on the guest by hand
+(copy `tools/testsnap.sh` over) or say in the merge that they weren't run.
+A failure blocks the merge, even when it looks unrelated to the branch.
+
 **Recovery.** `make vm-health` names the problem. Unreachable:
 `make vm-restart`. Revision mismatch or Provider not registered:
 `make vm-deploy`. Test repo gone (every reboot clears `/tmp`):

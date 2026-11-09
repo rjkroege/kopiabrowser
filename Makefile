@@ -24,7 +24,7 @@
 #   make vm-*         — VM test tooling (prompts/123, tools/vm/README.md):
 #                       vm-start vm-stop vm-restart vm-health vm-ssh
 #                       vm-build vm-deploy vm-make-repo vm-attach vm-fixture
-#                       vm-ui-smoke vm-enable-extension
+#                       vm-ui-smoke vm-enable-extension vm-package-roundtrip
 #                       vm-run CMD='...'  vm-kopia ARGS='...'
 #                       None of them runs quit-app or touches the host's live app.
 #   make clean
@@ -47,7 +47,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-enable-extension vm-run vm-kopia vm-test-swift
+.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip
 .PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
@@ -256,6 +256,9 @@ vm-enable-extension:
 # Swift unit tests on the guest, built on the host: ARGS='--fixture', 'ext', 'app', '--no-build'.
 vm-test-swift:
 	./tools/vm/test-swift.sh $(ARGS)
+# Live package round trip through the writer (prompts/139).
+vm-package-roundtrip:
+	./tools/vm/package-roundtrip.sh
 vm-run:
 	./tools/vm/vm.sh run $(CMD)
 vm-kopia:
