@@ -1074,7 +1074,7 @@ To look at a live store, clone it and read the clone:
 page). So the clone is the file as of one instant: at worst mid-commit,
 and then bbolt opens the previous commit, because a half-written meta
 page fails its checksum. This is the sound way to read a live store, for
-people and for tools (080's four-state tool uses it). The clone must be on
+people and for tools (`fpstate` uses it, below). The clone must be on
 the same APFS volume (`/tmp` is), or `cp -c` silently falls back to a byte
 copy. Don't use a plain `cp`: it reads the meta pages first and the data
 after, so a copy that spans two or more commits can pair the older meta
@@ -1095,6 +1095,19 @@ go run ./cmd/kvdump -store … -item <itemID>
 go run ./cmd/kvdump -store … -children <itemID>
 go run ./cmd/kvdump -store … -meta
 ```
+
+**All four states at once: `gokopiafp/cmd/fpstate <domain-id|display-name>`**
+(`prompts/145`, read-only, host-safe). It clones the domain's fileproviderd
+database (`fpdb`: located by xattr, `cp -c` of `db-wal` then `db`), clones
+`store.bbolt` as above, and walks the mount with dataless materialization
+off (`gokopiafp/fswalk`: no `find`, no `ls`, never descends into a dataless
+directory). It prints the backlog headline (`prompts/080` W7.1 buckets), a
+four-way consistency report (store / FP_snapshot / FS_snapshot / disk,
+counts plus up to 10 paths each) and the materialization census. It's the
+only detector of a stale content version on disk (080 E14(a)). `-headline`
+reads the database only, `-json` for scripts, `-capture build/fpstate/<label>`
+replays an 080 capture. Exit 4 means a check or the census found a
+difference. How to read it: `prompts/skills-reconciliation-monitoring.md`.
 
 - Record fields of note: `dirty` (content modified, in `delta/`),
   `tombstone` (masks a deleted/renamed-away base entry), `base` (the kopia
@@ -1197,9 +1210,9 @@ tools/statsview.sh <extension.log> lock         # store.Store.mu wait times (pro
 **Live dashboard: `gokopiafp/cmd/backlogserver`.** A standalone Go binary
 that tails the extension log and serves a live-updating HTML view of
 everything `tools/statsview.sh` reads offline — op call volume, dispatch/
-lock percentiles, cold-start/relaunch events (`prompts/090`) — plus,
-best-effort, `fileproviderd`'s own `reconciliation_table` (`prompts/080`) if
-pointed at its sqlite db, and live CPU% for both `fileproviderd` and the
+lock percentiles, cold-start/relaunch events (`prompts/090`) — plus
+`fileproviderd`'s own backlog (`prompts/080` W7 buckets, `prompts/145`)
+from a clone of each domain's database, and live CPU% for both `fileproviderd` and the
 extension itself. Written specifically to replace the one-off workflow
 `prompts/restart.md` documents (a hand-maintained HTML file with a
 `SAMPLES` array, updated by a recurring Claude-driven cron job shelling out
@@ -1244,7 +1257,7 @@ requested. `graceful=false` (no `Session.close()` at all) is the only
 signal here that actually means "this really was an unannounced death."
 
 **The reconciliation card's paired mini-chart.** fileproviderd's own
-`is_pending` bucket counts (10⁵–10⁶ items) and the request rate actually
+backlog bucket counts (up to 10⁵–10⁶ items) and the request rate actually
 reaching the extension (10⁰–10³/min) are different scales entirely — the
 dataviz "one axis" rule (never a dual-axis chart) means they're two
 separate charts stacked in the same card, sharing the same time window, not
@@ -1255,43 +1268,37 @@ numbers.
 cd gokopiafp
 go run ./cmd/backlogserver                      # tails the default App Group
                                                   # log, serves http://localhost:8090,
-                                                  # and auto-discovers a
-                                                  # reconciliation_table database
-                                                  # (see below)
+                                                  # charts every mounted domain's
+                                                  # backlog, summed (see below)
+
+go run ./cmd/backlogserver -domain bins         # one domain (id or display name)
 
 go run ./cmd/backlogserver \
-    -reconciliation-db "$HOME/Library/Application Support/FileProvider/<uuid>/database/db"
-                                                  # trust an explicit path outright,
-                                                  # skipping auto-discovery entirely
+    -reconciliation-db /path/to/a/copy/db        # chart this file instead (cloned,
+                                                  # unchecked: the card shows a banner)
 
 go run ./cmd/backlogserver -reconciliation-db=off   # disable that chart entirely
 
 go run ./cmd/backlogserver -addr localhost:9000 -cap 50000   # custom port / retention
 ```
 
-**Reconciliation-database auto-discovery, and its honest limit.** Left
-unset, `reconcile.go`'s `discoverReconciliationDB` globs every
-`database/db` under `~/Library/Application Support/FileProvider/*/`
-(iCloud Drive and every other FileProvider extension use this same
-container path), sanity-checks each as a real, queryable
-`reconciliation_table` database, and picks whichever one's `-wal` sidecar
-has the most recent mtime — the best available signal for "actively being
-written," re-checked every 5 minutes. **What this can't do: confirm the
-chosen database actually belongs to this project's domain** — the
-per-domain UUID it's keyed by is FileProvider's own internal identifier,
-neither our app's `DomainConfig` id nor stable over time (`prompts/restart.md`
-recorded a different UUID for the same domain than what's found now).
-Confirmed live, 2026-09-14: auto-discovery picked
-`3E339800-EFA5-44ED-9A9A-758F5DD4A011/database/db` (a database we'd
-already independently identified as stale — last written 2026-08-30) and
-reported `is_pending=62` (looks settled) at a moment the *real* live domain
-was known to be mid a stream-reset replay with millions of pending
-entries — a genuine wrong guess, not a hypothetical one. The dashboard's
-reconciliation card shows a visible ⚠ banner naming the exact path whenever
-the current source is auto-discovered rather than explicitly provided, so
-this failure mode is never silently presented as fact — trust the chart
-only after checking the banner (or pass `-reconciliation-db` explicitly
-once you know the right path for the domain currently live).
+**Which database, and how it's read (`prompts/145`).** Every
+`-reconciliation-interval` (60 s), for each mounted KopiaBrowser domain
+(found by the xattr `com.apple.file-provider-domain-id` on its
+`~/Library/CloudStorage` folder), `fpdb.Locate` picks the one instance
+directory under `~/Library/Application Support/FileProvider/` that carries
+the same xattr: exactly one, or the sample fails with an error naming the
+candidates. `fpdb.Clone` copies `db-wal` then `db` (`cp -c`) into a
+temporary directory, checks the copy with `PRAGMA quick_check` and retries;
+the buckets are computed on the copy, which is then deleted. fileproviderd's
+own files are never opened (a WAL reader writes `-shm` next to them). This
+replaced the "newest WAL" guess, which on 2026-09-14 (macOS 26.6.2) picked
+a stale database and showed a settled-looking count while the live domain
+was mid stream reset. The series are 080 W7.1's buckets (local → extension
+in four parts, extension → disk, unclassified, plus our own uncommitted
+items and retrying throttle rows), not raw `is_pending`. For one domain's
+detail, and the four-way consistency report, run
+`go run ./cmd/fpstate <domain>`.
 
 Read-only against the log (never writes to it) and against the two watched
 processes (`proc_pidinfo` is a read-only query); in-memory only (a restart

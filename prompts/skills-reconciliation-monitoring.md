@@ -6,6 +6,53 @@ KopiaBrowser domain and judging storm vs. benign churn. Referenced from
 (`open-work.md`, `prompts/046`-`054`) — append to this list rather than
 re-deriving the technique each time.
 
+## First: `fpstate` (prompts/145)
+
+`gokopiafp/cmd/fpstate <domain-id|display-name>` reads a clone of the
+domain's fileproviderd database (found by xattr, never by guessing), a
+clone of its `store.bbolt`, and a non-materializing walk of the mount. It
+answers the backlog question in under a second on every domain seen so
+far, and doesn't hang under load like `fileproviderctl dump`:
+
+```bash
+cd gokopiafp
+go run ./cmd/fpstate bins             # headline + four-way report + census
+go run ./cmd/fpstate -headline bins   # backlog only (database clone only)
+go run ./cmd/fpstate -json bins       # the same as JSON
+```
+
+Read the headline (prompts/080 W7.1), not raw `is_pending`:
+- **local → extension** (waiting on parent / scheduled / deleting /
+  other): disk changes fileproviderd hasn't sent us yet. A 10k-file copy
+  shows up here first and drains at ~110 creates/s.
+- **extension → disk**: our commits and rebases not yet applied to disk;
+  drains at ~700/s.
+- **ours, not committed**: our own upload backlog (dirty items); should
+  equal the store's dirty count printed next to it.
+- **retrying**: throttle rows with `retry_count > 0`, each with its error.
+  This is the "failing and retrying" signal; a delete hold (retry 0) is
+  normal and shown separately.
+- **ANCHOR EXPIRED**: the `syncAnchorExpired` loop signature (prompts/144).
+  Treat it as a storm.
+- **unclassified**: not at rest but in no bucket. 0 in every 080 capture;
+  anything else is a state 080 didn't decode, so capture it.
+- parked rows, FP-side tombstones and job rows are shown but not counted.
+
+The consistency report then compares store / FP_snapshot / FS_snapshot /
+disk. `disk-size` and `content-version` are the only detectors of a stale
+content version (080 E14(a)). `dir-version` is informational: directory
+versions in FP_snapshot lag after every commit. Exit status 4 means a
+non-informational check or the census found a difference. backlogserver
+charts the same buckets, summed over the mounted domains.
+
+Never open fileproviderd's `database/db` directly, not even with
+`sqlite3 -readonly`: a WAL reader writes `-shm` into fileproviderd's
+directory. `fpstate` and `fpdb.Clone` copy it first (`cp -c` of `db-wal`,
+then `db`).
+
+`fileproviderctl dump` (below) is still the tool for what the database
+doesn't hold (`stream reset`, the dump's own error text).
+
 ## Getting a dump
 
 - `fileproviderctl dump <domain-uuid>` is the source of truth for
@@ -25,11 +72,13 @@ re-deriving the technique each time.
   `reconciliation \([0-9]+ entries\)`, `stream reset: (yes|no)`, and a count
   of `itemNotFound` occurrences.
 - Domain UUIDs churn: `--remove-domain-id` retires one for good, a fresh
-  `--add-domain` mints a new one. Find the current one via
-  `ls -la ~/"Library/Application Support/FileProvider/"` (the bare-hex-UUID
-  dirs, not the bundle-ID-named ones — that directory name is the
-  *instance* UUID, which also changes per extension relaunch, distinct from
-  the domain UUID used in `dump`/`--remove-domain-id`).
+  `--add-domain` mints a new one. The current one is the xattr
+  `com.apple.file-provider-domain-id` on the mount
+  (`xattr -p com.apple.file-provider-domain-id ~/Library/CloudStorage/KopiaBrowser-<name>`,
+  value `org.liqui.kopiabrowser.provider/<id>`). The instance directory
+  under `~/Library/Application Support/FileProvider/` carries the same
+  xattr; its name is fileproviderd's own instance UUID, not the domain ID.
+  `fpstate` and `fpdb.Locate` do this lookup.
 
 ## The single most useful discriminator: itemNotFound expired vs. throttled
 
@@ -86,7 +135,8 @@ library with thousands of small sidecar files):
   I/O proportional to real changes). A tight loop with no real I/O
   underneath would be the more concerning shape (not observed this
   session — every busy sample showed real I/O).
-- WAL file size as a liveness check when `dump` itself won't respond:
+- WAL file size (`stat` only; don't open it) as a liveness check when
+  `dump` itself won't respond:
   `~/Library/Application Support/FileProvider/<instance-uuid>/database/db-wal`
   — growing size across two checks a few seconds apart confirms real
   activity even when the diagnostic tool is stuck.

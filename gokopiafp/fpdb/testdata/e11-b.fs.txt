@@ -1,0 +1,14 @@
+.	4651169	d	0	320	0	0x0
+.Trash	4651196	d	0	64	0	0x0
+README.txt	4657377	f	1	76	0	0x40000060
+code	4651270	d	1	2097120	0	0x40000020
+docs	4651269	d	0	192	0	0x0
+docs/archive	4651543	d	1	2097120	0	0x40000020
+docs/e11ext.txt	4657371	f	1	4	0	0x40000060
+docs/notes	4651544	d	1	2097120	0	0x40000020
+docs/report-final.pdf	4651545	f	1	1048576	0	0x40000060
+empty.txt	4651268	f	1	0	0	0x40000060
+link-to-readme	4651276	l	0	10	0	0x0
+media	4651271	d	1	2097120	0	0x40000020
+meta	4651272	d	1	2097120	0	0x40000020
+# total files=4 files_dataless=4 dirs=8 dirs_dataless=5 symlinks=1 other=0 bytes_on_disk=0 errors=0

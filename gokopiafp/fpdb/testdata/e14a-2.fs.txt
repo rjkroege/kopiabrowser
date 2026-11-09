@@ -1,0 +1,13 @@
+.	4732048	d	0	320	0	0x0
+.Trash	4732074	d	0	64	0	0x0
+README.txt	4732146	f	0	67	8	0x40
+code	4732147	d	1	2097120	0	0x40000020
+docs	4732150	d	0	160	0	0x0
+docs/archive	4732259	d	1	2097120	0	0x40000020
+docs/notes	4732262	d	1	2097120	0	0x40000020
+docs/report-final.pdf	4732264	f	1	1048576	0	0x40000060
+empty.txt	4732149	f	1	0	0	0x40000060
+link-to-readme	4732158	l	0	10	0	0x0
+media	4732148	d	1	2097120	0	0x40000020
+meta	4732151	d	1	2097120	0	0x40000020
+# total files=3 files_dataless=2 dirs=8 dirs_dataless=5 symlinks=1 other=0 bytes_on_disk=4096 errors=0

@@ -161,8 +161,9 @@
   </div>
 
   <div class="card">
-    <h2>fileproviderd reconciliation_table (is_pending buckets, log scale)</h2>
-    <div class="source-label"><b>Source:</b> fileproviderd itself (its own sqlite reconciliation_table, prompts/080 — best-effort, auto-discovered unless -reconciliation-db names an explicit path)</div>
+    <h2>fileproviderd backlog (prompts/080 W7 buckets, log scale)</h2>
+    <div class="source-label"><b>Source:</b> fileproviderd itself: a clone of each domain's database, located by xattr, summed over the domains (prompts/080 W7.1, prompts/145). The first six series don't overlap; "ours, not committed" (our dirty items) and "retrying" (throttle rows with retries) are shown alongside. Per-domain detail: <code>fpstate &lt;domain&gt;</code></div>
+    <div class="source-label" id="reconcile-domains"></div>
     <div class="banner" id="reconcile-banner"></div>
     <div id="chart-reconcile"></div>
     <div class="legend" id="legend-reconcile"></div>
@@ -206,7 +207,7 @@ function fmtAgo(ms) {
 // color, since these are status events, not a series (dataviz skill:
 // status colors are reserved, never reused for "series N").
 // `opts.logScale`: for data spanning several orders of magnitude (e.g. the
-// reconciliation chart's is_pending buckets — a handful of items next to
+// reconciliation chart's backlog buckets — a handful of items next to
 // millions) a linear axis flattens every small series to the baseline.
 // Values <=0 are floored to 1 (log10(1)=0) rather than dropped, so a
 // legitimately-zero bucket still plots at the bottom of the chart instead
@@ -594,40 +595,51 @@ function renderLockChart(events, annotations, downtimeBands) {
   drawLegend(document.getElementById('legend-lock'), series);
 }
 
+// The series, in a fixed order (reconcile.go's bucket* names).
+const RECONCILE_BUCKETS = [
+  'local → extension: waiting on parent',
+  'local → extension: scheduled',
+  'local → extension: deleting',
+  'local → extension: other',
+  'extension → disk',
+  'unclassified',
+  'ours, not committed',
+  'retrying',
+];
+
 function renderReconcileChart(samples, annotations, source) {
   const banner = document.getElementById('reconcile-banner');
   source = source || {};
 
-  if (source.ok && source.autoDiscovered) {
+  if (source.ok && source.explicit) {
     banner.classList.add('show');
-    banner.innerHTML = '⚠ Auto-discovered, <b>not confirmed</b> to belong to this project\'s domain specifically ' +
-      '(iCloud Drive and other FileProvider extensions share the same container path) — ' +
-      'this is the most-recently-actively-written valid reconciliation_table database found at ' +
-      '<code>' + source.path + '</code>. Pass <code>-reconciliation-db &lt;path&gt;</code> explicitly to override.';
-  } else if (source.ok) {
-    banner.classList.remove('show');
+    banner.innerHTML = '⚠ Explicit <code>-reconciliation-db</code>, <b>not checked</b> against any domain: ' +
+      '<code>' + (source.paths || []).join(', ') + '</code>. Leave it unset to locate each domain\'s database by its xattr.';
   } else {
     banner.classList.remove('show');
   }
 
+  const doms = document.getElementById('reconcile-domains');
+  doms.textContent = source.ok
+    ? 'Domains: ' + (source.domains || []).join(', ')
+    : (source.error ? 'Last sample failed: ' + source.error : '');
+
   const container = document.getElementById('chart-reconcile');
   if (samples.length === 0) {
-    const why = source.ok === false
-      ? 'no database found (auto-discovery found nothing queryable, or -reconciliation-db=off) — see -h'
+    const why = source.ok === false && source.error
+      ? 'no sample yet: ' + source.error
       : 'waiting for the first sample…';
-    container.innerHTML = '<div class="empty">' + why + '</div>';
+    container.innerHTML = '<div class="empty"></div>';
+    container.firstChild.textContent = why;
     document.getElementById('legend-reconcile').innerHTML = '';
     return;
   }
 
-  const buckets = new Set();
-  samples.forEach(s => Object.keys(s.buckets || {}).forEach(k => buckets.add(k)));
-  const order = Array.from(buckets).sort();
-  const series = order.map((b, i) => ({
-    name: 'is_pending=' + b,
+  const series = RECONCILE_BUCKETS.map((b, i) => ({
+    name: b,
     color: seriesColor(i),
     points: samples.filter(s => s.buckets && (b in s.buckets)).map(s => ({t: new Date(s.time), y: s.buckets[b]})),
-  }));
+  })).filter(s => s.points.length > 0);
   drawLineChart(container, series, {annotations, logScale: true});
   drawLegend(document.getElementById('legend-reconcile'), series);
 }

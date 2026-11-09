@@ -120,6 +120,11 @@ func withPrivateXattrs(x map[string][]byte, id string, st *store.Store) map[stri
 	return out
 }
 
+// ItemFromRecord is the item the extension reports for rec, without the
+// parts that need the repository (UnderGit, a committed symlink's target).
+// cmd/fpstate compares it with what fileproviderd recorded (prompts/145).
+func ItemFromRecord(rec store.Record) Item { return itemFromRecord(rec) }
+
 func itemFromRecord(rec store.Record) Item {
 	it := Item{
 		ID:      rec.ID,

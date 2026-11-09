@@ -21,22 +21,18 @@
 //
 // Usage:
 //
-//	backlogserver [-log <path>] [-addr <host:port>] [-reconciliation-db <path>|off]
+//	backlogserver [-log <path>] [-addr <host:port>] [-domain <id|name>] [-reconciliation-db <path>|off]
 //
 // -log defaults to the standard App Group location
 // (~/Library/Group Containers/L3UL39T9CD.org.liqui.kopiabrowser/logs/extension-stderr.log).
-// -reconciliation-db reads fileproviderd's own reconciliation_table sqlite
-// database (prompts/080's technique) via the `sqlite3` CLI on an interval.
-// Its location is a per-domain-instance UUID that churns on every domain
-// remove/re-add. Left unset (the default), backlogserver auto-discovers a
-// candidate (reconcile.go's discoverReconciliationDB) and re-checks every
-// few minutes — but that discovery can only confirm a database is real and
-// actively being written, not that it specifically belongs to this
-// project's domain rather than some other FileProvider extension (iCloud
-// Drive uses the same container path); the dashboard visibly flags an
-// auto-discovered source as such rather than presenting it as confirmed.
-// Pass an explicit path to skip discovery and trust it outright, or
-// "off" to disable this chart entirely.
+// The reconciliation chart samples fileproviderd's backlog (prompts/080 W7.1
+// buckets, prompts/145) every -reconciliation-interval: for each mounted
+// KopiaBrowser domain (or only -domain), it finds the domain's database by
+// the xattr on its instance directory (fpdb.Locate), clones it (cp -c of
+// db-wal then db) and queries the clone; fileproviderd's own files are
+// never opened. Several domains are summed. -reconciliation-db <path>
+// clones that file instead, unchecked (the dashboard flags it), and "off"
+// disables the chart. Per-domain detail: gokopiafp/cmd/fpstate.
 package main
 
 import (
@@ -63,8 +59,9 @@ func defaultLogPath() string {
 func main() {
 	logPath := flag.String("log", defaultLogPath(), "path to extension-stderr.log to tail")
 	addr := flag.String("addr", "localhost:8090", "address to serve the dashboard on")
-	reconciliationDB := flag.String("reconciliation-db", "", "path to fileproviderd's reconciliation_table sqlite db (prompts/080); empty (default) auto-discovers, best-effort — see -h/runbook.md; \"off\" disables this chart")
-	reconciliationInterval := flag.Duration("reconciliation-interval", 60*time.Second, "poll interval for -reconciliation-db")
+	reconciliationDB := flag.String("reconciliation-db", "", "clone and chart this fileproviderd database file instead of locating each domain's by xattr; \"off\" disables the chart")
+	domain := flag.String("domain", "", "chart only this domain (DomainConfig.id or display name); default: every mounted KopiaBrowser domain, summed")
+	reconciliationInterval := flag.Duration("reconciliation-interval", 60*time.Second, "how often to sample fileproviderd's backlog")
 	cpuInterval := flag.Duration("cpu-interval", 5*time.Second, "sample interval for fileproviderd/extension CPU%")
 	capEvents := flag.Int("cap", 20000, "max stats events retained in memory (oldest evicted first)")
 	flag.Parse()
@@ -91,7 +88,7 @@ func main() {
 	if *reconciliationDB == "off" {
 		log.Print("backlogserver: -reconciliation-db=off; skipping the reconciliation_table chart")
 	} else {
-		go pollReconciliation(ctx, *reconciliationDB, *reconciliationInterval, store)
+		go pollReconciliation(ctx, *reconciliationDB, *domain, *reconciliationInterval, store)
 	}
 
 	go pollCPU(ctx, *cpuInterval, store)

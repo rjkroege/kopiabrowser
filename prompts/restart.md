@@ -76,7 +76,10 @@ baseline.
    Save the returned HTML to a new local scratchpad file (this session's
    own scratchpad directory will have a new UUID — don't reuse the path
    above, it belongs to the pre-reboot session).
-4. **Take one fresh sample** to close the gap:
+4. **Take one fresh sample** to close the gap. *(Superseded 2026-11-09:
+   use `go run ./cmd/fpstate -headline <domain>` from `gokopiafp`, which
+   reads a clone; the query below opens fileproviderd's live file, and
+   `is_pending` alone is misleading, see the note below.)*
    ```
    DB=~/"Library/Application Support/FileProvider/3E339800-EFA5-44ED-9A9A-758F5DD4A011/database/db"
    sqlite3 -readonly "file:$DB?mode=ro" "SELECT is_pending, COUNT(*) FROM reconciliation_table GROUP BY is_pending;"
@@ -123,6 +126,12 @@ baseline.
   intervention needed. **Don't treat a flat reading as an emergency** —
   check `ioreg -r -d 1 -k IOConsoleUsers | grep CGSSessionScreenIsLocked`
   first; a `Yes` (the key is absent when unlocked) explains it.
+- **Superseded (2026-11-09):** `prompts/080` "Results" decoded these
+  values on macOS 27.2 (2 is any FS-side change, not deletion; 7 and 9
+  weren't seen; 11/12 are new local items) and replaced raw `is_pending`
+  with the W7 buckets. Use `gokopiafp/cmd/fpstate` or backlogserver's
+  chart; see `prompts/skills-reconciliation-monitoring.md`. The old note,
+  for the record:
 - **`is_pending` semantics** (from `prompts/080`, refined yesterday):
   `11`=pending, slowly declining; `0`+`7`=resolved, climbing; `2`=deletion
   tracking, flat around 1342; `6`/`9`=noise, single digits; `12`=a

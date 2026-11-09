@@ -23,24 +23,24 @@ type ColdStart struct {
 	Raw               string    `json:"raw"`
 }
 
-// ReconciliationSample is one poll of fileproviderd's reconciliation_table
-// is_pending bucket counts (prompts/080), keyed by the bucket's string
-// value ("0", "2", "6", "7", "9", "11", ... — see prompts/restart.md for
-// what's currently understood about what each means).
+// ReconciliationSample is one poll of fileproviderd's backlog: prompts/080
+// W7.1's buckets (reconcile.go's bucket* names, fpdb.Backlog), summed over
+// the sampled domains.
 type ReconciliationSample struct {
 	Time    time.Time      `json:"time"`
 	Buckets map[string]int `json:"buckets"`
 }
 
-// ReconciliationSource describes where the reconciliation chart's data is
-// currently coming from — surfaced to the dashboard so an auto-discovered
-// (as opposed to explicitly -reconciliation-db-provided) source is never
-// presented as confirmed fact. See discoverReconciliationDB's doc comment
-// (reconcile.go) for exactly what auto-discovery can and can't verify.
+// ReconciliationSource describes where the reconciliation chart's data
+// comes from: the domains sampled and their databases, located by xattr
+// (fpdb.Locate), or an explicit -reconciliation-db path, which the
+// dashboard flags as not checked against any domain.
 type ReconciliationSource struct {
-	Path           string `json:"path,omitempty"`
-	AutoDiscovered bool   `json:"autoDiscovered"`
-	OK             bool   `json:"ok"`
+	Domains  []string `json:"domains,omitempty"`
+	Paths    []string `json:"paths,omitempty"`
+	Explicit bool     `json:"explicit"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
 }
 
 // Store is an in-memory, bounded, thread-safe holder for everything this
@@ -148,11 +148,9 @@ func (s *Store) Reconciliation() []ReconciliationSample {
 	return out
 }
 
-// SetReconciliationSource records where (if anywhere) the reconciliation
-// chart's data is currently coming from. Called by pollReconciliation
-// whenever that changes — an explicit -reconciliation-db at startup, a
-// fresh auto-discovery pick, or ReconciliationSource{} (OK: false) when
-// nothing is currently available.
+// SetReconciliationSource records where the reconciliation chart's data
+// came from in the latest sample (pollReconciliation, every sample), with
+// OK false and Error set when that sample failed.
 func (s *Store) SetReconciliationSource(src ReconciliationSource) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
