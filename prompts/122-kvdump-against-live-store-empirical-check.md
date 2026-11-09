@@ -1,7 +1,7 @@
 ---
 id: 122
 title: "Check empirically what kvdump does against a live domain's store.bbolt, and make design.md and runbook.md say the same thing"
-status: implemented  # measured, docs fixed; uncommitted; 080 W2 line pending (W2 is on the 080 branch)
+status: done  # merged to main ae9e84a6 (not pushed)
 priority: low
 type: research
 created: 2026-11-03
@@ -16,12 +16,10 @@ Start here. Branch `122-kvdump-live-store` (from main 7fd0330e).
 
 **State (2026-11-09, later):** measured on the guest (see "Results"
 below). design.md §5, runbook §4 (statement + path fix), kvdump's doc
-comment and 120 step 2 updated. Not committed. Decided: `cp -c`
+comment and 120 step 2 updated. Merged to main ae9e84a6. Decided: `cp -c`
 (clonefile) is the sound way to read a live store, and it's sufficient
-for 080 W2 (see "For 080 W2" at the end). Left: commit/merge, copy that
-paragraph into 080's W2. W2 lives only on the unmerged branch
-`080-measure-reconciliation-backlog` (f2d295cc), so it was not edited
-from here. The guest was restored with `make vm-fixture`
+for 080 W2 (see "For 080 W2" at the end). That paragraph was copied into 080 W2 on the unmerged branch
+`080-measure-reconciliation-backlog`. The guest was restored with `make vm-fixture`
 (Pin122 removed, KopiaTest fresh, `vm-health` healthy).
 
 The notes below are the plan as filed, kept for the record. One is wrong:
