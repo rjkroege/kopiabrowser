@@ -1,7 +1,7 @@
 ---
 id: 141
 title: "A vm- wrapper for e2e.sh's live phases (testsnap.sh accept, write-accept), so the merge gate can run them on the guest"
-status: backlog
+status: in-progress
 priority: medium
 type: tooling
 created: 2026-11-08
@@ -9,6 +9,34 @@ updated: 2026-11-09
 tags: [vm, testing, e2e, merge-gate]
 related: [123, 139]
 ---
+
+## Status (2026-11-09, branch 141-vm-e2e, e757e429)
+
+Implemented and verified on the branch; **not merged**. Waiting on the user
+to merge (then status: done).
+
+- Decisions (with the user): `tools/e2e.sh` got a `--vm` mode (Go on the
+  host, then `vm-test-swift ARGS=--fixture` and `vm-e2e`); its host Swift
+  and live phases and the host fixture restore are gone. testsnap.sh lost
+  fresh/refresh/accept/write-accept/debug-add (they quit the host app,
+  pkill'd its Provider, ran --reset-domains and --add-test-domain on the
+  host) and the dead folders/nfolders/state.
+- **accept changed shape:** `.snapshots` is gone since 054, so folder
+  counts mean nothing. accept now adds/edits/deletes files in the fixture
+  source on disk, `kopia snapshot create`s it, `--poll-now`, and waits for
+  all three in the mount (rebaseToLatest + touched-container signals).
+  Deleting that manifest doesn't change the mount (rebase never goes
+  backwards, 034): the check is the writer log's `[rebase] skip` naming the
+  previous manifest, and the marker file still present.
+- write-accept asserts the diff lines exactly plus the JSON summary's
+  added/removed = 1/1. Not `modified`: kopia reports 2 for one changed file
+  (also for mkrepo's snapshot 2 -> 3). actionaudit not wired in.
+- Negative check: one build with the `--poll-now` loop emptied and a 1 h
+  debounce, guest only. accept FAILed (nothing in the mount in 90 s),
+  write-accept FAILed (no snapshot in 180 s). Main's code redeployed after.
+- Full gate on e757e429 deployed: `tools/e2e.sh --vm` (Go, Swift 172+91,
+  ACCEPT + WRITE-ACCEPT PASS), vm-ui-smoke PASS, vm-package-roundtrip PASS,
+  vm-fixture, vm-health healthy.
 
 ## Restart notes (2026-11-09)
 
