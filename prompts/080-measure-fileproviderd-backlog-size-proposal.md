@@ -1,7 +1,7 @@
 ---
 id: 080
 title: "Proposal: a reliable way to measure fileproviderd's reconciliation backlog size — found a 2.86M-item Spotlight indexer blocking fileproviderctl dump along the way"
-status: backlog
+status: in-progress
 priority: high
 type: research
 created: 2026-09-04
@@ -214,6 +214,291 @@ W8 (the schema half is done on the guest, see below), its DB-to-domain
 fix is W1, its headline metric is W7.1, the skills doc update and the
 Spotlight hand-off to 081 still apply unchanged. Persisting
 backlogserver's samples stays optional.
+
+## Results (2026-11-09): W1–W9 carried out
+
+Every experiment ran on the guest (macOS 27.2, 26B123), against the
+KopiaTest fixture, on the Debug build of `61d56b5a` plus this branch's
+fault injection. The host was only read, in W8. Raw captures:
+`build/fpstate/<label>/` (not committed). The labels are the experiment
+numbers below.
+
+### W1. Domain → database: by xattr, exactly one match
+
+- Every instance directory `~/Library/Application Support/FileProvider/<uuid>/`
+  carries `com.apple.file-provider-domain-id =
+  org.liqui.kopiabrowser.provider/<DomainConfig.id>`. The CloudStorage
+  folder carries the same value. Checked on the guest and on the host:
+  host 3 domains (bins, debugexercise, moviez), 3 instance directories,
+  one-to-one; guest 1 and 1.
+- Removing a domain deletes its instance directory within 1 s, watched
+  at 1 s resolution during `attach.sh --reset`. Re-adding it creates a
+  new instance UUID. `Purgatory/` stayed empty throughout and is empty on
+  the host. So stale instance directories don't accumulate on 27.2; the
+  2026-09-14 stale pick was 26.6.2-era.
+- **Spec for `fpdb.Locate(domainID) (dbPath string, err error)`:** glob
+  `FileProvider/*/`, read each directory's xattr, keep those equal to
+  `org.liqui.kopiabrowser.provider/<domainID>`. 0 matches: error "domain
+  not connected"; more than 1: error listing them (never guess). Return
+  `<dir>/database/db`. backlogserver uses it in place of its newest-WAL
+  guess, and the ⚠ banner stays only for an explicit `-reconciliation-db`.
+  Not built here (W7's issue).
+- **Copying the database:** on the host each `db` file is 4 KB and all
+  of the data is in `db-wal` (2–7.6 MB): fileproviderd rarely
+  checkpoints. A copy without the WAL is empty. `fpstate-probe.sh`
+  clones `db-wal`, then `db` (`cp -c`), runs `PRAGMA quick_check` on the
+  clone and retries on failure. All 30+ captures passed first time.
+- Not done: cross-checking `engine_state.db_uuid` against `fileproviderctl
+  dump`. The xattr mapping made it unnecessary.
+
+### W2. store.bbolt: done (122)
+
+`cp -c` then `kvdump` on the clone, in every capture. No lock waits.
+
+### W3. A non-materializing walk works
+
+`setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)` makes:
+- (i) `readdir` of a dataless directory **and** `read` of a dataless file
+  fail at once with `EDEADLK` (errno 11, "resource deadlock avoided"),
+  without blocking;
+- (ii) nothing happen elsewhere: no `enumerator(for:)` / fetch in the
+  extension log, no new `FS_snapshot` rows, and the item stays dataless;
+- (iii) `lstat` still work and report `SF_DATALESS`.
+
+Process scope, not thread scope: Go moves goroutines between threads.
+Built as `gokopiafp/cmd/fswalk`. It never descends into a dataless
+directory, and prints per item `path ino kind dataless size blocks flags`
+plus a census line.
+
+### W4. Harness
+
+- `tools/vm/fpstate-probe.sh install|snap|diff|rows|sql`: one capture of
+  all four states (FPD tables as `sqlite3 -line` dumps with bplist blobs
+  decoded by `tools/vm/fpstate-bplist.py`, `fswalk`, `kvdump` of a store
+  clone, `kopia snapshot list`, the extension log since the last
+  capture).
+- `tools/vm/fpstate-sample.sh [dur] [interval]`: clones the database
+  every 0.15–1 s and prints only what changed: rows not at rest, job,
+  throttle and tombstone rows. `AGG=1` prints histograms instead, for
+  large trees.
+
+### W5. Experiments
+
+| # | action | result |
+|---|---|---|
+| E1 | fresh domain | 9 rows, all at rest (`is_pending 0`, `4/4`). In the first 0.5 s the extension answered `item(for: root)` with `-1000 notAuthenticated` (session not open yet): fileproviderd recorded `FP_item_jobs` type 27 on root plus an `FP_throttle` row (`retry_count 2`, `next_retry_date`, `domain_wide_error 1`, the archived NSError). Gone 20 s later; `engine_state.error_generation` 2→3 |
+| E2 | `stat` | no change in any of the four states, no extension call |
+| E3 | `ls docs` | `docs`: `metadata_is_dataless` 1→0, `fp_content_status` 0→2, `enumeration_anchor` set. 3 new rows: dirs keyed by inode, the file by a **negative** `FS_snapshot.id`. Root `recursive_dataless_count` 6→8, exact |
+| E4 | `cat` a file | one `fetchPartialContents`. Inode **and** negative FS id unchanged; `vfs_generationid` 0→2, `fp_content_status` 0→2, `metadata_is_evictable` 0→4; `recursive_dataless_count` −1 and `recursive_evictable_count` +1 at the file, its parent and the root |
+| E5 | `evictUbiquitousItem` | the exact reverse of E4, no extension call. `snapshot_version` +1 |
+| E6 | create file + dir | at +0.5 s: file `is_pending 12` (`fs_content_status 1`, `fs_updated_fields` all bits, `FS_item_jobs` type 26), dir `is_pending 11` (`2/4`, `jobs` type 1 side 1), parent `is_pending 2` (`jobs` type 3 side 1); `fp_id` NULL on both. At +1 s: at rest. `FP_snapshot.decoration_is_uploaded = 0` for the file until our debounced commit 30 s later. Then `is_pending 6` (`4/2`, `jobs` type 3 side 0) plus `FP_item_jobs` type 27 on root for under 0.5 s |
+| E7 | append | `modifyItem fields=129`, FS side under 0.3 s (not caught). `decoration_is_uploaded = 0` for the 30 s dirty window, then the same `is_pending 6` ingest as E6 |
+| E8 | chmod / touch -t / xattr on 60 files | `chmod 600` and `xattr -w user.e8` never reached the extension: only owner bits sync, and `user.*` fails `xattr_preserve_for_intent(SYNC)` (112), so FS and store legitimately differ there. `touch -t` → `modifyItem fields=192`, and the old mtime came back on disk (see "Found along the way") |
+| E9 | rename 30 files, move a dir | FS side: `is_pending 2`, `2/4`, `jobs` type 3 side 1. Then the FP echo `is_pending 6`. Under 0.3 s for 30 files |
+| E10 | delete 30 files + a non-empty dir | `FS_item_jobs` type 5 (files) / 6 (dir), each with an `FS_throttle` row (`retry_count 0`, `domain_wide_error 2`): a short hold, not a failure. Then `is_pending 2`, `0/4` with condition 512, `fs_deletion_status` 131 (files) / 134 / 163 (dir and its child); `jobs` type 4 side 1. Rows removed; 32 tombstones `(NULL, fp_id, anchor, NULL)` |
+| E11 | external snapshot + `--poll-now` | FP-side update `is_pending 6`, `4/2`; FP-side delete `is_pending 8`, `fp_deletion_status` 4 (dir) / 8 (file), `jobs` type 4 side 0. **New items under a still-dataless directory stay FP-only for good:** `fs_id` NULL, `is_pending 0`, `4/0`, FP condition 2, `fp_updated_fields` all bits. Parked, not work |
+| E12 | 0.15–1 s sampling through every commit (E6–E13) | `decoration_is_uploading` was never 1: our upload is a kopia snapshot, not a FileProvider upload. **`decoration_is_uploaded = 0` is our upload backlog** (dirty items), exactly |
+| E13 | 10,000 files in 20 dirs written in 1 s | FS side: `12` (`FS_item_jobs` 26) → `11`, either waiting on the parent (`0/4`, FS condition 2, up to 7,000) or scheduled (`2/4`, `jobs` type 1 side 1, up to 2,600 in flight); ~110 creates/s, 105 s total. `decoration_is_uploaded = 0` climbed to 10,001. The commit at +30 s quiet put all 10,021 rows at `is_pending 6` / `jobs` type 3 side 0, drained at ~700/s. Values 7 and 9 never appeared |
+| E14 | fault injection (Debug only, `faults.json`) | below |
+
+**E14, by fault:**
+
+- **(d) `fetchContents` → `serverUnreachable`:** `cat` failed with
+  ETIMEDOUT after two calls. `FP_throttle`: kind 0, item, job_type 26,
+  state 1→2, `retry_count 2`, `next_retry_date` +5 s,
+  `domain_wide_error 4`, the archived `-1004`. The row was still there
+  minutes later. **Throttle rows with `retry_count > 0` are the direct
+  "failing and retrying" detector.**
+- **(e) `syncAnchorExpired` from the working set's `enumerateChanges`:**
+  fileproviderd re-enumerates the working set and asks for changes again
+  with no backoff: **21,178 calls in 89 s.** Meanwhile our commit's
+  FP-side ingest was stuck; it went through right after the fault window
+  ended. In the database this shows only as `FP_item_jobs` type 5 on root
+  and trash with condition `2097152` (bit 21), reason `32768`, plus a
+  flapping `FP_throttle` (root, job 27). Those two job rows stayed after
+  the window. Our code never returns `syncAnchorExpired`. This fits the
+  2026-09-04 "stream reset pending, FP anchor 179" reading.
+- **(a) a stale content version:** `README.txt` materialized, then
+  changed externally and polled. `FP_snapshot.structural_version` took
+  the new size (86), but the pinned content version kept the old 67
+  bytes on disk. No job, no throttle, nothing pending. **Invisible to
+  every table; only the four-way comparison (W7.2) finds it.**
+- **(b) `item(for:)` → `noSuchItem` for live items:** never triggered.
+  fileproviderd calls `item(for:)` for root at startup and for items the
+  working set reports deleted (to confirm), not for live items in normal
+  use, even across an extension restart.
+- **(c), (f):** not done. They need fake store state (an orphan parent, a
+  signal for a nonexistent directory). Left for the W7 issue if they're
+  still wanted.
+
+The fault code is in `Extension.swift` (`enum Faults`, compiled to a no-op
+outside `#if DEBUG`), with hooks in `item(for:)`, `fetchContents`,
+`fetchPartialContents`, `Item.itemVersion` and the working set's
+`enumerateChanges`. Remove `faults.json` and run `make vm-fixture` after.
+
+### Decoded (27.2, db revision 202608311200)
+
+- **`is_pending`** (a value fileproviderd's code writes; no trigger
+  sets it):
+
+  | value | meaning |
+  |---|---|
+  | 0 | at rest, or parked (FP-only rows under a dataless directory) |
+  | 2 | FS change to send: rename, move, delete in progress, a parent whose children changed |
+  | 4 | FS-side delete of a directory, before it is scheduled |
+  | 6 | FP change to apply to disk: a new version after our commit or rebase |
+  | 8 | FP deletion to apply |
+  | 11 | new local item, `fp_id` NULL, waiting for its parent or scheduled |
+  | 12 | new local file whose content is being imported, before 11 |
+
+  7 and 9 (26.6.2) were not seen on 27.2. **Correction:** 2 is not
+  "mostly deletion"; it is any FS-side change.
+- **`fs/fp_scheduling_state`:** 4 idle; 2 scheduled (a `jobs` row
+  exists); 0 blocked, with the reason in `*_scheduling_state_conditions`:
+  2 = waiting for the parent, 512 = held by an `FS_throttle` row (delete
+  hold); 1 is rare (26.6.2: 517 rows), probably running. **Correction:**
+  the 26.6.2 buckets `(0,4)` = 854,817 and `(2,4)` = 819,219 were FS-side
+  work (waiting on the parent, and scheduled), not quiescence.
+- **`jobs.side`:** 1 = send an FS change to the extension; 0 = apply an FP
+  change to disk. `type`: 1 create, 3 modify, 4 delete.
+  `scheduling_state`: 0 queued, 1 running, 2 finishing.
+- **`FS_item_jobs.type`:** 26 import a new file, 8 new directory,
+  5 delete a file, 6 delete a directory. **`FP_item_jobs.type`:** 27 fetch
+  an item (root after a signal), 5 working-set enumeration, 6/7 FP-side
+  deletes, 36 and 3605 seen once each.
+- **Throttle rows:** `domain_wide_error` 1 = domain-wide error
+  (`-1000` at startup), 2 = delete hold (`retry_count 0`, normal),
+  4 = per-item error.
+- **`fp_content_status`:** 0 = dataless file / unenumerated dir,
+  2 = materialized file / enumerated dir. `fs_content_status`: 2 normally,
+  1 while a new local file is imported, NULL on FP-only rows.
+- **`*_deletion_status`:** FS 131 (file), 134 / 163 (directory and child),
+  in step with W6's bits (1 = deleting, 2 = recursive root, 32 = child).
+  FP side 4 (dir) / 8 (file).
+- **`*_updated_fields`:** all bits for a new item (FS 125344325582319,
+  FP 551955055460335). Single-property bits weren't caught: every change
+  finished within one 0.15–0.3 s sample.
+- **`FS_snapshot.id`:** inode for directories and symlinks, a negative
+  counter for regular files. It never changes on materialization, so join
+  files by `vfs_fileid`, not `id`.
+- **Recursive counts are exact:** guest E3–E5 at every level, and on the
+  host the root's `recursive_dataless_count` equals a direct count of
+  dataless rows in all 3 domains (347, 7, 30).
+  `recursive_evictable_count` tracks materialized files.
+  `metadata_is_evictable` is 4, not 1, for a materialized file.
+- **Tombstones:** FS-side ones (`last_change` set, no anchor) are
+  collected within seconds. FP-side ones (anchor set) stay: 32 after E10,
+  65 after E11–E13, still there at the end. They're notices for the
+  materialized-set enumerator, which nothing calls on our domain. Not
+  backlog, and they grow until the domain is removed (0 on the host's 3
+  domains).
+- Our item IDs are assigned anew on each attach, so experiments must join
+  within one capture.
+
+### W6. Schema notes
+
+Committed as `prompts/080-fileproviderd-schema-notes.md`: all 72
+triggers, the 9 partial indexes and the indexes that show a query shape,
+each implication tagged, and questions mapped to E1–E14. The ones that
+shaped the decoding above:
+- Most backlog columns (`is_pending`, scheduling, jobs, throttles) are
+  written by code, not triggers.
+- `reconciliation_pending_set`, a covering index, defines "pending" by
+  scheduling state, updated fields and deletion status, not by
+  `is_pending`.
+- Tombstones are created by triggers for every unbind or delete.
+- The recursive counts are trigger-maintained.
+
+Also: public `NSFileProviderManager.enumeratorForPendingItems()` may give
+the extension the same "pending set" through a supported API. Not tried.
+
+### W7. The tool (design; build it in its own issue)
+
+`gokopiafp/cmd/fpstate <domain-id|display-name>`, read-only, unsandboxed.
+Inputs per run:
+- one database clone (`fpdb.Locate`, clone wal+db, `quick_check`);
+- one `store.bbolt` clone;
+- one `fswalk` (`-summary` by default);
+- optionally `kopia snapshot list` for the source.
+
+SQLite through `/usr/bin/sqlite3 -readonly` on the clone. Refuse unless
+`history.db_revision` is 202608311200; `-force` overrides with a warning.
+
+1. **Backlog headline.** A row is "at rest" when `is_pending = 0`,
+   scheduling `4/4`, conditions `0/0`, deletion `0/0`, updated fields
+   `0/0` and both IDs are present. The headline counts the rest, in
+   buckets that don't overlap:
+   - **local → extension:** `fp_id IS NULL OR fs_scheduling_state != 4 OR
+     fs_deletion_status != 0 OR is_pending IN (2,4,11,12)`. Sub-buckets:
+     waiting on the parent (`fs_scheduling_state = 0 AND
+     fs_scheduling_state_conditions & 2`), scheduled
+     (`fs_scheduling_state IN (1,2)`), deleting (`fs_deletion_status != 0`).
+   - **ours, not yet committed:** `FP_snapshot WHERE NOT
+     decoration_is_uploaded AND id != 'NSFileProviderTrashContainerItemIdentifier'`;
+     cross-check against the store's dirty count.
+   - **extension → disk:** `fs_id IS NOT NULL AND (fp_scheduling_state != 4
+     OR fp_deletion_status != 0 OR is_pending IN (6,8))`.
+   - **retrying:** `FS_throttle`/`FP_throttle` rows with `retry_count > 0`,
+     listed with item, job type, error and next retry; plus the
+     anchor-expiry signature (`FP_item_jobs` type 5 with condition bit 21).
+   - **shown, not counted:** parked FP-only rows (`fs_id IS NULL AND
+     fp_scheduling_state = 0 AND fp_scheduling_state_conditions & 2`),
+     tombstones, `jobs` rows (already inside the buckets above).
+2. **Four-way consistency report.** For each store record, joined by item
+   ID to `FP_snapshot`/`reconciliation_table`, and through
+   `FS_snapshot.vfs_fileid` to the walk:
+   - store has it, `FP_snapshot` doesn't (never enumerated, or lost);
+   - `FP_snapshot` has it, the store doesn't;
+   - `FP_snapshot.content_version` ≠ what we would report now (the
+     store's `contentVersion` if set, else `base.obj`), and the same for
+     `structural_version`;
+   - a materialized file whose on-disk size ≠ the store's size (the E14(a)
+     case);
+   - `FS_snapshot.metadata_is_dataless` ≠ the walk's `SF_DATALESS`.
+
+   Compare only properties that sync: the owner's mode bits, and xattrs
+   passing `xattr_preserve_for_intent(SYNC)`. Counts plus up to 10 example
+   paths each.
+3. **Materialization census.** From the root `FS_snapshot` row
+   (`recursive_dataless_count`, `recursive_evictable_count +
+   recursive_non_evictable_count`), checked against the `fswalk` census.
+   Unenumerated directories are counted as one item each, with no
+   contents.
+
+backlogserver keeps its chart but plots these buckets instead of raw
+`is_pending` values.
+
+### W8. Host, read-only
+
+The host runs 27.2 (26B123) with database revision 202608311200, the same
+as the guest. Its `.schema` is identical to the committed capture. W1's
+mapping held for all 3 domains. Headline: all three at rest, 0 in every
+bucket (bins 357 rows, debugexercise 10, moviez 45), no tombstones, no
+throttle rows. Nothing was written or signalled: clones in the scratchpad
+only.
+
+### W9. The 2026-11-03 proposal, mapped
+
+- macOS 27 re-verification: done (W8).
+- DB → domain: W1 (spec; backlogserver change goes with W7).
+- Headline metric: W7.1.
+- Still to do from that list:
+  - update `prompts/skills-reconciliation-monitoring.md` once `fpstate`
+    exists;
+  - persisting backlogserver samples (optional);
+  - the Spotlight lead stays with 081.
+
+### Found along the way (file separately)
+
+1. **`touch -t` on a mount is reverted.** `modifyItem` gets
+   `fields=192` (creation and modification date) without contents, and
+   applies `modTime` only together with new contents
+   (`Extension.swift`, `args.modTime` inside the `.contents` branch). It
+   returns the old date and fileproviderd writes it back to disk.
+2. **An anchor-expired working set is a tight loop** (E14(e), 240
+   calls/s). We never return `syncAnchorExpired` today. Keep it that way,
+   or add our own backoff if we ever do.
 
 ## fileproviderd database reference (as known on 2026-11-09)
 
@@ -441,29 +726,30 @@ speculative downloads by extent [inferred]. Empty on the guest.
 
 ### Holes, in the order they block the tool
 
-1. What "backlog" is in table terms: which of `is_pending` values,
-   non-empty job tables, throttle rows and tombstones mean outstanding
-   work, and whether they overlap (double counting). E6–E13.
-2. Whether `recursive_dataless_count` and the other `recursive_*` counts
-   are kept exact (they would make the materialization census a single
-   query). E3–E5.
-3. Negative `FS_snapshot.id` for dataless files, and what happens to it on
-   materialization. E3–E4.
-4. `fs/fp_content_status`, `*_scheduling_state` and `is_pending` value
-   tables (only fragments known). E4–E13.
-5. `*_updated_fields` bit layout (private, not `NSFileProviderItemFields`).
-   E7–E9.
-6. Who adds capability bits 6 and 29 in `decoration_capabilities`, and
-   whether they matter to us. E5, E8.
-7. `donation_status`, `speculative_fulfilled` bit 1 (2), and their tie to
-   081's Spotlight load.
-8. `Purgatory/` and stale instance directories; the host's mapping. W1,
-   W8.
-9. Whether anything here changed between 26.6.2 and 27.2 at the column
-   level (that capture is gone; the host is now 27, so W8 settles it for
-   the host).
-10. ~~`store.bbolt` access while live (122, W2)~~. Resolved 2026-11-09:
-    clone with `cp -c`, see W2.
+Updated 2026-11-09 after W1–W9 (see "Results" above; that section
+supersedes this reference where they differ, e.g. `is_pending` 2,
+`jobs.side`, negative `FS_snapshot.id`).
+
+1. ~~What "backlog" is in table terms~~. Resolved: the W7.1 buckets.
+2. ~~Whether the `recursive_*` counts are exact~~. Yes (E3–E5, W8).
+3. ~~Negative `FS_snapshot.id`~~. Regular files get a negative counter
+   that survives materialization; join by `vfs_fileid`.
+4. `is_pending` 7 and 9, and scheduling state 1, not seen on 27.2.
+   Decoded otherwise.
+5. `*_updated_fields` single-property bits: open (changes finish inside a
+   0.15 s sample). The headline doesn't need them.
+6. Capability bits 6 and 29 in `decoration_capabilities`: open, no effect
+   seen.
+7. `donation_status`, `speculative_fulfilled` and 081: open (W6 says
+   neither is backlog).
+8. ~~`Purgatory/` and stale instance directories~~. Instance
+   directories go with their domain; `Purgatory/` is empty on both
+   machines.
+9. ~~26.6.2 vs 27.2~~. Moot: host and guest are both 27.2, with the same
+   schema.
+10. ~~`store.bbolt` access while live~~. `cp -c`, see W2.
+11. New: FP-side tombstones (with an anchor) are never collected on our
+    domains. Harmless so far; watch the count in `fpstate`.
 
 ## Summary of existing text (2026-11-03)
 
