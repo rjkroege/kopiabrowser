@@ -83,16 +83,29 @@ UUID=`. Result: a small Go function `fpdb.Locate(domainID) (path, error)`
 specified here, used by W7 and by backlogserver instead of its newest-WAL
 guess.
 
-**W2. Settle how to read `store.bbolt` while the domain is live (blocked on
-122).** Since 124 the sessions live in KopiaWriter, which holds the bolt
-file lock for the domain's lifetime; a read-only open with `Timeout`
-fails, and an open without one hangs. Options to decide between: (a) a
-writer RPC that streams a consistent copy (`tx.WriteTo`) or answers the
-specific queries W7 needs; (b) copy the file and open the copy (can be
-torn mid-write; only acceptable if bolt's meta-page checks reject a torn
-copy reliably, which needs a test); (c) only read a quiesced domain
-(writer stopped). Recommendation: (a). 122's own task (what kvdump does
-today) is the first step.
+**W2. Read `store.bbolt` while the domain is live: clone it (decided
+2026-11-09, 122).** Since 124 the sessions live in KopiaWriter, which
+holds the bolt file lock for the domain's lifetime (for r/w, r/o and
+pinned domains whenever the writer is reachable). A read-only open with
+`Timeout` fails after the timeout, and one without it hangs. 122 measured
+this: kvdump exits 1 with `timeout` after 3 s and the domain is
+undisturbed.
+
+**Sufficient: clone with `cp -c` (clonefile(2)) and open the clone.**
+The four-state tool takes each store probe as `cp -c
+…/domains/<id>/store/store.bbolt <scratch>/store-<ts>.bbolt` (or calls
+`clonefile(2)` directly) onto the same APFS volume, then opens the clone
+read-only with `bolt.Options.Timeout` set. clonefile is atomic ("expected
+to be atomic", its man page). So the clone is the file at one instant: at
+worst mid-commit, and then bbolt falls back to the previous commit
+through the meta checksum. 406 clones taken under write load all passed
+`tx.Check` (122). This replaces the earlier options. No writer RPC
+(`Tx.WriteTo`) is needed, and quiescing the writer isn't either. Don't
+use a plain `cp` (byte copy): it reads the meta pages first, so a copy
+spanning two or more commits can pair the old meta with reused data pages
+undetectably. Check that the scratch path is on the same volume as the
+App Group container (`/tmp` is), or `cp -c` silently falls back to a byte
+copy.
 
 **W3. A non-materializing walk of the FS tree.** Your item "walk the
 mounted (sub)domain trees and count the not-sparse files (without
@@ -449,8 +462,8 @@ speculative downloads by extent [inferred]. Empty on the guest.
 9. Whether anything here changed between 26.6.2 and 27.2 at the column
    level (that capture is gone; the host is now 27, so W8 settles it for
    the host).
-10. `store.bbolt` access while live (122, W2) — blocks the four-way
-    report, not the FPD-only parts.
+10. ~~`store.bbolt` access while live (122, W2)~~. Resolved 2026-11-09:
+    clone with `cp -c`, see W2.
 
 ## Summary of existing text (2026-11-03)
 
