@@ -5,9 +5,69 @@ status: backlog
 priority: high
 type: research
 created: 2026-11-03
-updated: 2026-11-08
+updated: 2026-11-09
 tags: [fileprovider, consistency, invariants, enumeration, working-set, sync-anchor, item-version, testing, debugexercise, audit]
 ---
+
+## Restart notes (2026-11-09)
+
+**Branch:** `120-fp-consistency`, cut from main at 296f3389 (145 merged,
+not pushed). Nothing on it yet but these notes.
+
+**State:** not started. Nothing of the Task below has been done. "Findings"
+is empty, and neither `tools/fp120-scenario.sh` nor `gokopiafp/cmd/fpaudit`
+exists. Between 11-03 and now the issue only had doc edits.
+
+**What changed since this was written (read before trusting the text below):**
+- **The live store is readable.** [[122-kvdump-against-live-store-empirical-check]]:
+  `cp -c` clone, then a bolt read-only open with `Options.Timeout`. Z step 2
+  is unblocked without the "Audit Subtree" action, though the action is still
+  the preferred source because it uses the extension's own `makeItem`.
+- **Z step 3(d) is solved, and more.** [[145-fpstate-reconciliation-backlog-tool]]
+  built `gokopiafp/fpdb`. `fpdb.Locate` finds the domain's database by the
+  xattr `com.apple.file-provider-domain-id`, so the "which `<uuid>`" problem
+  is gone. `fpdb.Clone` copies wal then db, so we never open fileproviderd's
+  own files. `cmd/fpstate <domain>` already runs a four-way comparison:
+  store ↔ `FP_snapshot` (versions parsed field by field) ↔ `FS_snapshot` ↔
+  the disk walk (`gokopiafp/fswalk`, dataless-safe). It exits 4 on a
+  mismatch. **Build `fpaudit` on fpdb/fpstate's `consistency.go`**, adding
+  the expected-state table and the kopia snapshot leg. Don't write a
+  parallel joiner.
+- **Known fpstate findings that Z will hit:**
+  - `FP_snapshot` keeps directories' old version, size and mtime after every
+    commit and every external poll. fpstate reports this as info-only
+    `dir-version`. Decide under F/E whether it's a contract problem: we
+    don't signal parents, or fileproviderd doesn't refetch them.
+  - `.DS_Store` has no `FS_snapshot` row.
+- **Candidates already fixed or filed:**
+  - 121 item 9 (r/o mutations → `noSuchItem`) was fixed by 135.
+  - [[143-touch-t-mtime-reverted-on-mount]] is the confirmed form of
+    candidate 3 (`touch -m` not stored but answered as accepted, I).
+  - [[144-sync-anchor-expired-tight-loop]] is relevant to C/E: what
+    `.syncAnchorExpired` does to fileproviderd.
+  - Record all three under Findings.
+- **The inventory has drifted.** 130–145 merged since 11-03. In particular,
+  KopiaWriter now holds the store (sessions run there whenever the writer
+  is reachable), 135 changed the r/o capability handling, and 137/139
+  changed caching and package materialization. Re-check the inventory
+  against the code first; the acceptance criteria require it.
+- **The host and guest are both macOS 27** (guest 27.2). The Notes below
+  say guest 26.6.2, which is stale. Re-verify older fileproviderd claims.
+
+**Where to start:**
+1. Re-check the payload inventory against the current `Item.swift`,
+   `Extension.swift`, enumerators and `gokopiafp/session`.
+2. A, then E: Go tests in `gokopiafp/session`, which already has
+   `ops_test.go`, `coldstart_test.go`, `metadata_test.go` and so on to
+   extend. One issue per confirmed bug, linked from 121 if it's one of
+   121's items.
+3. Z only with the user's go-ahead. Guest-first, with faults and
+   destructive work on a `KopiaTest` domain or the VM (`runbook.md` §10,
+   `tools/vm/README.md`). Never `--add-test-domain` on the host.
+
+**Rules:** the full runbook §10 gate on this branch's build before merging.
+Commit or push only when asked. Never `find`/`ls` on a mount. Never open
+fileproviderd's database files directly; use `fpdb.Clone`.
 
 ## Goal
 
