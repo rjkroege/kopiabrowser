@@ -247,12 +247,34 @@ public enum RepositoryStore {
 
     /// The connection plus this device's in-memory config, ready for an FFI call;
     /// nil when no repository is attached (or the Keychain cannot be read). Also
-    /// makes sure kopia's cache directory exists.
+    /// makes sure kopia's cache directory exists and holds no old flat-layout
+    /// cache. The Go side opens kopia on a folder under it named after the
+    /// repository's unique ID (prompts/137, gokopiafp/repocache.go).
     public static func openSpec() -> RepositoryOpenSpec? {
         guard case .found(let c) = load(), let cache = Shared.kopiaCacheDirectory else { return nil }
 
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        removeLegacyFlatCache(in: cache)
         return RepositoryOpenSpec(config: c.inMemoryConfig(cacheDirectory: cache.path), password: c.password)
+    }
+
+    /// Whether `name` is a per-repository cache folder name: the hex of kopia's
+    /// 32-byte repository unique ID (gokopiafp isRepoCacheDirName).
+    static func isRepoCacheFolderName(_ name: String) -> Bool {
+        name.count == 64 && name.allSatisfy(\.isHexDigit)
+    }
+
+    /// Removes everything in kopia's base cache directory that is not a
+    /// per-repository folder: the flat layout earlier builds wrote, which may be
+    /// another repository's blobs (prompts/137). The directory is ours alone, so
+    /// nothing else lives there. A no-op once the old layout is gone.
+    static func removeLegacyFlatCache(in base: URL) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: base.path) else { return }
+
+        for name in names where !isRepoCacheFolderName(name) {
+            try? fm.removeItem(at: base.appendingPathComponent(name))
+        }
     }
 
     /// Turn iCloud Keychain sync of the repository on or off and re-store the item
@@ -270,7 +292,7 @@ public enum RepositoryStore {
     }
 
     /// Wipes the repository connection from this Mac: the Keychain record and kopia's
-    /// cache directory (cached blobs). Deleting a synchronizable item also deletes it
+    /// cache directory (cached blobs, every repository's folder). Deleting a synchronizable item also deletes it
     /// on the user's other Macs. Used by `--reset-repository`.
     public static func wipeAll() {
         storage.remove()

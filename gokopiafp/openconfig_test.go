@@ -5,7 +5,10 @@ package gokopiafp
 
 import (
 	"context"
+	"encoding/hex"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kopia/kopia/repo"
@@ -91,4 +94,88 @@ func TestOpenRepositoryFromConfigRejectsBadInput(t *testing.T) {
 		t.Fatal("relative cache directory accepted without a config file")
 	}
 
+}
+
+// prompts/137: the configured cache directory is a base; kopia gets a folder
+// named after the repository's unique ID. A recreated repository at the same
+// location used to read the old one's cached format/index blobs and fail with
+// "decrypt blob". Here a bogus format blob sits where the old flat layout
+// would have kept it (kopia trusts a cached one for 15 minutes), plus another
+// repository's folder, which must be removed, and an unrelated folder, which
+// must be left alone.
+func TestOpenRepositoryFromConfigUsesPerRepositoryCache(t *testing.T) {
+	if _, err := os.Stat(testRepoDir + "/.complete"); err != nil {
+		t.Skipf("test repository not present; run tools/mkrepo.sh first (%v)", err)
+	}
+
+	ctx := context.Background()
+
+	lc, err := repo.LoadConfigFromFile(testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := t.TempDir()
+	lc.Caching = lc.Caching.CloneOrDefault()
+	lc.Caching.CacheDirectory = base
+
+	bogus := []byte(`{"tool":"x","uniqueID":"AAAA","keyAlgo":"scrypt-65536-8-1","encryption":"AES256_GCM","encryptedBlockFormat":"AAAA"}`)
+	if err := os.WriteFile(filepath.Join(base, "kopia.repository"), bogus, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	other := filepath.Join(base, strings.Repeat("ab", 32))
+	unrelated := filepath.Join(base, "not-a-repository")
+
+	for _, d := range []string{other, unrelated} {
+		if err := os.MkdirAll(filepath.Join(d, "indexes"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r, err := OpenRepositoryFromConfig(ctx, lc, testPassword)
+	if err != nil {
+		t.Fatalf("OpenRepositoryFromConfig: %v", err)
+	}
+	defer r.Close(ctx) //nolint:errcheck
+
+	if lc.Caching.CacheDirectory != base {
+		t.Fatalf("caller's config changed: %q", lc.Caching.CacheDirectory)
+	}
+
+	if _, err := r.ListSnapshotManifests(ctx, testSource); err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := r.UniqueID()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mine := filepath.Join(base, hex.EncodeToString(id))
+	if _, err := os.Stat(filepath.Join(mine, "kopia.repository")); err != nil {
+		t.Fatalf("format blob not cached in the per-repository folder: %v", err)
+	}
+
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("another repository's cache folder survived: %v", err)
+	}
+
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatalf("unrelated folder removed: %v", err)
+	}
+}
+
+func TestIsRepoCacheDirName(t *testing.T) {
+	for name, want := range map[string]bool{
+		strings.Repeat("0f", 32): true,
+		strings.Repeat("0f", 16): false,
+		strings.Repeat("zz", 32): false,
+		"indexes":                false,
+		"":                       false,
+	} {
+		if got := isRepoCacheDirName(name); got != want {
+			t.Errorf("isRepoCacheDirName(%q) = %v, want %v", name, got, want)
+		}
+	}
 }

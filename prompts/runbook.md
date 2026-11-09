@@ -265,7 +265,10 @@ ones a prior Release process created. As above, verify with
 ```
 $CONTAINER/
   kopia/config              # legacy, no longer written (see §8.1)
-  kopia/cache/              # kopia content/metadata cache
+  kopia/cache/<hex repo ID>/  # kopia content/metadata cache, one folder per
+                            # repository unique ID (prompts/137: a recreated or
+                            # different repository never reads another's blobs;
+                            # other repositories' folders are pruned on open)
                             # (no config file and no credentials/ directory since prompts/095:
                             # the repository connection lives only in the Keychain, §8.1;
                             # kopia/cache/ is just cached blobs)

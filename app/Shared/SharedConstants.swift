@@ -150,6 +150,9 @@ public enum Shared {
     /// container. It is the one on-disk piece of the connection that remains; it
     /// holds cached repository blobs, never credentials (prompts/095, 096). There is
     /// no kopia config file: the repository connection lives only in the Keychain.
+    /// It is a base: kopia's cache for a repository is `<this>/<hex unique ID>`,
+    /// so a recreated or different repository never reads another's cached blobs
+    /// (prompts/137, gokopiafp/repocache.go).
     public static var kopiaCacheDirectory: URL? {
         containerRoot?
             .appendingPathComponent("kopia", isDirectory: true)

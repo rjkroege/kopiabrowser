@@ -1,7 +1,7 @@
 ---
 id: 137
 title: "test-swift.sh --fixture rebuilds the test repo but keeps the guest's old test kopia cache: decrypt-blob failures"
-status: backlog
+status: done
 priority: low
 type: bug
 created: 2026-11-08
@@ -10,9 +10,41 @@ tags: [vm, tooling, tests, cache]
 related: [123, 135]
 ---
 
-## Restart notes (2026-11-09)
+## Implemented (2026-11-09): option 2, per-repository cache folders
 
-Start here.
+Branch `137-per-repo-kopia-cache`, merged to main. The user chose the
+sturdier fix. **Closed 2026-11-09**: acceptance passed (`make vm-fixture`
+twice, then `make vm-test-swift ARGS=--fixture`: ext 172 tests / app 91
+tests, 0 failures, no decrypt errors, no manual cleanup), plus the full gate
+(`make test`, `vm-ui-smoke`, `vm-package-roundtrip`, `vm-fixture`; e2e live
+phases not run, no guest wrapper yet, prompts/141). The workaround below is
+obsolete: the gate has no manual step any more.
+
+- `gokopiafp/repocache.go`, called from `OpenRepositoryFromConfig` (every
+  in-memory open: app, Provider, KopiaWriter, xctest): reads the format
+  blob `kopia.repository` fresh from storage (the unique ID is stored in
+  the clear, no password needed), and opens kopia on
+  `<cacheDirectory>/<hex uniqueID>`. Sibling folders shaped like another
+  repository's ID (64 hex chars) are removed; nothing else in the base is
+  touched by Go. Missing format blob → `repo.ErrRepositoryNotInitialized`
+  (same `repo-not-found` code as before).
+- Cost: one extra small GET of `kopia.repository` per open.
+- `RepositoryStore.openSpec` removes everything in
+  `Shared.kopiaCacheDirectory` that isn't a per-repository folder: the
+  flat layout earlier builds wrote (a one-time migration; the directory
+  is ours alone).
+- Root cause, confirmed by test: kopia trusts a cached `kopia.repository`
+  for 15 minutes (`FormatBlobCacheDuration`), so a recreated repo at the
+  same path was opened with the old repo's keys.
+  `TestOpenRepositoryFromConfigUsesPerRepositoryCache` plants a bogus
+  cached format blob in the flat layout; without the fix the open fails.
+- The app-side question (connect to a recreated/different repository
+  without `--reset-repository`) is covered by the same change: the new
+  repository gets its own folder.
+- Config-file opens (`OpenRepository`, CLI tools, legacy `repo.Connect`)
+  are unchanged: kopia's own Connect already picks a per-config cache.
+
+## Restart notes (2026-11-09, before implementation; historical)
 
 **State:** not started. It is now the one manual step in the merge gate
 (runbook §10): every `make vm-test-swift` after a fixture rebuild needs the

@@ -8,6 +8,7 @@ package gokopiafp
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -73,9 +74,21 @@ func OpenRepository(ctx context.Context, configPath, password string) (*Repo, er
 // only in memory (prompts/096): no config file is read or written, so the
 // storage credentials never touch disk. lc carries `storage` and `caching`
 // (its cache directory must be absolute); client options default per device.
+// The cache directory is a base: kopia gets a folder under it named after the
+// repository's unique ID, and other repositories' folders are removed (see
+// withRepoCacheDir, prompts/137).
 func OpenRepositoryFromConfig(ctx context.Context, lc *repo.LocalConfig, password string) (*Repo, error) {
 	if lc == nil || lc.Storage == nil {
 		return nil, errors.New("in-memory config needs a storage section")
+	}
+
+	if lc.Caching != nil && lc.Caching.CacheDirectory != "" && !filepath.IsAbs(lc.Caching.CacheDirectory) {
+		return nil, errors.New("cache directory must be absolute when there is no config file")
+	}
+
+	lc, err := withRepoCacheDir(ctx, lc)
+	if err != nil {
+		return nil, errors.Wrap(err, "opening repository (cache)")
 	}
 
 	read, err := repo.OpenWithLocalConfig(ctx, lc, password, &repo.Options{})

@@ -192,3 +192,29 @@ final class RepositoryRewriteTests: XCTestCase {
     }
 }
 
+// prompts/137: kopia caches per repository under <base>/<hex unique ID>; the
+// flat layout earlier builds wrote directly in <base> is removed on open.
+final class RepositoryCacheLayoutTests: XCTestCase {
+    func testRepoCacheFolderNames() {
+        XCTAssertTrue(RepositoryStore.isRepoCacheFolderName(String(repeating: "0f", count: 32)))
+        XCTAssertFalse(RepositoryStore.isRepoCacheFolderName(String(repeating: "0f", count: 16)))
+        XCTAssertFalse(RepositoryStore.isRepoCacheFolderName(String(repeating: "zz", count: 32)))
+        XCTAssertFalse(RepositoryStore.isRepoCacheFolderName("indexes"))
+    }
+
+    func testRemoveLegacyFlatCacheKeepsOnlyPerRepositoryFolders() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("legacy-cache-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+
+        let repoFolder = base.appendingPathComponent(String(repeating: "ab", count: 32))
+        try fm.createDirectory(at: repoFolder.appendingPathComponent("indexes"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: base.appendingPathComponent("contents"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: base.appendingPathComponent("kopia.repository"))
+
+        RepositoryStore.removeLegacyFlatCache(in: base)
+
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: base.path), [repoFolder.lastPathComponent])
+        XCTAssertTrue(fm.fileExists(atPath: repoFolder.appendingPathComponent("indexes").path))
+    }
+}
