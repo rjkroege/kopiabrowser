@@ -1,13 +1,23 @@
 ---
 id: 045
 title: "Audit harness: cross-check store.bbolt against FileProvider's own materialized item tree, not just the repository"
-status: backlog
+status: superseded
 priority: high
 type: tooling
 created: 2026-08-15
 updated: 2026-11-08
 tags: [audit, childaudit, fileproviderctl, staleness]
 ---
+
+## Closed (2026-11-08): superseded by 120
+
+The user's call: 120 sub-prompt Z's in-extension "Audit Subtree" action
+(`enumeratorForMaterializedItems` / `enumeratorForPendingItems`, same `Item`
+mapping fileproviderd gets) is more useful than the standalone sqlite tool
+and covers this issue's check. Nothing here was built. The restart notes
+below stay as reference. Their verified finding (fileproviderd's
+`FP_snapshot` table is keyed by our store IDs with real names) is carried
+into 120 Z as an optional cross-check source.
 
 ## Restart notes (2026-11-08)
 

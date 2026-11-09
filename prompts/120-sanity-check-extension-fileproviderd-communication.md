@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: research
 created: 2026-11-03
-updated: 2026-11-03
+updated: 2026-11-08
 tags: [fileprovider, consistency, invariants, enumeration, working-set, sync-anchor, item-version, testing, debugexercise, audit]
 ---
 
@@ -668,6 +668,14 @@ written **before** acting.
      `SF_DATALESS` with `stat -f %Xf` first, the posture of
      `cmd/linkaudit`. Plus `fileproviderctl check -a "$T" -v -P` (FPCK,
      used in 116).
+   - (d) optional, read-only: fileproviderd's own db, on a `cp` of
+     `~/Library/Application Support/FileProvider/<uuid>/database/db`
+     (+ `-wal`, `-shm`). Its `FP_snapshot` table is keyed by our store
+     IDs, with real filenames (`id`, `parent_id`, `filename`,
+     `metadata_kind`, `metadata_is_dataless`; root is
+     `NSFileProviderRootContainerItemIdentifier`). Verified on the VM
+     2026-11-08 (045's restart notes). Proving which `<uuid>` is our
+     domain is unsolved; compare root children before trusting it.
 4. **Repository view**: after a SnapshotNow, `/usr/local/bin/kopia ls -l`
    of the slice path in the newest `/a` manifest (read-only; the Keychain
    connection rules in `runbook.md` §8.1 apply to the CLI's own config).
