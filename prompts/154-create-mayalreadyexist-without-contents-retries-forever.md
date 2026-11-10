@@ -28,6 +28,8 @@ header-conformant answer, never a retry-forever `.serverUnreachable`.
 - Code: `app/KopiaExtension/Extension.swift` `createItem`, the Go create
   path (`os.Open("")`).
 
+- **User decision (2026-11-10, [[164-fp120-decisions-and-followup-fixes]] #6):** yes to .mayAlreadyExist matching, cheapest first: same parent, name and type; for a file, also size and mtime (to the second) against a clean record; a directory by name and type. No match and no contents: return a nil item. No content hashing.
+
 ## Task
 
 1. Write a failing test: a file template with `.mayAlreadyExist` and a nil

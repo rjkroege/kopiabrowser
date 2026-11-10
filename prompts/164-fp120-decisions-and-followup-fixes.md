@@ -31,12 +31,11 @@ tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
 2. **The base branch is main** after step 0. Record its hash here under
    "Progress".
 3. **What can be fixed.**
-   - Work only on decisions marked **Decided**.
-   - Four decisions are still **Awaiting the user**: 3, 6, 8 and 23. They
-     now carry the explanations the user asked for. Ask about all four in
-     one batched question before starting groups A, C or F. Don't guess.
-   - Everything else is decided. Issues with no decision, 152, 155, 157 and
-     159, can start right away.
+   - All 26 decisions are decided (2026-11-10). Every group can start,
+     subject only to the "Runs after" order below.
+   - Do exactly what each decision says. If an agent finds that a decision
+     doesn't fit the code or the header, it stops and reports, and the
+     coordinator asks the user. Don't improvise.
 4. **One sub-agent per work group**, from the table in "Work groups":
    - use `Agent` with `isolation: "worktree"`;
    - run at most 3 at once. The VM is the bottleneck.
@@ -110,9 +109,8 @@ tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
 
 ## Decisions
 
-Each decision has a status: **Decided** (the user's answer, quoted) or
-**Awaiting the user** (an explanation follows, then Claude's
-recommendation). The full proposals are in the issue named.
+Every decision is now **Decided** (the user's answer, quoted). Where the
+user asked a question, the explanation it was decided on follows. The full proposals are in the issue named.
 
 ### Working-set feed (147)
 
@@ -121,7 +119,8 @@ recommendation). The full proposals are in the issue named.
 2. **Batching experiment, then paging with `moreComing`.** → 161.
    **Decided: yes** ("yes. do that.").
 3. **When should KopiaWriter close a session, once `invalidate` no longer
-   does?** (156) **Awaiting the user.**
+   does?** (156) **Decided: yes** ("close in the way that you describe").
+   The explanation and recommendation it was decided on:
    - *Background.* KopiaWriter is the background helper that keeps a r/w
      domain's session open: the store, the repository connection, and the
      30 s commit timer. Today, every time fileproviderd stops an idle
@@ -148,7 +147,6 @@ recommendation). The full proposals are in the issue named.
      (after 160 has saved the pending sets). Also close a session that has
      had no Provider attached and nothing pending for 30 minutes. The next
      Provider simply opens it fresh, which costs one open (a few seconds).
-   - Your decision:
 4. **Measure W2/W3 on the host for a day** (162, after the guest check).
    **Decided: yes.**
 
@@ -157,8 +155,7 @@ recommendation). The full proposals are in the issue named.
 5. **`stillPendingFields` for fields we don't store.** Store mtime on its
    own (143), never return a partial pending set, and check `fields=192`
    on the guest after 143. **Decided: yes.**
-6. **`.mayAlreadyExist` matching.** (154 waits on this.) **Awaiting the
-   user.**
+6. **`.mayAlreadyExist` matching.** (154 waits on this.) **Decided: yes.**
    - *What it is.* An option fileproviderd sets on a `createItem` call. It
      is a request to us, not a reply: "here is an item I found on disk; it
      may be one you already have. If so, tell me which one."
@@ -186,7 +183,6 @@ recommendation). The full proposals are in the issue named.
      - with no match and no contents (dataless on disk), return a nil item,
        as the header says, which fixes 154. No content hashing for now.
    - *Rec:* yes.
-   - Your decision:
 7. **`.deletionConflicted`: keep giving the re-created item a new ID.**
    **Decided: yes** ("never re-use IDs").
    - *Your question: do we use the kopia object ID as the item ID?* No.
@@ -205,7 +201,7 @@ recommendation). The full proposals are in the issue named.
      So "never reuse IDs" applies to item IDs only, and that's what
      decision 7 keeps.
 8. **`baseVersion`: answer `.deletionRejected` for a stale delete.**
-   **Awaiting the user.**
+   **Decided: yes.**
    - *Your question: is this an unfixable rebase issue?* No. It's fixable,
      and the fix is the proposal. The scenario:
      - another Mac commits a new version of `report.txt`. Our session
@@ -224,7 +220,6 @@ recommendation). The full proposals are in the issue named.
    - It's narrow: only a delete that races a remote update, on a file that
      wasn't edited locally. Modify keeps last-writer-wins (design Q8).
    - *Rec:* yes.
-   - Your decision:
 
 ### Fetch (149, 163)
 
@@ -271,7 +266,7 @@ recommendation). The full proposals are in the issue named.
 
 ### Bug fix that needs a choice
 
-23. **How to fix 158 (the name swap).** **Awaiting the user.**
+23. **How to fix 158 (the name swap).** **Decided: approach (a).**
     - *"The agent"* means the sub-agent that will work on 158 (group C).
     - *The problem.* `mv A tmp; mv B A; mv tmp B` swaps two files' names.
       fileproviderd coalesces the three moves and sends us one rename at a
@@ -302,7 +297,6 @@ recommendation). The full proposals are in the issue named.
       rename never comes (for example, it was really deleted). At the next
       commit, report it to fileproviderd under its temporary name rather
       than losing it, and log it at `.error`.
-    - Your decision:
 
 ### Branch and cleanup
 
@@ -325,11 +319,11 @@ recommendation). The full proposals are in the issue named.
 |---|---|---|---|---|
 | [[152-item-get-on-closing-session-answers-not-found]] | high | bug | An op on a closing session answers `not-found`, so fileproviderd deletes the item's disk copy | — |
 | [[153-store-rename-accepts-cycle-and-bad-parent]] | medium | bug | `Store.Rename` accepts a move into the item's own descendant, or under a tombstone or file. Also: deleting root answers `op-failed`; ancestor walks can loop | — |
-| [[154-create-mayalreadyexist-without-contents-retries-forever]] | medium | bug | A reimport create with no contents opens `""` and is retried forever | 6 (awaiting) |
+| [[154-create-mayalreadyexist-without-contents-retries-forever]] | medium | bug | A reimport create with no contents opens `""` and is retried forever | 6 (yes) |
 | [[155-rebase-forgets-uncommitted-moves]] | high | bug | A rebase drops or swaps an uncommitted move/rename (data loss) | — |
-| [[156-invalidate-closes-writer-session]] | high | bug | A graceful Provider exit closes the writer session, dropping the feed | 3 (awaiting) |
+| [[156-invalidate-closes-writer-session]] | high | bug | A graceful Provider exit closes the writer session, dropping the feed | 3 (yes) |
 | [[157-package-rebase-keeps-pkg-generation]] | medium | bug | A package changed by a rebase keeps its old `pkg:<gen>` | 12 (yes) |
-| [[158-name-swap-via-temp-deadlocks-renames]] | high | bug | Swapping two names via a temp name retries forever; store keeps old names | 23 (awaiting) |
+| [[158-name-swap-via-temp-deadlocks-renames]] | high | bug | Swapping two names via a temp name retries forever; store keeps old names | 23 (yes, a) |
 | [[159-tagdata-stored-in-archive-encoding]] | medium | bug | Finder tags are stored in fileproviderd's archive encoding, not Finder's | — |
 | [[160-persist-pending-working-set-changes-on-close]] | high | feature | 147 stage 1: persist pending changes on close; fixes W1, W1b, W4 | 1 (yes) |
 | [[161-page-working-set-feed-by-suggested-batch-size]] | medium | research | 20,100-file experiment, then page the feed with `moreComing` | 2 (yes) |
@@ -340,24 +334,24 @@ recommendation). The full proposals are in the issue named.
 ## Work groups (one sub-agent each)
 
 Groups that share files run one after another. The order respects
-dependencies, and an awaiting decision blocks only its own group.
+dependencies, and no group is blocked on a decision.
 
-| Group | Issues / decisions | Main files | Runs after | Blocked on |
-|---|---|---|---|---|
-| A | 156 + 160 (+3) | `session.go` close/adopt, `Extension.swift` invalidate, `Writer/main.swift` | — | 3 |
-| B | 155, then 157 (+12) | `rebase.go`, fpstate/fpaudit (12) | — | — |
-| C | 153 + 158 (+23) | `store.go` Rename, `ops.go` modify | — | 23 |
-| D | 159 | Swift `Item`/`Extension` tagData, `metadata` | — | — |
-| E | 152 | `session.go` in-flight/getLocked, ops not-found paths | A | — |
-| F | 154 (+6, 5, 7, 8) | `ops.go` create/delete, `store.go` | C | 6, 8 |
-| G | 161 | feed drain, `Enumerator.swift` | A | — |
-| H | 162 | log lines, counting script | A, G | — |
-| I | 163 research (+9, 10, 11, 15) | Swift fetch path (9, 11) | — | — |
-| J | small decided items: 14, 16–22 (13 is no) | various; split in two if long (Go: 14, 16, 17, 20, 21; Swift and guest: 18, 19, 22) | B, C | — |
+| Group | Issues / decisions | Main files | Runs after |
+|---|---|---|---|
+| A | 156 + 160 (+3) | `session.go` close/adopt, `Extension.swift` invalidate, `Writer/main.swift` | — |
+| B | 155, then 157 (+12) | `rebase.go`, fpstate/fpaudit (12) | — |
+| C | 153 + 158 (+23) | `store.go` Rename, `ops.go` modify | — |
+| D | 159 | Swift `Item`/`Extension` tagData, `metadata` | — |
+| E | 152 | `session.go` in-flight/getLocked, ops not-found paths | A |
+| F | 154 (+6, 5, 7, 8) | `ops.go` create/delete, `store.go` | C |
+| G | 161 | feed drain, `Enumerator.swift` | A |
+| H | 162 | log lines, counting script | A, G |
+| I | 163 research (+9, 10, 11, 15) | Swift fetch path (9, 11) | — |
+| J | small decided items: 14, 16–22 (13 is no) | various; split in two if long (Go: 14, 16, 17, 20, 21; Swift and guest: 18, 19, 22) | B, C |
 
-First wave: B, D and I, which need nothing from the user. A and C follow
-once 3 and 23 are answered. Then E, F, G, H and J as their predecessors
-merge.
+First wave: A, B and C (the high-priority data-loss and deadlock fixes),
+then D and I as VM-light fillers when a slot frees. E, F, G, H and J follow
+as their predecessors merge.
 
 ## Progress
 
@@ -367,7 +361,8 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
 
 - Built 2026-11-10 from the Findings of 146–151 and the user's comments in
   147 and 149. Rewritten the same day with the user's answers and the
-  explanations they asked for (3, 6, 7, 8, 23). The full proposals are in
+  explanations they asked for (3, 6, 7, 8, 23); all decisions were answered
+by the end of the day. The full proposals are in
   those issues. This is the index.
 - Header text quoted from MacOSX 27.2 SDK `NSFileProviderReplicatedExtension.h`
   (`NSFileProviderCreateItemMayAlreadyExist`, `deleteItem` error cases,

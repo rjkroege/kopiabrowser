@@ -31,6 +31,8 @@ designed.
 - 147's live check on the guest: no idle invalidate happened within 75 s, so
   how often this occurs is still unmeasured.
 
+- **User decision (2026-11-10, [[164-fp120-decisions-and-followup-fixes]] #3):** invalidate no longer closes a writer session. The writer closes a session on domain removal or reconfiguration, on writer exit (after 160 has saved the pending sets), and after 30 min with no Provider attached and nothing pending.
+
 ## Task
 
 1. Land together with [[160-persist-pending-working-set-changes-on-close]] (147 stage 1, approved 2026-11-10). The candidate minimal fix:

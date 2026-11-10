@@ -32,6 +32,8 @@ the snapshot and the disk all agreeing. No rename is retried forever.
 - runbook §2 "Diagnosing lost moves/renames" (the history of the
   `already-exists` split).
 
+- **User decision (2026-11-10, [[164-fp120-decisions-and-followup-fixes]] #23):** approach (a): accept the rename and move the colliding sibling to a hidden temporary name until its own rename arrives. A parked item whose rename never comes is reported under its temporary name at the next commit, logged at .error, never lost.
+
 ## Task
 
 1. Write a Go test: rename A onto B's name before B moves, then B onto A's
