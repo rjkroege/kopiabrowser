@@ -15,7 +15,7 @@ import (
 )
 
 // feed reads the working-set change feed the way WorkingSetEnumerator does.
-func feed(t *testing.T, m *Manager, handle uint64) WorkingSetChanges {
+func feedOf(t *testing.T, m *Manager, handle uint64) WorkingSetChanges {
 	t.Helper()
 
 	var out WorkingSetChanges
@@ -72,7 +72,7 @@ func TestActionSnapshotNowReportsCommittedItemsClean(t *testing.T) {
 
 	old := createFile(t, m, handle, "root", "old.txt", "v1")
 	commit(t, m, handle)
-	feed(t, m, handle) // drain the base commit's reports
+	feedOf(t, m, handle) // drain the base commit's reports
 
 	call(t, m, map[string]any{"op": "item.modify", "handle": handle,
 		"args": map[string]any{"itemID": old.ID, "contentPath": writeTemp(t, "v2")}})
@@ -83,7 +83,7 @@ func TestActionSnapshotNowReportsCommittedItemsClean(t *testing.T) {
 
 	call(t, m, map[string]any{"op": "snapshot.create", "handle": handle, "args": map[string]any{"trigger": "manual"}})
 
-	got := checkReportedAgree(t, m, handle, feed(t, m, handle))
+	got := checkReportedAgree(t, m, handle, feedOf(t, m, handle))
 
 	for _, id := range []string{old.ID, added.ID, dir.ID, inner.ID} {
 		it, ok := got[id]
@@ -97,7 +97,7 @@ func TestActionSnapshotNowReportsCommittedItemsClean(t *testing.T) {
 		}
 	}
 
-	if again := feed(t, m, handle); len(again.Added) != 0 || len(again.Removed) != 0 {
+	if again := feedOf(t, m, handle); len(again.Added) != 0 || len(again.Removed) != 0 {
 		t.Errorf("feed not drained after delivery: %+v", again)
 	}
 }
@@ -113,7 +113,7 @@ func TestActionFetchNowReportsExternalChanges(t *testing.T) {
 	createFile(t, m, handle, "root", "edited.txt", "v1")
 	createFile(t, m, handle, "root", "gone.txt", "doomed")
 	commit(t, m, handle)
-	feed(t, m, handle)
+	feedOf(t, m, handle)
 
 	// Our IDs for the base files, and poll's baseline manifest set.
 	mine := enumerate(t, m, handle, "root")
@@ -137,7 +137,7 @@ func TestActionFetchNowReportsExternalChanges(t *testing.T) {
 		t.Fatalf("repo.poll changed=false after another client's commit: %+v", pr)
 	}
 
-	ch := feed(t, m, handle)
+	ch := feedOf(t, m, handle)
 	got := checkReportedAgree(t, m, handle, ch)
 
 	edited, ok := got[mine["edited.txt"].ID]
@@ -188,7 +188,7 @@ func TestActionEvictHierarchyLeavesStoreUnchanged(t *testing.T) {
 	}
 
 	dirty := createFile(t, m, handle, media.ID, "unsaved.txt", "not in any snapshot")
-	feed(t, m, handle)
+	feedOf(t, m, handle)
 
 	before := enumerate(t, m, handle, media.ID)
 	dirtyBefore := s.st.DirtyCount()
@@ -218,7 +218,7 @@ func TestActionEvictHierarchyLeavesStoreUnchanged(t *testing.T) {
 		t.Errorf("DirtyCount %d after eviction, want %d", got, dirtyBefore)
 	}
 
-	if ch := feed(t, m, handle); len(ch.Added) != 0 || len(ch.Removed) != 0 {
+	if ch := feedOf(t, m, handle); len(ch.Added) != 0 || len(ch.Removed) != 0 {
 		t.Errorf("eviction produced working-set changes: %+v", ch)
 	}
 }
@@ -241,7 +241,7 @@ func TestActionPutBackReportsGraftToWorkingSet(t *testing.T) {
 
 	call(t, m, map[string]any{"op": "item.delete", "handle": handle,
 		"args": map[string]any{"itemID": created.ID}})
-	feed(t, m, handle)
+	feedOf(t, m, handle)
 
 	pinned := openPinned(t, m, s.source, snap.Manifest.ID)
 
@@ -252,7 +252,7 @@ func TestActionPutBackReportsGraftToWorkingSet(t *testing.T) {
 
 	graft := putBack(t, m, pinned, handle, hist.ID)
 
-	got := checkReportedAgree(t, m, handle, feed(t, m, handle))
+	got := checkReportedAgree(t, m, handle, feedOf(t, m, handle))
 
 	reported, ok := got[graft.ID]
 	if !ok {
@@ -264,7 +264,7 @@ func TestActionPutBackReportsGraftToWorkingSet(t *testing.T) {
 	}
 
 	raw, _ := json.Marshal(reported) //nolint:errcheck
-	if again := feed(t, m, handle); len(again.Added) != 0 {
+	if again := feedOf(t, m, handle); len(again.Added) != 0 {
 		t.Errorf("graft %s reported again after delivery: %+v", raw, again)
 	}
 }
