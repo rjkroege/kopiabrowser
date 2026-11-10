@@ -502,6 +502,9 @@ func (c *Cache) ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 // grow fetches whatever [offset,end) needs, records the new regions and
 // size, and returns the covering region. Caller holds e.lock. cloning says
 // the caller will clone the result (EnsureInto).
+//
+// A request that reaches past both ends of a nearby region takes two steps
+// (growthTarget extends one direction per step).
 func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) (Region, error) {
 	select {
 	case c.growSem <- struct{}{}:
@@ -510,6 +513,21 @@ func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string
 		return Region{}, ctx.Err()
 	}
 
+	for step := 0; step < 2; step++ {
+		if err := c.growStep(r, deJSON, itemID, e, fileSize, offset, end, cloning); err != nil {
+			return Region{}, err
+		}
+
+		if cov, ok := covering(e.regions, offset, end); ok {
+			return cov, nil
+		}
+	}
+
+	return Region{}, errors.New("prefetch: grown region unexpectedly does not cover request")
+}
+
+// growStep is one growthTarget step of grow: fetch, then record the region.
+func (c *Cache) growStep(r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) error {
 	target, idx, fetchFrom, fetchTo := growthTarget(e.regions, c.window, fileSize, offset, end)
 
 	// Reserve the growth first and make room for it, so the disk peak stays
@@ -536,7 +554,7 @@ func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string
 
 		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "grow", Err: err.Error()})
 
-		return Region{}, err
+		return err
 	}
 
 	if idx >= 0 {
@@ -569,12 +587,7 @@ func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string
 		Ms:           time.Since(start).Milliseconds(),
 	})
 
-	cov, ok := covering(e.regions, offset, end)
-	if !ok {
-		return Region{}, errors.New("prefetch: grown region unexpectedly does not cover request")
-	}
-
-	return cov, nil
+	return nil
 }
 
 // cloneFile makes dst an APFS clone of src, falling back to a byte copy
