@@ -657,6 +657,17 @@ have `enumerateChanges`/`currentSyncAnchor` invoked by
 way was gathered this round; worth confirming before ruling it out entirely
 as a contributor to invalid-anchor-triggered reconciliation.
 
+**2026-11-09 (prompts/150):** the host's persisted log had no
+`dir.enumerateChanges` line, against 15 `dir.enumerateItems`, 51
+`enumerator(for:)` and 2 `workingSet.enumerateChanges` lines. That is weak
+evidence: `.info` lines survived less than a day (05:09–17:59), and
+fileproviderd persisted 8 lines in 5 days. So the call now logs at `.error`,
+which is kept longer. Any hit means fileproviderd does call it:
+
+```sh
+/usr/bin/log show --last 30d --predicate 'subsystem == "org.liqui.kopiabrowser" AND eventMessage CONTAINS "dir.enumerateChanges called"'
+```
+
 ### Backing content gone from the repository (prompts/075)
 
 Retention and maintenance delete old snapshots, and `kopia snapshot delete`

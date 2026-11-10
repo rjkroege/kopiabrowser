@@ -135,8 +135,12 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     }
 
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
-        // no external-change detection yet (P6): report no changes
-        extLog.info("dir.enumerateChanges container=\(self.container.rawValue, privacy: .public) (no-op, P6)")
+        // Changes reach fileproviderd through the working set only. No call to
+        // this was found in the host's persisted log (prompts/150, 120 C), so
+        // it's logged at .error, which the log store keeps longer than .info
+        // (.info lines survived less than a day there), to notice one. The answer stays "no changes". Don't answer .syncAnchorExpired
+        // here without a backoff: fileproviderd retries it at once (prompts/144).
+        extLog.error("dir.enumerateChanges called container=\(self.container.rawValue, privacy: .public) anchorBytes=\(anchor.count) (unexpected; answering no changes, prompts/150)")
         observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
     }
 }
