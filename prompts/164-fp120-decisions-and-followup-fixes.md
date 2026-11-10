@@ -357,6 +357,18 @@ as their predecessors merge.
 
 _(coordinator: base hash, per-group branch, merge commit, gate results)_
 
+- **Step 0 (2026-11-10).** `actionaudit` on the guest KopiaTest, over a
+  fresh fp120 scenario run (`fp120-20261110T223623Z`, guest build
+  749cda48): 4 uploads diffed, 0 UNEXPLAINED, 0 MISMATCH. The 16 MISSING
+  are all in the first upload (`44815baf`) and are the descendants of the
+  new scenario directory: `SnapshotDiff` doesn't recurse into a freshly
+  added subtree (`snapshotdiff.go`), and `kopia ls -r 44815baf` shows all
+  16. fpaudit: the same 7 MISMATCH as before (158, 159, xattr Q5).
+  Merged `120-fp-consistency` into main as **d9926a51** (`--no-ff`, not
+  pushed). The six old agent worktrees and their branches were merged and
+  clean, and are removed.
+- **Base: main d9926a51.**
+
 ## Notes
 
 - Built 2026-11-10 from the Findings of 146–151 and the user's comments in
