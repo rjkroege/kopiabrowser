@@ -492,6 +492,117 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertEqual(received, NSFileProviderSyncAnchor(Data("0".utf8)))
     }
 
+    // MARK: I1: enumerateItems and item(for:) agree (prompts/120 A, 146)
+
+    /// Every NSFileProviderItem property we set, as text, so two items can be
+    /// compared field by field.
+    private static func properties(_ item: Item) -> [String: String] {
+        let xattrs = item.extendedAttributes.keys.sorted()
+            .map { "\($0)=\(item.extendedAttributes[$0]!.base64EncodedString())" }
+            .joined(separator: ",")
+        return [
+            "itemIdentifier": item.itemIdentifier.rawValue,
+            "parentItemIdentifier": item.parentItemIdentifier.rawValue,
+            "filename": item.filename,
+            "contentType": item.contentType.identifier,
+            "documentSize": item.documentSize.map { "\($0)" } ?? "nil",
+            "symlinkTargetPath": item.symlinkTargetPath ?? "nil",
+            "contentModificationDate": item.contentModificationDate.map { "\($0.timeIntervalSince1970)" } ?? "nil",
+            "isUploaded": "\(item.isUploaded)",
+            "isUploading": "\(item.isUploading)",
+            "contentVersion": item.itemVersion.contentVersion.base64EncodedString(),
+            "metadataVersion": item.itemVersion.metadataVersion.base64EncodedString(),
+            "capabilities": "\(item.capabilities.rawValue)",
+            "fileSystemFlags": "\(item.fileSystemFlags.rawValue)",
+            "extendedAttributes": xattrs,
+            "tagData": item.tagData?.base64EncodedString() ?? "nil",
+            "contentPolicy": "\(item.contentPolicy.rawValue)",
+        ]
+    }
+
+    private func enumerateAll(_ ext: Extension, _ container: NSFileProviderItemIdentifier) -> [Item] {
+        let enumerator = DirectoryEnumerator(ext: ext, container: container)
+        let exp = expectation(description: "enumerate \(container.rawValue)")
+        let spy = EnumerationObserverSpy(exp)
+        enumerator.enumerateItems(for: spy, startingAt: NSFileProviderPage(Data()))
+        wait(for: [exp], timeout: 30)
+        XCTAssertNil(spy.error, "enumerating \(container.rawValue)")
+        XCTAssertEqual(spy.finishedPage, .some(nil), "\(container.rawValue) needs more than one page")
+        return spy.enumerated.compactMap { $0 as? Item }
+    }
+
+    private func itemFor(_ ext: Extension, _ identifier: NSFileProviderItemIdentifier) -> Item? {
+        let exp = expectation(description: "item(for: \(identifier.rawValue))")
+        var got: Item?
+        _ = ext.item(for: identifier, request: NSFileProviderRequest()) { item, error in
+            XCTAssertNil(error, "item(for: \(identifier.rawValue))")
+            got = item as? Item
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 30)
+        return got
+    }
+
+    /// Walks the whole tree through DirectoryEnumerator, checks every listed
+    /// item against item(for:), and returns the listed items' properties by
+    /// path.
+    private func walkConsistent(_ ext: Extension, label: String) -> [String: [String: String]] {
+        var all: [String: [String: String]] = [:]
+
+        func walk(_ container: NSFileProviderItemIdentifier, _ dirPath: String) {
+            for listed in enumerateAll(ext, container) {
+                let path = dirPath.isEmpty ? listed.filename : dirPath + "/" + listed.filename
+                let props = Self.properties(listed)
+                XCTAssertEqual(listed.parentItemIdentifier, container, "\(label): \(path) parent")
+                if let got = itemFor(ext, listed.itemIdentifier) {
+                    let other = Self.properties(got)
+                    for key in props.keys.sorted() where props[key] != other[key] {
+                        XCTFail("\(label): \(path): \(key): enumerateItems \(props[key]!) ≠ item(for:) \(other[key] ?? "missing")")
+                    }
+                } else {
+                    XCTFail("\(label): \(path): item(for:) returned no Item")
+                }
+                all[path] = props
+                if listed.contentType == .folder {
+                    walk(listed.itemIdentifier, path)
+                }
+            }
+        }
+
+        walk(.rootContainer, "")
+        return all
+    }
+
+    /// prompts/120 I1 through Item: on a fresh store (base children answered
+    /// by Go's itemFromDirEntry) and after the session is reopened (records),
+    /// every property of every fixture item is the same from
+    /// DirectoryEnumerator and from item(for:), and the same in both passes.
+    func testEnumeratedItemsMatchItemForOnFreshAndReopenedStore() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+
+        let fresh = walkConsistent(ext, label: "fresh store")
+        XCTAssertNotNil(fresh["meta/xattr.txt"])
+        XCTAssertNotNil(fresh["link-to-readme"])
+        let readWrite: NSFileProviderItemCapabilities = [.allowsReading, .allowsWriting, .allowsRenaming,
+                                                         .allowsReparenting, .allowsDeleting]
+        XCTAssertEqual(fresh["README.txt"]?["capabilities"], "\(readWrite.rawValue)",
+                       "a r/w domain's file must have r/w capabilities")
+
+        ext.invalidate() // never mutated, so close()'s flush is a no-op
+        let reopened = walkConsistent(ext, label: "reopened")
+
+        for path in Set(fresh.keys).union(reopened.keys).sorted() {
+            guard let a = fresh[path], let b = reopened[path] else {
+                XCTFail("\(path) listed in only one pass")
+                continue
+            }
+            for key in a.keys.sorted() where a[key] != b[key] {
+                XCTFail("\(path): \(key) changed across reopen: \(a[key]!) → \(b[key] ?? "missing")")
+            }
+        }
+    }
+
     // MARK: EmptyEnumerator
 
     func testEmptyEnumeratorFinishesWithNoItems() {

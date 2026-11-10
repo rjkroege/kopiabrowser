@@ -929,7 +929,9 @@ Common preamble to prepend to every prompt:
   answers, the forced sessions close and reopen r/w through it. Each
   session keeps the transport it was opened with, so configured-r/o and
   pinned sessions stay in-process until they close (prompts/135 "Review
-  fixes").
+  fixes"). Every item gets the capabilities of the session that answered
+  it (`Extension.makeItem(_:from:)`), never of a second `session()` call,
+  so items always match the mode `capsMode` records (prompts/146).
 - **Conflict detection** (Q8, LWW): before a snapshot, if the kTLD's latest
   manifest advanced past the store's base, emit `conflict.detected` (→ os_log
   now, app-UI notice later) + a stats `conflict` event; snapshot proceeds

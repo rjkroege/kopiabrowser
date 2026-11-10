@@ -228,16 +228,19 @@ func (s *Session) underGitLive(parentID string) bool {
 
 // itemFromDirEntry shapes a freshly registered base child. dirEntryJSON is
 // the raw encoding of de, needed alongside it to read a symlink's target
-// (prompts/065) — not present in de's own metadata fields.
+// (prompts/065) — not present in de's own metadata fields. It must give the
+// same item as itemFromRecordLive on the new record, which item.get and
+// later listings return (prompts/120 I1, consistency_test.go).
 func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de *snapshot.DirEntry, dirEntryJSON []byte) Item {
 	it := Item{
-		ID:      id,
-		Parent:  parentID,
-		Name:    de.Name,
-		Type:    string(de.Type),
-		Size:    de.FileSize,
-		ModTime: de.ModTime.ToTime(),
-		Version: de.ObjectID.String(),
+		ID:       id,
+		Parent:   parentID,
+		Name:     de.Name,
+		Type:     string(de.Type),
+		Size:     de.FileSize,
+		ModTime:  de.ModTime.ToTime(),
+		Version:  de.ObjectID.String(),
+		UnderGit: s.underGitLive(parentID),
 	}
 
 	it.metadataFromDirEntry(de)

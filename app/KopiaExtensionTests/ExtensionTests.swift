@@ -242,14 +242,58 @@ final class ExtensionTests: XCTestCase {
         let rw = try TestDomainHarness.makeDomain(readOnly: false)
         defer { TestDomainHarness.teardown(rw) }
         let extRW = Extension(domain: rw)
-        let rootRW = try extRW.session().item(identifier: .rootContainer)
-        XCTAssertFalse(extRW.makeItem(rootRW).readOnlyDomain)
+        let sessionRW = try extRW.session()
+        let rootRW = try sessionRW.item(identifier: .rootContainer)
+        XCTAssertFalse(extRW.makeItem(rootRW, from: sessionRW).readOnlyDomain)
 
         let ro = try TestDomainHarness.makeDomain(readOnly: true)
         defer { TestDomainHarness.teardown(ro) }
         let extRO = Extension(domain: ro)
-        let rootRO = try extRO.session().item(identifier: .rootContainer)
-        XCTAssertTrue(extRO.makeItem(rootRO).readOnlyDomain)
+        let sessionRO = try extRO.session()
+        let rootRO = try sessionRO.item(identifier: .rootContainer)
+        XCTAssertTrue(extRO.makeItem(rootRO, from: sessionRO).readOnlyDomain)
+    }
+
+    /// prompts/121 item 12, 146: an item gets the capabilities of the session
+    /// it came from. makeItem used to call session() again and answer
+    /// read-only when that failed; since 135 that call can wait ~30 s for
+    /// the writer, and capsMode never records the fallback, so 135's
+    /// re-report never corrected it.
+    func testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen() throws {
+        let rw = try TestDomainHarness.makeDomain(readOnly: false)
+        defer { TestDomainHarness.teardown(rw) }
+        let ext = Extension(domain: rw)
+        let session = try ext.session()
+        XCTAssertFalse(session.isReadOnly)
+        let root = try session.item(identifier: .rootContainer)
+
+        // The next session() fails: nothing cached, and no DomainConfig.
+        ext.invalidate()
+        DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != rw.identifier.rawValue })
+        XCTAssertThrowsError(try ext.session())
+
+        XCTAssertFalse(ext.makeItem(root, from: session).readOnlyDomain)
+    }
+
+    /// The r/o refusal of a delete carries the item with the refusing
+    /// session's (r/o) capabilities, read from that session (prompts/146).
+    func testMapDeleteErrorUsesTheRefusingSession() throws {
+        let ro = try TestDomainHarness.makeDomain(readOnly: true)
+        defer { TestDomainHarness.teardown(ro) }
+        let ext = Extension(domain: ro)
+        let session = try ext.session()
+
+        let refusal = KopiaFFI.FFIError(code: "read-only", message: "domain is read-only")
+        let mapped = ext.mapDeleteError(refusal, itemIdentifier: .rootContainer, session: session) as NSError
+        XCTAssertEqual(mapped.domain, NSFileProviderErrorDomain)
+        XCTAssertEqual(mapped.code, NSFileProviderError.deletionRejected.rawValue)
+        // The header doesn't name the userInfo key the item rides under.
+        let item = try XCTUnwrap(mapped.userInfo.values.lazy.compactMap { $0 as? Item }.first)
+        XCTAssertTrue(item.readOnlyDomain)
+
+        // No session: no item to read, so the plain code.
+        let bare = ext.mapDeleteError(refusal, itemIdentifier: .rootContainer, session: nil) as NSError
+        XCTAssertEqual(bare.code, NSFileProviderError.deletionRejected.rawValue)
     }
 
     // MARK: createItem type detection (prompts/074)
