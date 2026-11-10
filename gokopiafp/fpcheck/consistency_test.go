@@ -1,6 +1,7 @@
 package fpcheck
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,47 @@ func TestPackageDescendantsSkipped(t *testing.T) {
 
 	if c := byName[CkWalkNotFS]; c.Count != 1 || c.Examples[0] != "stray" {
 		t.Errorf("walk-not-fs = %+v", c)
+	}
+}
+
+// TestDirVersionInfoOnlyExceptPackages (prompts/164 decision 12, 157): a
+// plain directory's stale version is dir-version, information only; a
+// package is fetched, so its stale version is a real content-version
+// finding.
+func TestDirVersionInfoOnlyExceptPackages(t *testing.T) {
+	recs := map[string]store.Record{
+		"root": {ID: "root", Type: "d"},
+		"d":    {ID: "d", ParentID: "root", Name: "dir", Type: "d"},
+		"p": {ID: "p", ParentID: "root", Name: "P.nib", Type: "d", Generation: 2,
+			PackageType: "com.apple.interfacebuilder.document"},
+	}
+	tables := &fpdb.Tables{
+		FP: []fpdb.FPItem{
+			{ID: fpdb.RootID},
+			{ID: "d", ParentID: fpdb.RootID, Filename: "dir", ContentVersion: "kold"},
+			{ID: "p", ParentID: fpdb.RootID, Filename: "P.nib", ContentVersion: "pkg:1"},
+		},
+	}
+
+	byName := map[string]Check{}
+	for _, c := range Consistency(Inputs{Records: recs, Tables: tables}) {
+		byName[c.Name] = c
+	}
+
+	dv := byName[CkDirVersion]
+	if !dv.Info || !strings.Contains(strings.Join(dv.Examples, "\n"), "dir: ") {
+		t.Errorf("dir-version = %+v, want the plain directory, as info", dv)
+	}
+
+	for _, e := range dv.Examples {
+		if strings.HasPrefix(e, "P.nib") {
+			t.Errorf("dir-version lists the package: %+v", dv)
+		}
+	}
+
+	c := byName[CkContent]
+	if c.Info || c.Count != 1 || !strings.HasPrefix(c.Examples[0], "P.nib: ") || !strings.Contains(c.Examples[0], `"pkg:2"`) {
+		t.Errorf("content-version = %+v, want the package's stale pkg:1 as a real finding", c)
 	}
 }
 

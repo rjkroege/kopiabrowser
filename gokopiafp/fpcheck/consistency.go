@@ -259,7 +259,9 @@ func Consistency(in Inputs) []Check {
 		{Name: CkFPNotStore, Desc: "in FP_snapshot, not live in the store"},
 		{Name: CkContent, Desc: "file or symlink: FP_snapshot content version != what the extension would report now"},
 		{Name: CkStructural, Desc: "file or symlink: FP_snapshot structural version != the store's name/size/mtime/mode/xattrs"},
-		{Name: CkDirVersion, Info: true, Desc: "directory: FP_snapshot version != the store's (a commit changes a directory's " +
+		// A package is fetched, so it is compared under content-version and
+		// structural-version instead (prompts/164 decision 12, 157).
+		{Name: CkDirVersion, Info: true, Desc: "directory, not a package: FP_snapshot version != the store's (a commit changes a directory's " +
 			"object ID, size and mtime, and fileproviderd doesn't re-read the directory item; seen after every 080 commit)"},
 		{Name: CkDiskSize, Desc: "materialized file whose size on disk != the store's (a stale content version, 080 E14(a))"},
 		{Name: CkOwnerMode, Desc: "owner mode bits on disk != the store's"},

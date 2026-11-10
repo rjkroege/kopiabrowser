@@ -2133,11 +2133,25 @@ func (s *Store) AdvanceBase(itemID string, baseJSON []byte) error {
 		return errors.Errorf("AdvanceBase: unknown item %q", itemID)
 	}
 
-	rec.Base = append(json.RawMessage(nil), baseJSON...)
+	advanceBaseLocked(&rec, baseJSON)
 	rec.BaseParentID = rec.ParentID
 	s.putRecordLocked(&rec)
 
 	return nil
+}
+
+// advanceBaseLocked replaces rec's Base. A package's content version is
+// pkg:<Generation> (its directory ObjectID only moves when it is
+// committed), so when a rebase brings a different tree (another ObjectID)
+// the generation is bumped, or fileproviderd keeps its old copy of the
+// package (prompts/157, 120 I4). Any change inside a package changes the
+// package's own ObjectID, so this covers descendants too.
+func advanceBaseLocked(rec *Record, baseJSON []byte) {
+	if rec.PackageType != "" && !bytes.Equal(baseObj(rec.Base), baseObj(baseJSON)) {
+		rec.Generation++
+	}
+
+	rec.Base = append(json.RawMessage(nil), baseJSON...)
 }
 
 // AdvanceMovedBase is AdvanceBase for a Moved record (prompts/155): it
@@ -2154,7 +2168,7 @@ func (s *Store) AdvanceMovedBase(itemID string, baseJSON []byte) error {
 		return errors.Errorf("AdvanceMovedBase: unknown item %q", itemID)
 	}
 
-	rec.Base = append(json.RawMessage(nil), baseJSON...)
+	advanceBaseLocked(&rec, baseJSON)
 	s.putRecordLocked(&rec)
 
 	return nil

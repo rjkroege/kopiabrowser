@@ -516,6 +516,11 @@ store keeps it as an ordinary directory tree (snapshots stay browsable),
 with `Record.PackageType` (a UTType identifier) on the root. The item reports
 that type as its contentType with file-like capabilities; answering with
 `.folder` is an `itemKindMismatch`. The content version is `pkg:<generation>`.
+A local contents modify bumps the generation (`MarkPackage`), and so does a
+rebase that brings a different tree (`Store.AdvanceBase`, prompts/157): any
+change inside a package changes its directory ObjectID, so the root alone
+tells. A commit doesn't, so the version fileproviderd got for a local edit
+stands (as with files, prompts/050).
 A contents modify and `package.materialize` are ordered by one session lock
 (`Session.muPackage`), so a fetch returns one generation's tree with that
 generation's version (prompts/149).

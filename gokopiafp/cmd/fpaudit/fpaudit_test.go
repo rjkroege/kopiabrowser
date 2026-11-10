@@ -413,6 +413,36 @@ func TestMismatchesAndLimits(t *testing.T) {
 	}
 }
 
+// TestPackageVersionIsCompared (prompts/164 decision 12, 157): directory
+// versions are information only, but a package is fetched, so fileproviderd
+// holding an older pkg:<gen> than the store reports is a MISMATCH, not the
+// built-in dir-version limit.
+func TestPackageVersionIsCompared(t *testing.T) {
+	f := newFixture()
+
+	f.recs["i5"] = store.Record{ID: "i5", ParentID: "i1", Name: "P.nib", Type: "d", Generation: 2,
+		PackageType: "com.apple.interfacebuilder.document",
+		Base:        base("P.nib", "d", "0755", 0, "k00000000000000000000000000000005")}
+	f.tables.FP = append(f.tables.FP, fpdb.FPItem{ID: "i5", ParentID: "i1", Filename: "P.nib", ContentVersion: "pkg:1",
+		StructuralVersion: fmt.Sprintf("P.nib|0|%d.000|493|", mt.Unix()), Uploaded: 1})
+	f.audit.Items = append(f.audit.Items, AuditItem{Path: "P.nib", ID: "i5", Type: "d",
+		PackageType: "com.apple.interfacebuilder.document", ContentVersion: "pkg:2", IsUploaded: true})
+	f.tables.FS = append(f.tables.FS, fpdb.FSItem{ID: 5, ParentID: 1, Filename: "P.nib", FileID: 105, Dataless: 1, Permissions: 0o755})
+	f.disk = append(f.disk, DiskEntry{Rel: "T/P.nib", Kind: 'd', Mode: 0o755, Mtime: mt, Dataless: true, Xattrs: map[string][]byte{}})
+	f.kopia = append(f.kopia, KopiaEntry{Path: "P.nib", Kind: 'd', Mode: 0o755, Mtime: mt})
+
+	rows, _ := f.run(t, expectedFixture(t, "P.nib\tpkg\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\n"))
+
+	r, ok := verdicts(rows, vMismatch)["P.nib version"]
+	if !ok {
+		t.Fatalf("no MISMATCH on the package's version; known: %v", keys(verdicts(rows, vKnown)))
+	}
+
+	if r.Values[legFP] != "pkg:1" || r.Values[legStore] != "pkg:2" {
+		t.Errorf("package version row %+v", r)
+	}
+}
+
 // TestNonSyncingXattrControl: an xattr fileproviderd doesn't sync is on
 // disk only; naming it in the table compares it, and its limit explains it.
 func TestNonSyncingXattrControl(t *testing.T) {

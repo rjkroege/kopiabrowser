@@ -88,9 +88,6 @@ func TestPackageMaterializeDuringReplaceMatchesItsVersion(t *testing.T) {
 // that snapshot. The package's tree changes, so its content version must
 // too, or fileproviderd keeps the copy it has and never fetches the new one.
 func TestPackageRebaseChangesVersionWhenTreeChanges(t *testing.T) {
-	t.Skip("prompts/149 New bugs: a rebase that changes a package's tree keeps its pkg:<generation>; " +
-		"confirmed 2026-11-09, not fixed in this stream")
-
 	m := NewManager()
 	handle := openSession(t, m, false)
 	s := retargetSession(t, m, handle)
@@ -141,11 +138,29 @@ func TestPackageRebaseChangesVersionWhenTreeChanges(t *testing.T) {
 	call(t, m2, map[string]any{"op": "snapshot.create", "handle": opened.Handle,
 		"args": map[string]any{"trigger": "client B"}})
 
-	if err := s.rebaseToLatest(ctx); err != nil {
-		t.Fatalf("rebaseToLatest: %v", err)
+	// The working-set feed rebases and reports what changed (prompts/157).
+	ch, err := s.workingSetChanges(ctx)
+	if err != nil {
+		t.Fatalf("workingSetChanges: %v", err)
 	}
 
 	after := getItem(t, m, handle, it.ID)
+
+	fed := false
+
+	for _, a := range ch.Added {
+		if a.ID == it.ID {
+			fed = true
+
+			if a.Version != after.Version {
+				t.Errorf("feed reports the package as %q, item.get as %q", a.Version, after.Version)
+			}
+		}
+	}
+
+	if !fed {
+		t.Errorf("the rebase-changed package %s is not on the working-set feed: %+v", it.ID, ch.Added)
+	}
 	tree := materialize(t, m, handle, it.ID)
 
 	if tree["classes.nib"] != edited["classes.nib"] {
