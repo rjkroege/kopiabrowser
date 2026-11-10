@@ -154,3 +154,26 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
     reads, but `Refresh` there was already called concurrently with reads
     (every poll and listing).
   - design.md §8 "Concurrency" says so.
+- **Guest rerun on 0b48623d (155 + 157 + 165):** `vm-health` healthy;
+  `vm-test-swift ARGS=--fixture` ext 190 tests (1 skipped, 0 failures), app 91
+  (0 failures). The same exercise: mount commit ecc64187 (b155/f1, f2,
+  sub/) → `mv b155/f1 b155/sub/f1`, `mv b155/f2 b155/g2` → CLI snapshot
+  77336421 adding `b155/sub/ext.txt` and `ext-root.txt` → `--poll-now` →
+  mount commit **2593236f**, which holds exactly `ext-root.txt`,
+  `b155/g2`, `b155/sub/f1`, `b155/sub/ext.txt` (no `b155/f1`, `b155/f2`):
+  both moves kept, both external additions kept, and the commit after the
+  rebase landed (165 fixed).
+- **actionaudit** over the window (writer log, `cp -c` store clone): 0
+  UNEXPLAINED; all findings understood:
+  - 3 MISSING in ecc64187 (`b155/f1`, `b155/f2`, `b155/sub`): descendants of
+    the newly added `b155`, the known benign case (SnapshotDiff doesn't
+    recurse into an added subtree);
+  - 1 MISMATCH on the rebase to 77336421 (logged updated 6 + added 41, diff
+    2 entries): an artifact of how the exercise made the external tree
+    (`kopia restore` then `rsync` into the source). That rewrote mtimes and
+    birth times on 67 files (`kopia diff`:
+    `sameContentButDifferentMetadata 67`, `directoryEntries modified 14`),
+    so every directory's ObjectID changed and the rebase advanced them and
+    registered their not-yet-faulted-in children. actionaudit counts only
+    add/remove/content entries;
+  - 2593236f (the move commit): 0 findings.
