@@ -1,7 +1,7 @@
 ---
 id: 151
 title: "120 sub-prompt Z tooling: fpaudit on fpdb/fpstate, the scenario script and expected-state table, the Audit Subtree action; dry-run on a guest KopiaTest domain only"
-status: in-progress
+status: done
 priority: high
 type: feature
 created: 2026-11-09
@@ -290,7 +290,7 @@ _(confirmed: test + commit; refuted: evidence; decision: proposal awaiting the u
 
 _(non-trivial bugs outside this stream; the coordinator assigns numbers)_
 
-1. **A name swap through a temp name deadlocks the two renames.**
+1. → [[158-name-swap-via-temp-deadlocks-renames]]. **A name swap through a temp name deadlocks the two renames.**
    Repro (guest, KopiaTest): `printf 'A\n' >swapA.txt; printf 'BB\n'
    >swapB.txt`, settle, then `mv swapA.txt swap.tmp; mv swapB.txt
    swapA.txt; mv swap.tmp swapB.txt`. fileproviderd coalesces it into
@@ -305,7 +305,7 @@ _(non-trivial bugs outside this stream; the coordinator assigns numbers)_
    `filenameCollision` on a rename (modifyItem error cases). Swaps are
    common (editors' safe-save, `git checkout`). Go test: rename A onto B's
    name before B moves, then B onto A's.
-2. **Finder tags are stored in fileproviderd's tagData encoding, not the
+2. → [[159-tagdata-stored-in-archive-encoding]]. **Finder tags are stored in fileproviderd's tagData encoding, not the
    tag xattr's.** `modifyItem` delivers `tagData` as an NSKeyedArchiver
    plist; `Item.mergedXattrs` writes it verbatim as
    `com.apple.metadata:_kMDItemUserTags`, so the committed Base (the

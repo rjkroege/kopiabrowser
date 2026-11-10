@@ -993,5 +993,23 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
   - Decisions open: no `.versionNoLongerAvailable` in fetchContents (the
     item now matches); honour `.strictVersioning`; `.knownSparseRanges`
     for `[0, size)`; `dir-version` info-only except for packages.
+- **151 merged, Z tooling:** `fpcheck` (the shared join used by fpstate
+  and fpaudit), `debug.subtree`, the Audit Subtree action and the
+  `--audit-subtree`/`--snapshot-now` hooks, `cmd/fpaudit`,
+  `tools/fp120-scenario.sh`, `tools/fp120-expected.tsv`.
+  - **Guest KopiaTest dry run** (`fp120-dry1`, macOS 27.2): 316 agree,
+    7 known-limit (116, 117, 112, 113, 143, 145 ×2, as documented),
+    7 MISMATCH from three causes:
+    - name swap through a temp name deadlocks:
+      [[158-name-swap-via-temp-deadlocks-renames]];
+    - tags stored in the tagData archive encoding:
+      [[159-tagdata-stored-in-archive-encoding]];
+    - a syncable xattr (`kMDItemWhereFroms`) set after create produced no
+      `modifyItem` (proposal: widen the Q5 limit; design.md unchanged,
+      awaiting the user).
+  - Everything else agreed on every leg. `dump`: no stream reset, 0
+    errors.
+  - **The host debugexercise run has not been done** and needs the user's
+    go-ahead.
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.
