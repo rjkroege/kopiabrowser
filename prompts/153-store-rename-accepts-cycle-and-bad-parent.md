@@ -42,3 +42,5 @@ reaches the root). Refuse, or break, a move that would violate it.
 
 - Also from 148, minor, can go in the same change: deleting `root` answers
   `op-failed` (`.serverUnreachable`). It should be a permanent code.
+- Also found by [[150-fp120-enumeration-and-actions]]: a cycle would make
+  the ancestor walks (`packageRootOf`, the underGit walk) loop forever.

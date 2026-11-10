@@ -933,5 +933,24 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
     `.mayAlreadyExist` matching, `.deletionConflicted` (new ID),
     baseVersion (LWW for modify; maybe `.deletionRejected` for stale
     deletes).
+- **150 merged (9e1b506b), sub-prompts B/C/D/K:**
+  - B3: **confirmed and fixed** (d7f06648). `dir.enumerate` of a document,
+    package or package-inner directory lists nothing; before, a file was
+    invalid-request → `.serverUnreachable`, and a package listed its
+    descendants (I2).
+  - B1 property test `TestDirEnumerateProperty` found a data-loss bug:
+    [[155-rebase-forgets-uncommitted-moves]]. Rename has no cycle guard;
+    added to [[153-store-rename-accepts-cycle-and-bad-parent]].
+  - B2: within one enumerator instance there are no skips or duplicates;
+    a recreated instance resuming from an offset can skip or repeat one
+    child (pinned; decision: page by last name).
+  - C: no `dir.enumerateChanges` call in the persisted host log (weak
+    evidence: `.info` survives less than a day), so it now logs at `.error`.
+    Decision: keep "no changes".
+  - D: no `workingSet.enumerateItems` evidence. Decision: keep the baseline
+    empty pending D step 2 on the VM.
+  - K: all four actions consistent store-side (`session/actions_test.go`).
+  - Decision, low: the trash enumerator vs the header's
+    `NSFeatureUnsupportedError`.
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.

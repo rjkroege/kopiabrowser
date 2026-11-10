@@ -1,7 +1,7 @@
 ---
 id: 150
 title: "120 sub-prompts B, C, D, K: prove directory enumeration lists exactly the live children, settle dir.enumerateChanges and the empty working-set baseline, and check custom actions"
-status: in-progress
+status: done
 priority: high
 type: research
 created: 2026-11-09
