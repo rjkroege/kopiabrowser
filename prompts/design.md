@@ -525,8 +525,16 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
 - `enumerator(for: containerID)` → Go: walk that directory's DirEntry via
   `snapshotfs.EntryFromDirEntry(repo, de)`, return children as DirEntry JSON;
   Swift maps to `Item`s and records them in the metadata store.
+  - A container that doesn't exist (or is deleted) fails with `noSuchItem`.
+    A file, symlink or package lists nothing, without an error:
+    fileproviderd also opens enumerators on documents, and a package is one
+    (prompts/150).
 - Pagination: kopia directories are read whole per directory (kopia has
   `fs.Directory.IterateEntries`); page in the Swift layer if a directory is huge.
+  Pages are offsets into the name-sorted list one `DirectoryEnumerator`
+  fetched, so one instance lists each child once. A new instance resumed from
+  a saved page repeats or skips one child per create or delete that sorts
+  before the offset (pinned in `EnumeratorTests`, prompts/150).
 - `item(for:)` → metadata store lookup (fault from repo if missing).
 - `fetchContents(for:)` → Go opens the file object (`repo.OpenObject`) and
   streams to the destination file.

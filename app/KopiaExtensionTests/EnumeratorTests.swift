@@ -358,6 +358,152 @@ final class EnumeratorTests: XCTestCase {
         wait(for: [exp], timeout: 5)
 
         XCTAssertNotNil(spy.error)
+        // NSFileProviderReplicatedExtension.h, enumeratorForContainerItemIdentifier:
+        // "If the item requested containerItemIdentifier does not exist in the
+        // provider, the extension should fail with NSFileProviderErrorNoSuchItem."
+        let error = spy.error as NSError?
+        XCTAssertEqual(error?.domain, NSFileProviderErrorDomain)
+        XCTAssertEqual(error?.code, NSFileProviderError.noSuchItem.rawValue)
+    }
+
+    /// prompts/150 (120 B step 3). The same header: "This is also used to
+    /// subscribe to live updates for a single document." A file or symlink
+    /// container is a document, not an error: it lists no children. Before,
+    /// Go's invalid-request fell through mapError to .serverUnreachable, which
+    /// makes fileproviderd show an error and back off.
+    func testDirectoryEnumeratorNonDirectoryContainerListsNothing() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+
+        for path in ["README.txt", "link-to-readme"] {
+            let id = try TestDomainHarness.resolveItemID(session, path: path)
+            let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(id))
+
+            let exp = expectation(description: "enumerateItems \(path)")
+            let spy = EnumerationObserverSpy(exp)
+            enumerator.enumerateItems(for: spy, startingAt: NSFileProviderPage(Data()))
+            wait(for: [exp], timeout: 5)
+
+            XCTAssertNil(spy.error, "\(path): a document container must not fail")
+            XCTAssertTrue(spy.enumerated.isEmpty, "\(path): a document has no children")
+            XCTAssertEqual(spy.finishedPage, .some(.none), "\(path): one empty page")
+        }
+    }
+
+    // MARK: Paging guarantee (prompts/150, 120 B step 2)
+    //
+    // Pages are offsets into the child list, sorted by name, which a
+    // DirectoryEnumerator fetches once and keeps for its lifetime. So within one
+    // instance every child is listed exactly once, as of the first page, even
+    // if the directory changes between pages. A new instance resumed from a
+    // saved page fetches a fresh list: unchanged, it resumes exactly; after a
+    // create or delete sorting before the offset, one child is repeated or
+    // skipped. The tests below pin both. prompts/150 Findings has the decision
+    // proposal (a name-keyed page).
+
+    /// A directory with children d0…d5.
+    private func makeSixChildDir(_ session: DomainSession) throws -> FFIItem {
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-page-\(UUID().uuidString)", type: "d"))
+        for i in 0..<6 {
+            _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
+        }
+        return dir
+    }
+
+    private func childID(_ session: DomainSession, _ dir: FFIItem, _ name: String) throws -> String {
+        guard let kid = try session.enumerate(container: DomainSession.fpID(dir.id)).first(where: { $0.name == name }) else {
+            throw XCTSkip("\(name) missing from the test directory")
+        }
+        return kid.id
+    }
+
+    /// One page of three from `enumerator`.
+    private func pageOfThree(_ enumerator: DirectoryEnumerator, from page: NSFileProviderPage) -> (names: [String], next: NSFileProviderPage?) {
+        let exp = expectation(description: "enumerateItems")
+        let spy = PagedEnumerationObserverSpy(exp, suggestedPageSize: 3)
+        enumerator.enumerateItems(for: spy, startingAt: page)
+        wait(for: [exp], timeout: 10)
+        XCTAssertNil(spy.error)
+        guard case .some(let next) = spy.finishedPage else {
+            XCTFail("enumeration did not finish")
+            return (spy.enumerated.map(\.filename), nil)
+        }
+        return (spy.enumerated.map(\.filename), next)
+    }
+
+    func testDirectoryEnumeratorOneInstanceListsItsFirstSnapshotAcrossPages() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+        let first = pageOfThree(enumerator, from: NSFileProviderPage(Data()))
+        XCTAssertEqual(first.names, ["d0", "d1", "d2"])
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        // Deletes on both sides of the offset: the cached list still has them.
+        try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
+        try session.deleteItem(try childID(session, dir, "d4"), recursive: false)
+
+        let second = pageOfThree(enumerator, from: next)
+        XCTAssertEqual(second.names, ["d3", "d4", "d5"],
+                       "one instance pages its first list: no skip, no repeat, deleted children still listed")
+        XCTAssertNil(second.next)
+    }
+
+    func testDirectoryEnumeratorRecreatedResumesExactlyWhenUnchanged() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let first = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)),
+                                from: NSFileProviderPage(Data()))
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
+        XCTAssertEqual(first.names + second.names, ["d0", "d1", "d2", "d3", "d4", "d5"])
+        XCTAssertNil(second.next)
+    }
+
+    func testDirectoryEnumeratorRecreatedSkipsAChildAfterADeleteBeforeTheOffset() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let first = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)),
+                                from: NSFileProviderPage(Data()))
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
+
+        let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
+        XCTAssertEqual(second.names, ["d4", "d5"],
+                       "offset 3 into the fresh list [d1…d5] skips d3: the hazard prompts/150 proposes fixing")
+    }
+
+    func testDirectoryEnumeratorRecreatedRepeatsAChildAfterACreateBeforeTheOffset() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let first = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)),
+                                from: NSFileProviderPage(Data()))
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        _ = try session.createItem(.init(parentID: dir.id, name: "a-early", type: "d"))
+
+        let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
+        XCTAssertEqual(second.names, ["d2", "d3", "d4"],
+                       "offset 3 into the fresh list [a-early, d0…d5] repeats d2")
     }
 
     func testDirectoryEnumeratorEnumerateChangesIsANoOpEchoingTheAnchor() throws {
