@@ -1,7 +1,7 @@
 ---
 id: 120
 title: "Sanity-check every fileproviderd↔extension interaction: inventory each payload, then prove we never hand fileproviderd inconsistent answers"
-status: backlog
+status: in-progress
 priority: high
 type: research
 created: 2026-11-03
@@ -68,6 +68,49 @@ exists. Between 11-03 and now the issue only had doc edits.
 **Rules:** the full runbook §10 gate on this branch's build before merging.
 Commit or push only when asked. Never `find`/`ls` on a mount. Never open
 fileproviderd's database files directly; use `fpdb.Clone`.
+
+## Drift check (2026-11-09, HEAD a621272a)
+
+The inventory below was re-checked against the code. Rows that changed are
+marked **(drift 11-09)** in place. Summary:
+
+- **The change feed moved to KopiaWriter.** r/w domains run their Go session
+  in KopiaWriter (`app/Writer/main.swift`, reached through
+  `WriterClient.swift`). `itemUpd`/`itemDel`/`containersTouched`
+  (`session.go`:196-314) are still memory-only, but now in the writer, and a
+  reopening appex adopts the existing session (`session.go`:796-813). So an
+  appex recycle no longer loses the feed for r/w domains. It is still lost on:
+  - a writer crash, SIGTERM or redeploy (`main.swift`:212-221 closes every
+    session);
+  - `invalidate()` → `repo.close` (`Extension.swift`:334-343);
+  - the appex dying between the drain in `workingset.changes`
+    (`snapshots.go`:422-443) and `finishEnumeratingChanges`;
+  - any r/o or forced-r/o domain, whose session still lives in the appex.
+
+  **New gap:** the writer drops events for a Provider that has gone away
+  (`main.swift`:68-79). On reopen the appex only signals the working set
+  when `capsResync` is set (`Extension.swift`:301), so the clean transition
+  can wait until fileproviderd asks on its own.
+- **Fixed since 11-03:** 121 item 6 (version churn, fixed by 050 `76ad85de`:
+  `rec.CommittedContentVersion()`, `ops.go`:148-153); item 9 (r/o mutations,
+  fixed by 135); size-0 partial fetch (fixed by 136).
+- **Can't happen:** 121 item 7. A record only goes dirty through reconcile,
+  `createEntry` (no Base) or `UpdateContent` (files only, `store.go`:1452).
+  So no symlink is ever dirty with a Base.
+- **Worse since 135:** 121 item 12. `session()` can now wait about 30 s for the
+  writer, and the read-only fallback item is not recorded in capsMode
+  (`capsresync.go`:58-72), so the 135 re-report never corrects it.
+- **Caution:** [[144-sync-anchor-expired-tight-loop]]: `.syncAnchorExpired`
+  from the working set makes fileproviderd loop at about 240 calls/s. Any
+  design that answers it (E, C) must deal with that.
+- **Work split** (2026-11-09) into stream sub-issues, each worked in its own
+  worktree: [[146-fp120-item-builders-item-for]] (A),
+  [[147-fp120-working-set-feed-anchors-lifecycle]] (E, L),
+  [[148-fp120-mutation-answers-create-modify-delete]] (H, I, J),
+  [[149-fp120-fetch-fidelity]] (F, G),
+  [[150-fp120-enumeration-and-actions]] (B, C, D, K),
+  [[151-fp120-z-audit-tooling]] (Z tooling, guest dry run only). M comes
+  after these.
 
 ## Goal
 
@@ -206,12 +249,12 @@ synthetic `.metadata_never_index`.
 | `tagData` | the `_kMDItemUserTags` xattr | |
 | `extendedAttributes` | xattrs that pass `fileProviderSyncs` | |
 | `fileSystemFlags` | owner rwx from the mode; dirs always rwx | `.hidden` / `.pathExtensionHidden` never set, though `UF_HIDDEN` is stored for package files (113). |
-| `itemVersion.contentVersion` | clean: ObjectID; dirty: `local:<gen>`; package: `pkg:<gen>`; sentinel: `neverindex-2` | Changes from `local:N` to the ObjectID on every commit with **unchanged bytes**. The header says a contentVersion change makes fileproviderd assume new content and re-download if needed. 116 saw this transition trigger the hard-link split. |
+| `itemVersion.contentVersion` **(drift 11-09)** | clean: ObjectID, or the kept `local:<gen>` after our own commit (050, `CommittedContentVersion`); Debug `fault-stale` injection; dirty: `local:<gen>`; package: `pkg:<gen>`; sentinel: `neverindex-2` | Changes from `local:N` to the ObjectID on every commit with **unchanged bytes**. The header says a contentVersion change makes fileproviderd assume new content and re-download if needed. 116 saw this transition trigger the hard-link split. |
 | `itemVersion.metadataVersion` | name, size, modTime (float), mode, xattr digest, joined by a bar | No parent ID; float formatting of the mtime. Fine per the header (fileproviderd only stores it), but unprincipled. |
 | `isUploaded` / `isUploading` | `!dirty` / `uploading` | Eviction safety depends on this (runbook §3). |
 | `uploadingError` | **not returned** | Could surface a failed snapshot, a conflict (Q8), or a permanently skipped commit straggler (§7). |
 | `downloadingError` | not returned | |
-| `capabilities` | read-only or read-write sets (`Item.capabilities`) | `makeItem` uses `(try? session().isReadOnly) ?? true`: if the session can't open, items flip to read-only capabilities (candidate inconsistency). |
+| `capabilities` **(drift 11-09)** | read-only or read-write sets (`Item.capabilities`); `readOnlyDomain` = configured r/o, pinned, or forced r/o (writer down); a mode change re-reports every item (135, `capsresync.go`) | `makeItem` uses `(try? session().isReadOnly) ?? true`: if the session can't open, items flip to read-only capabilities (candidate inconsistency). |
 | `contentPolicy` | `.downloadLazily` for files and packages, else `.inherited` | |
 | `childItemCount` | not returned | Cheap for a fully registered dir (`enumeratedAt` == Base ObjectID). |
 | `typeAndCreator` | not returned | Carried as FinderInfo (`Item.xattrsCarriedElsewhere`). |
@@ -251,6 +294,7 @@ synthetic `.metadata_never_index`.
 ### `WorkingSetEnumerator.enumerateChanges(for:from:)`
 
 - **Given:** observer (`suggestedBatchSize` used); `from` anchor **ignored**
+- **(drift 11-09)** `moreComing` now passes `changes.more` (135 re-report); Swift sends `batchSize` to Go. Session lives in KopiaWriter for r/w.
 - **Returned:** Runs `rebaseToLatest`, then **drains** the in-memory sets: `didUpdate` (chunks), `didDeleteItems` (chunks), one `finishEnumeratingChanges(upTo: changeGen, moreComing: false)`. Then `signalEnumerator` for each touched container.
 - **Could return, don't:** **The SDK says** (`NSFileProviderManager.h`, `signalEnumerator`): "When using NSFileProviderReplicatedExtension, only call this method with NSFileProviderWorkingSetContainerItemIdentifier. Other container identifiers are ignored." So the touched-container signals from 044 should be no-ops (check what made 044's live check pass). `.syncAnchorExpired` when `from` is unknown. `moreComing: true` between batches. A persisted change journal keyed by anchor (see E).
 
@@ -269,6 +313,7 @@ synthetic `.metadata_never_index`.
 ### `fetchPartialContents(for:version:request:minimalRange:aligningTo:options:)`
 
 - **Given:** identifier; `version` (ignored); `minimalRange`; `alignment`; `options` (**`.strictVersioning` ignored**)
+- **(drift 11-09)** size-0 → empty scratch file and `[0,0)` (136).
 - **Returned:** URL (clone of the sparse cache or a delta read); `Item`; the **covering region** (may be larger than asked, prompts/018); flags `[]`
 - **Could return, don't:** `.knownSparseRanges` when the region is `[0, EOF]`. Honour `.strictVersioning` (the header says fail with `NSFileProviderErrorVersionNoLongerAvailable`). Edge case: size-0 file → `length = 0`.
 
@@ -287,7 +332,7 @@ synthetic `.metadata_never_index`.
 ### `deleteItem(identifier:baseVersion:options:request:)`
 
 - **Given:** identifier; `baseVersion` (**ignored**); `options` (`.recursive` used)
-- **Returned:** success, or an error via `mapError`
+- **Returned:** success, or an error via `mapError`. **(drift 11-09)** r/o → `.deletionRejected` (135); packages forced recursive.
 - **Could return, don't:** **The header**: "If the deletion targets an item that is unknown from the extension … the extension should report a success." `opItemDelete` returns `op-failed` for an unknown item → default → `.serverUnreachable` (retry with backoff). Candidate bug. **The header**: on a recursive delete "the provider should take care of reporting the deletion of all the deleted items through the working set". `Store.Delete(recursive)` purges descendants without `markItemsRemoved`. `.deletionRejected` for a stale `baseVersion` or a read-only domain (today read-only → `noSuchItem`).
 
 ### `performAction` / `supportedServiceSources` (custom actions, `Info.plist`)
@@ -313,12 +358,13 @@ They are the in-process oracle the sub-prompts below lean on.
 
 ### Extension → fileproviderd calls
 
+**(drift 11-09)** also `signalEnumerator(.workingSet)` from `reopenThroughWriter`, `writerLost`, `noteModeChanged`; `signalErrorResolved(.cannotSynchronize)` (135).
 `signalEnumerator(.workingSet)` (Go `snapshot.started`/`completed` events,
 15-min poll, FetchNow, SnapshotNow, PutBack receiver);
 `signalEnumerator(<container>)` (touched containers, ignored per the SDK);
 `evictItem`; `getUserVisibleURL`; app side `add`/`remove`/
 `disconnect`/`reconnect`. Never used: `waitForStabilization`,
-`waitForChanges(below:)`, `signalErrorResolved`, `reimportItems(below:)`,
+`waitForChanges(below:)`, `reimportItems(below:)`,
 `requestModification(of:)`, `requestDownload`.
 
 ## Global invariants
@@ -838,5 +884,21 @@ entitlement is available to this team (L3UL39T9CD).
 
 ### Findings
 
-_(empty: append one line per confirmed or refuted candidate, with a link to
-its issue or test)_
+_(one line per confirmed or refuted candidate, with a link to its issue or test)_
+
+- 121 item 6 / candidate 4 (contentVersion churn on commit): **fixed** by
+  050 (`76ad85de`, `commit_refetch_test.go`). Limits: only bytes this
+  session uploaded, only while the Base ObjectID is unchanged.
+- 121 item 7 (dirty symlink with Base, no target): **refuted**. Unreachable
+  state: only `UpdateContent` dirties a Based record and it rejects non-files
+  (`store.go`:1452). Code reading 2026-11-09.
+- 121 item 9 / candidate 7 (r/o mutations → `noSuchItem`): **fixed** by 135.
+- Candidate 3 (`touch -m` not stored, `[]` pending): **confirmed** live as
+  [[143-touch-t-mtime-reverted-on-mount]]; fix owned by
+  [[148-fp120-mutation-answers-create-modify-delete]].
+- [[144-sync-anchor-expired-tight-loop]]: **confirmed**, relevant to C/E.
+- `FP_snapshot` dir-version staleness and `.DS_Store` missing `FS_snapshot`
+  row (145 fpstate): open, owned by [[149-fp120-fetch-fidelity]] /
+  [[147-fp120-working-set-feed-anchors-lifecycle]].
+- Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
+  by the writer move; residual cases in the drift check, owned by 147.
