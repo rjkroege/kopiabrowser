@@ -1,11 +1,11 @@
 ---
 id: 156
 title: "Extension.invalidate() closes the KopiaWriter session: every graceful Provider exit drops the working-set feed, commits pending edits with no report, and holds sessionLock across an upload"
-status: backlog
+status: done
 priority: high
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, writer, working-set, invalidate, lifecycle, 120]
 ---
 

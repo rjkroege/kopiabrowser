@@ -1,7 +1,7 @@
 ---
 id: 160
 title: "Persist the pending working-set changes when a session closes, reload them on open, and have the open/adopt reply tell the Provider to signal (147 journal stage 1: fixes loss windows W1, W1b, W4)"
-status: backlog
+status: done
 priority: high
 type: feature
 created: 2026-11-10

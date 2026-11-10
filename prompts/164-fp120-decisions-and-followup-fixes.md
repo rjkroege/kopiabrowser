@@ -367,7 +367,15 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   Merged `120-fp-consistency` into main as **d9926a51** (`--no-ff`, not
   pushed). The six old agent worktrees and their branches were merged and
   clean, and are removed.
-- **Base: main d9926a51.**
+- **Base: main 97063e95** (d9926a51 plus this progress note).
+- **Group A (156+160)** merged **a2e8704d** (branch commit 4e42f450). Guest gate
+  on the branch tree: vm-test-swift (ext 192/1 skipped/0 fail, app 91/0),
+  ui-smoke, package-roundtrip, vm-e2e PASS; actionaudit 0/0/0. Live: invalidate
+  sends `repo.detach`, next Provider adopts with `pendingChanges=true`; pending
+  set survives `pkill KopiaWriter`. `make test` on main PASS. Interpretation
+  taken: "nothing pending" for the 30-min idle close = no uncommitted edits and
+  no upload; unreported working-set changes don't block it (160 saves them).
+  Note for E: a request racing `repo.closeDomain` still gets `bad-handle`.
 
 ## Notes
 
