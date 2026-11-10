@@ -346,6 +346,16 @@ var ErrHasChildren = errors.New("has local children")
 // "pi-game-boy" incident (runbook.md §2).
 var ErrParentNotFound = errors.New("unknown parent")
 
+// ErrUnknownItem indicates Delete was asked to delete an item the store
+// doesn't hold: never allocated, already removed, or already a tombstone.
+// Distinguished so item.delete can report success, as
+// NSFileProviderReplicatedExtension.h's deleteItem asks ("If the deletion
+// targets an item that is unknown from the extension because that item may
+// have already been deleted remotely, then the extension should report a
+// success"). As the generic op-failed it was .serverUnreachable, retried
+// forever (prompts/148, 121 item 1).
+var ErrUnknownItem = errors.New("unknown item")
+
 // Store is the metadata/delta store for one domain.
 type Store struct {
 	db       *bolt.DB
@@ -1644,9 +1654,25 @@ func (s *Store) Rename(itemID, newParentID, newName string) error {
 // planted for a base-backed itemID masks its whole base subtree, including
 // any descendants that were never registered in the first place, so
 // purgeChildrenLocked never needs to fault those in.
+//
+// An item the store doesn't hold (or holds only as a tombstone) fails with
+// ErrUnknownItem.
 func (s *Store) Delete(itemID string, recursive bool) error {
+	_, err := s.DeletePurged(itemID, recursive)
+	return err
+}
+
+// DeletePurged is Delete, also returning the IDs of the descendants a
+// recursive delete purged, for the working-set change feed: deleteItem asks
+// that "If the deletion is recursive the provider should take care of
+// reporting the deletion of all the deleted items through the working set"
+// (prompts/148, 121 item 10). itemID itself is not in the list, and neither
+// is anything below a package directory, whose descendants fileproviderd
+// never sees (design.md §5.2). The list assumes itemID itself is visible:
+// a caller deleting inside a package (session/package.go) ignores it.
+func (s *Store) DeletePurged(itemID string, recursive bool) ([]string, error) {
 	if itemID == RootID {
-		return errors.New("cannot delete the root")
+		return nil, errors.New("cannot delete the root")
 	}
 
 	s.mu.Lock()
@@ -1654,15 +1680,17 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 
 	rec, ok := s.getLocked(itemID)
 	if !ok || rec.Tombstone {
-		return errors.Errorf("unknown item %q", itemID)
+		return nil, errors.Wrapf(ErrUnknownItem, "item %q", itemID)
 	}
+
+	var purged []string
 
 	if kids := s.childrenOfLocked(itemID); len(kids) > 0 {
 		if !recursive {
-			return errors.Wrapf(ErrHasChildren, "item %q has local children", itemID)
+			return nil, errors.Wrapf(ErrHasChildren, "item %q has local children", itemID)
 		}
 
-		s.purgeChildrenLocked(itemID)
+		s.purgeChildrenLocked(itemID, rec.PackageType == "", &purged)
 	}
 
 	if rec.ContentFile != "" {
@@ -1679,7 +1707,7 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 		// at BaseParentID "" would plant a permanent, un-clearable garbage
 		// tombstone under a parent ID that names nothing.
 		s.deleteRecordLocked(itemID)
-		return nil
+		return purged, nil
 	}
 
 	// return to base placement and tombstone it there
@@ -1689,7 +1717,7 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 	rec.Tombstone = true
 	s.putRecordLocked(&rec)
 
-	return nil
+	return purged, nil
 }
 
 // purgeChildrenLocked recursively removes every registered descendant of
@@ -1700,14 +1728,22 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 // from future enumeration and snapshots (prompts/design.md §5.2). Cost is
 // O(registered descendants), never the live/unregistered base tree: a
 // directory that was never enumerated simply has nothing here to purge.
-func (s *Store) purgeChildrenLocked(parentID string) {
+//
+// Each purged ID is appended to purged when visible is true. A package
+// directory's own descendants are never visible (fileproviderd sees only the
+// package), so visibility stops below one.
+func (s *Store) purgeChildrenLocked(parentID string, visible bool, purged *[]string) {
 	for name, childID := range s.childrenOfLocked(parentID) {
 		child, ok := s.getLocked(childID)
 		if !ok || child.Tombstone {
 			continue
 		}
 
-		s.purgeChildrenLocked(childID)
+		s.purgeChildrenLocked(childID, visible && child.PackageType == "", purged)
+
+		if visible {
+			*purged = append(*purged, childID)
+		}
 
 		if child.ContentFile != "" {
 			os.Remove(filepath.Join(s.deltaDir, child.ContentFile)) //nolint:errcheck
