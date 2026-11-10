@@ -900,5 +900,18 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
 - `FP_snapshot` dir-version staleness and `.DS_Store` missing `FS_snapshot`
   row (145 fpstate): open, owned by [[149-fp120-fetch-fidelity]] /
   [[147-fp120-working-set-feed-anchors-lifecycle]].
+- **146 merged (50c316de), sub-prompt A:**
+  - 121 item 8 (UnderGit): **confirmed and fixed** (b2083d92,
+    `TestConsistencyRecordStatesEnumerateMatchesItemGet`).
+  - 121 item 12 (`makeItem` r/o fallback): **confirmed and fixed**
+    (fca0588b, `testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`,
+    red then green on the VM).
+  - I1 holds for all three builders (`session/consistency_test.go`; Swift
+    `testEnumeratedItemsMatchItemForOnFreshAndReopenedStore`).
+  - Item 7: refuted and pinned (`TestDirtySymlinkWithBaseIsUnreachable`).
+  - Not-found audit: a closing session answers `not-found`, filed as
+    [[152-item-get-on-closing-session-answers-not-found]]. The sentinel
+    answers for any parent (decision D1, open).
+  - Symlink target read failure answers with no target (decision D2, open).
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.

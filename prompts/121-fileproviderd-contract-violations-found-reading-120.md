@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: bug
 created: 2026-11-03
-updated: 2026-11-03
+updated: 2026-11-09
 tags: [fileprovider, contract, error-mapping, working-set, sync-anchor, item-version, modifyItem, deleteItem]
 ---
 
@@ -151,3 +151,11 @@ non-bugs get a one-line refutation with the evidence.
 - 9: fixed in [[135-rw-capabilities-cached-after-domain-turns-ro]]
   (branch `135-rw-capabilities-after-ro`, VM-verified 2026-11-07 for create/modify): r/o
   create/modify → `.cannotSynchronize`, delete → `.deletionRejected`.
+- 6: fixed by 050 (`76ad85de`, `commit_refetch_test.go`), found by 120's
+  drift check 2026-11-09.
+- 7: refuted, the state can't be reached. Pinned by
+  `TestDirtySymlinkWithBaseIsUnreachable` (146, b2083d92).
+- 8: fixed in [[146-fp120-item-builders-item-for]] (b2083d92): `itemFromDirEntry`
+  sets `UnderGit`.
+- 12: fixed in 146 (fca0588b): `makeItem(_:from:)` takes the answering
+  session; VM test red then green.

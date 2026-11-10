@@ -1,7 +1,7 @@
 ---
 id: 146
 title: "120 sub-prompt A: prove item(for:) returns the same item as every other path (three Go item builders, Item mapping), fix the UnderGit and makeItem read-only fallback divergences"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-11-09
