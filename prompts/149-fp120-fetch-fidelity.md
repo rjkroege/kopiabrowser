@@ -93,8 +93,13 @@ Branch `worktree-agent-ad13f3a6593ee0bfd` (from d250c64f), 2026-11-09.
 - Swift tests (b4a7ac36, red on that commit, green on e983ca77):
   `testFetchContentsReturnsTheItemOfTheBytesWhenEditedMidFetch` and
   `testFetchPartialContentsReturnsTheItemOfTheBytesWhenEditedMidFetch`.
-  `fetchHookBeforeRead` is a test-only hook. **VM run: pending** (see
-  below).
+  `fetchHookBeforeRead` is a test-only hook. **VM run (2026-11-09):**
+  - on b4a7ac36 plus the hook's compile fix (b82117dc; cbbe870f on the
+    branch): 9 failures, all in the three new tests. They returned
+    `local:1`/size 1000 with 5000 bytes of `local:2`, `{0,1000}` instead
+    of `{0,4096}`, and lengths -3 and -7192 past EOF;
+  - on cbbe870f: ext 175 tests (1 skipped) with 0 failures, app 91 tests
+    with 0 failures.
 
 **F2. Does the package tree match `pkg:<gen>`? No, in two ways.**
 - (a) **Confirmed and fixed (250dab65):** `package.materialize` could run
@@ -160,7 +165,7 @@ fixed.**
   (e983ca77).
 - **Swift's dirty path (e983ca77).** It used to report a negative length
   for a request past EOF. It now mirrors `alignedRequest`. The test is
-  `testFetchPartialContentsPastEOFReturnsALegalRange` (Swift, VM pending).
+  `testFetchPartialContentsPastEOFReturnsALegalRange` (Swift: red, then green in the VM).
 - Live context: the host log has **no** `fetchPartialContents` calls in 14
   days and 9 `fetchContents` calls. G mostly matters for media previews
   that haven't happened here yet.
