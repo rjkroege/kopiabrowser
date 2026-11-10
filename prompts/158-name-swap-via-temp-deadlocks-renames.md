@@ -104,3 +104,41 @@ the snapshot and the disk all agreeing. No rename is retried forever.
   "swapB.txt" already exists under "root"`. `TestParkedRecordExcludedFromSnapshot`
   and the store tests (`TestRenameParkingMovesOccupantAway`,
   `TestUnparkAll`) failed with `already exists`. All pass after.
+- **Guest, 2026-11-10 (build 0d3ab43b, macOS 27.2).**
+  - `make vm-test-swift ARGS=--fixture`: PASS. ext: 193 tests, 1 skipped,
+    0 failures. app: 91 tests, 0 failures. The three new Swift tests passed.
+  - fp120 scenario (`fp120-20261110T233112Z`): **the swapA/swapB
+    MISMATCH rows are gone.** fpaudit: 321 agree, 7 known-limit,
+    2 MISMATCH. The two left are 159 (`tagged.txt` tag) and the
+    `kMDItemWhereFroms` xattr (Q5, decision 22). Pending anywhere in the
+    domain: 0. I didn't change `limits`.
+  - Writer log: `item.modify rename: parked id="i32" from=("i8","swapB.txt")
+    as ".kopiabrowser-parked-i32-swapB.txt"`. i32's own rename to
+    `swapA.txt` arrived in the same second (15:31:40). No `rename failed`
+    after the deploy, so no retry loop. The 14:42–15:04 failures in the log
+    are from the build that ran before this one.
+  - Snapshot `40339cc5…` holds swapA.txt = 3 bytes and swapB.txt =
+    2 bytes, which is right.
+  - actionaudit on the scenario window (store via `cp -c`): 4 uploads,
+    0 UNEXPLAINED, 0 MISMATCH, 17 MISSING. 16 are the known-benign
+    descendants of the new scenario directory in the first upload. The 17th
+    is new: see "New bugs".
+
+## New bugs
+
+- **A content edit racing `BuildOverlay` puts an error entry into the
+  snapshot.** Seen in the guest fp120 run above, not caused by this change.
+  `append.txt` (i42) was created at 15:31:43 as `delta/i42.1`. Snapshot Now
+  at 15:31:46 logged it going into the upload at gen 1. The append's
+  `item.modify content ok` landed in the same second and replaced the file
+  with `i42.2`. Manifest `40339cc5…` then holds an error entry: `kopia ls`
+  shows `Error in "…/append.txt": unable to open file: opening delta content
+  for "append.txt": open …/delta/i42.1: no such file or directory`. The
+  commit skipped i42 ("not found among siblings"), and the next commit
+  (`551b7169…`) has the right 8 bytes. So the edit isn't lost, but one
+  snapshot lacks the file, and actionaudit reports it as MISSING. The likely
+  cause: `freezeContent`'s hard link fails because `UpdateContent` unlinked
+  `i42.1` after `ModifiedRecords` was read, and the fallback to the live
+  delta path finds the file gone. Suggest: on a failed link, re-read the
+  record and link the current generation, or skip the item for this
+  commit. Needs a number.
