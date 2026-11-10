@@ -124,7 +124,7 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
 
 ## New bugs
 
-- **Any commit after a rebase onto another client's snapshot fails with
+- **165: any commit after a rebase onto another client's snapshot fails with
   `uploading: object not found` and stays stuck** (pre-existing, not from
   155). Control without moves on the guest: mount commit c3df8f32 → CLI
   snapshot aba7ffa4 adds `c1/ext.txt` → rebase (ext.txt visible in the
@@ -135,5 +135,22 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
   (prompts/092), so a long-lived KopiaWriter session's upload handle never
   sees the index blobs another client wrote, and the overlay's clean,
   rebased entries fail `VerifyObject`. vm-e2e misses it: write-accept
-  reattaches (`--reset`) before writing. Proposed fix: refresh `r.upload`
-  before every upload. Not fixed here.
+  reattaches (`--reset`) before writing.
+- **This is bug 165** (number assigned by the coordinator; its own file is
+  created at integration). **Fixed in group B:**
+  - Test first: `session.TestCommitAfterRebaseOntoAnotherClientsSnapshot`
+    (real fixture repository; B is a second `Manager` with its own
+    connection). Before the fix:
+    `commit after a rebase onto another client's snapshot: uploading: object not found`.
+    Green after.
+  - Fix (`createsnapshot.go`): both handles are refreshed at the top of
+    every `CreateSnapshot`. The subpath branch's own refresh (prompts/092)
+    is removed, so whole-kTLD and subpath commits share the one code path.
+  - Race check: the upload handle is used only inside `CreateSnapshot`
+    (`BuildOverlay`, the `WriteSession`, `commitSnapshotToStore`'s reads),
+    which runs under `lockSourceCommit(source)` for the whole commit, and
+    each session has its own `Repo` (read + upload). So no upload is in
+    flight on the handle being refreshed. The read handle is shared with
+    reads, but `Refresh` there was already called concurrently with reads
+    (every poll and listing).
+  - design.md §8 "Concurrency" says so.

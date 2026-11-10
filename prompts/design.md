@@ -736,6 +736,11 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   reification (perf-improvement #3). kopia's own locking handles multi-client
   access, including these two in-process handles. The read handle is refreshed
   after each upload so listing/history/conflict detection see the new manifest.
+  Both handles are refreshed at the start of every commit (under the kTLD's
+  commit lock, the only place the upload handle is used): after a rebase onto
+  another client's snapshot the overlay names objects only that client wrote,
+  and a stale upload handle failed every commit with "object not found"
+  (prompts/165).
 - **Q10 *(resolved)*** — extension entitlements include outgoing network
   (Storj); no proxy requirements beyond what Go networking already supports
   (`HTTPS_PROXY` et al. via `net/http` defaults). Nothing extra to design.
