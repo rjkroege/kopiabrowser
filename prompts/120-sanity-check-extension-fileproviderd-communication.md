@@ -952,5 +952,26 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
   - K: all four actions consistent store-side (`session/actions_test.go`).
   - Decision, low: the trash enumerator vs the header's
     `NSFeatureUnsupportedError`.
+- **147 merged (cf242dcd), sub-prompts E/L:**
+  - 121 item 3 (anchor fallback "0"): **confirmed and fixed**. The anchor is
+    flushed before it is returned (`TestWorkingSetAnchorIsDurableBeforeItIsReturned`,
+    red 3/3 before); Swift answers the highest anchor handed out, else nil.
+  - 121 item 4 / candidate 5 (container signals): **confirmed dead and
+    removed**. 044 passed because of the working-set feed (`+3 -0`
+    didUpdates). `TestRebaseFeedCarriesAChangedChildOfEveryChangedContainer`.
+  - Loss windows confirmed, one test each (`feed_loss_test.go`): W1
+    `repo.close` (writer SIGTERM, invalidate), W1b close-time flush not
+    reported, W2 drain-before-finish, W3 r/o appex crash, W4 adopted session
+    never signalled. The capsresync cursor has the W2 shape.
+    → [[156-invalidate-closes-writer-session]].
+  - L: `item.get`/anchor identical across adopt, writer restart, r/o
+    invalidate and r/o crash (except W1b).
+  - Guest: `suggestedBatchSize` = 200; vm-e2e accept passes without
+    container signals.
+  - Decisions open: batching (≤ suggestedBatchSize per reply with
+    `moreComing`, after a 20k-file cap experiment); change journal, staged
+    (stage 1 persists pending sets on close and has open/adopt carry
+    `pendingChanges`; stage 2 is a gen-keyed journal, with a full paged
+    re-report instead of `.syncAnchorExpired`).
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.

@@ -1,7 +1,7 @@
 ---
 id: 147
 title: "120 sub-prompts E and L: prove every working-set change reaches fileproviderd exactly once and anchors never go backwards, now that the feed lives in KopiaWriter"
-status: in-progress
+status: done
 priority: high
 type: research
 created: 2026-11-09

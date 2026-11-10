@@ -165,3 +165,9 @@ non-bugs get a one-line refutation with the evidence.
   to `markItemsRemoved`.
 - 5, 11: decision proposals in 148, waiting on the user (5's mtime half is
   143).
+- 3: fixed in [[147-fp120-working-set-feed-anchors-lifecycle]] (9e2391c5,
+  44d03433).
+- 4: dead signalling removed in 147 (70489009); 044 worked through the feed.
+- 2: mostly fixed by the writer move; residual windows W1-W4 in 147, the
+  graceful-exit case filed as [[156-invalidate-closes-writer-session]];
+  journal decision open.
