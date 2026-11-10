@@ -49,9 +49,9 @@ func (s *Session) opDebugSubtree(ctx context.Context, args json.RawMessage) []by
 		id = pkgID
 	}
 
-	rec, ok := s.st.Get(id)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", id)
+	rec, errRes := s.lookupLive(id)
+	if errRes != nil {
+		return errRes
 	}
 
 	items := []SubtreeItem{}

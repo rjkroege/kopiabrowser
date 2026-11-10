@@ -99,6 +99,11 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   open, SIGTERM, or `idle close: session N had no Provider for 30m… and
   nothing to commit`. If KopiaWriter dies, each Provider drops its session
   (`KopiaWriter went away`) and reopens it on the next request.
+- A close waits up to 15 s for requests already running on the session
+  (prompts/152). Go log `close: session N still has requests running after
+  15s; closing anyway` means one didn't finish; it then answers `op-failed`
+  (`lookup "<id>": store closed; answering op-failed, not not-found`), never
+  `not-found`.
 - Every close persists the working-set changes still owed to fileproviderd
   (Go log `close: persisting pending working-set changes: U updated, R
   removed`, store meta key `pendingWorkingSet`); the next open reloads them
@@ -1511,7 +1516,9 @@ make clean
   `invalid-request`, `unknown-op`, `bad-handle`, `not-found`, `read-only`,
   `unimplemented`, `op-failed`, `backing-gone` (prompts/075). `kfp_read`
   negative returns: -1 internal, -2 bad handle, -3 unknown item, -4 not a
-  file, -5 I/O, -6 content gone from the repository.
+  file, -5 I/O, -6 content gone from the repository. `not-found` and -3 mean
+  only "no such record": a store closed under a request is `op-failed` / -5
+  (prompts/152).
 - `repo.poll` and `changes.since` return `unimplemented` until P6.
 - Linking the archive needs `-framework CoreFoundation -framework Security
   -lresolv` (see the `smoke` Makefile target for the working recipe).

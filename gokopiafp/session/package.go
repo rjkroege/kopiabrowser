@@ -293,8 +293,12 @@ func (s *Session) opPackageMaterialize(ctx context.Context, args json.RawMessage
 	s.muPackage.RLock()
 	defer s.muPackage.RUnlock()
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone || rec.Type != string(snapshot.EntryTypeDirectory) {
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
+	}
+
+	if rec.Type != string(snapshot.EntryTypeDirectory) {
 		return errResponse(CodeNotFound, "no directory item %q", a.ItemID)
 	}
 
