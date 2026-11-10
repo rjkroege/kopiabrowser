@@ -236,6 +236,159 @@ final class ExtensionTests: XCTestCase {
                         NSRange(location: 12345, length: 678))
     }
 
+    // MARK: fetch fidelity (prompts/149, invariant I8)
+
+    /// Creates a dirty file holding `content`, runs `body` with its item,
+    /// then deletes it again so the store ends clean.
+    private func withDirtyFile(_ ext: Extension, content: Data, _ body: (Item) throws -> Void) throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try content.write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let exp = expectation(description: "createItem")
+        var created: NSFileProviderItem?
+        _ = ext.createItem(basedOn: template(name: "swifttest-fetch-\(UUID().uuidString).bin"),
+                           fields: [], contents: scratch, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            created = item
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        let item = try XCTUnwrap(created as? Item)
+
+        defer {
+            let del = expectation(description: "deleteItem")
+            _ = ext.deleteItem(identifier: item.itemIdentifier, baseVersion: dummyVersion,
+                               request: NSFileProviderRequest()) { error in
+                XCTAssertNil(error)
+                del.fulfill()
+            }
+            wait(for: [del], timeout: 5)
+        }
+
+        try body(item)
+    }
+
+    /// Makes the next fetch's read see an edit that landed right after its
+    /// item.get: what fileproviderd's modifyItem racing a fetch does.
+    private func editOnceBeforeRead(_ ext: Extension, to content: Data) throws {
+        let edit = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try content.write(to: edit)
+        let session = try ext.session()
+
+        ext.fetchHookBeforeRead = { [weak ext] ffi in
+            ext?.fetchHookBeforeRead = nil
+            XCTAssertNoThrow(try session.modifyItem(.init(itemID: ffi.id, contentPath: edit.path)))
+            try? FileManager.default.removeItem(at: edit)
+        }
+    }
+
+    func testFetchContentsReturnsTheItemOfTheBytesWhenEditedMidFetch() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let v1 = Data(repeating: 0x31, count: 1000)
+        let v2 = Data(repeating: 0x32, count: 5000)
+
+        try withDirtyFile(ext, content: v1) { item in
+            try editOnceBeforeRead(ext, to: v2)
+
+            let exp = expectation(description: "fetchContents")
+            var resultURL: URL?
+            var resultItem: Item?
+            _ = ext.fetchContents(for: item.itemIdentifier, version: nil, request: NSFileProviderRequest()) { url, item, error in
+                XCTAssertNil(error)
+                resultURL = url
+                resultItem = item as? Item
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+
+            let bytes = try Data(contentsOf: XCTUnwrap(resultURL))
+            let returned = try XCTUnwrap(resultItem)
+            let current = try ext.session().item(identifier: item.itemIdentifier)
+
+            XCTAssertEqual(bytes, v2, "the fetch read the edited content")
+            XCTAssertEqual(returned.documentSize?.int64Value, Int64(bytes.count), "documentSize must match the bytes")
+            XCTAssertEqual(returned.ffi.version, current.version, "contentVersion must be the version of the bytes")
+        }
+    }
+
+    func testFetchPartialContentsReturnsTheItemOfTheBytesWhenEditedMidFetch() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let v1 = Data(repeating: 0x31, count: 1000)
+        let v2 = Data(repeating: 0x32, count: 10000)
+
+        try withDirtyFile(ext, content: v1) { item in
+            try editOnceBeforeRead(ext, to: v2)
+
+            let exp = expectation(description: "fetchPartialContents")
+            var resultURL: URL?
+            var resultItem: Item?
+            var resultRange = NSRange(location: -1, length: -1)
+            _ = ext.fetchPartialContents(for: item.itemIdentifier, version: dummyVersion, request: NSFileProviderRequest(),
+                                         minimalRange: NSRange(location: 0, length: 4096),
+                                         aligningTo: 4096, options: []) { url, item, range, _, error in
+                XCTAssertNil(error)
+                resultURL = url
+                resultItem = item as? Item
+                resultRange = range
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+
+            let bytes = try Data(contentsOf: XCTUnwrap(resultURL))
+            let returned = try XCTUnwrap(resultItem)
+            let current = try ext.session().item(identifier: item.itemIdentifier)
+
+            XCTAssertEqual(returned.ffi.version, current.version, "contentVersion must be the version of the bytes")
+            XCTAssertEqual(returned.documentSize?.int64Value, Int64(v2.count))
+            XCTAssertEqual(resultRange, NSRange(location: 0, length: 4096))
+            XCTAssertGreaterThanOrEqual(bytes.count, 4096)
+            XCTAssertEqual(bytes.prefix(4096), v2.prefix(4096))
+        }
+    }
+
+    /// A request at or past EOF (fileproviderd holding an older, larger
+    /// size) must still get a legal range: aligned, within [0, size],
+    /// reaching EOF. The dirty path used to report a negative length.
+    func testFetchPartialContentsPastEOFReturnsALegalRange() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        func check(_ identifier: NSFileProviderItemIdentifier, size: Int, _ what: String) {
+            for (location, alignment) in [(size, 4096), (size + 10000, 4096), (size + 3, 1)] {
+                let exp = expectation(description: "fetchPartialContents \(what) at \(location)")
+                var got = NSRange(location: -1, length: -1)
+                _ = ext.fetchPartialContents(for: identifier, version: dummyVersion, request: NSFileProviderRequest(),
+                                             minimalRange: NSRange(location: location, length: 100),
+                                             aligningTo: alignment, options: []) { _, _, range, _, error in
+                    XCTAssertNil(error, "\(what) at \(location)")
+                    got = range
+                    exp.fulfill()
+                }
+                wait(for: [exp], timeout: 10)
+
+                XCTAssertGreaterThanOrEqual(got.length, 0, "\(what) at \(location)")
+                XCTAssertEqual(got.location % alignment, 0, "\(what) at \(location)")
+                XCTAssertEqual(got.location + got.length, size, "\(what) at \(location) must reach EOF")
+            }
+        }
+
+        let readme = NSFileProviderItemIdentifier(try TestDomainHarness.resolveItemID(session, path: "README.txt"))
+        check(readme, size: Int(try session.item(identifier: readme).size), "clean")
+
+        try withDirtyFile(ext, content: Data(repeating: 0x33, count: 1000)) { item in
+            check(item.itemIdentifier, size: 1000, "dirty")
+        }
+    }
+
     // MARK: makeItem
 
     func testMakeItemReflectsDomainReadOnlyFlag() throws {

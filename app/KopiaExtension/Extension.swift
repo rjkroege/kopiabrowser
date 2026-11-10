@@ -33,6 +33,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     private let sessionLock = NSLock()
     private var cachedSession: DomainSession?
+
+    /// Tests only (prompts/149): runs in fetchContents/fetchPartialContents
+    /// after the item.get and before the bytes are read, with the item that
+    /// item.get returned. Lets a test edit the item in between.
+    var fetchHookBeforeRead: ((FFIItem) -> Void)?
     private var pollTimer: DispatchSourceTimer?
 
     // Cross-domain Put Back's process boundary (prompts/064 direction 7,
@@ -441,6 +446,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
                 let ffi = try session.item(identifier: itemIdentifier)
+                self.fetchHookBeforeRead?(ffi)
 
                 // Drive Finder's circular download indicator: totalUnitCount is
                 // the file size and session.read advances completedUnitCount per
@@ -533,6 +539,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
                 let ffi = try session.item(identifier: itemIdentifier)
+                self.fetchHookBeforeRead?(ffi)
 
                 // align the requested range outward, clamped to file size
                 let align = Int64(alignment)
