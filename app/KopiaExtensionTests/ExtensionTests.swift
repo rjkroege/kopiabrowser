@@ -846,6 +846,46 @@ final class ExtensionTests: XCTestCase {
         assertI6(renamed, gotName, fields: [.filename], pending: namePending)
     }
 
+    /// prompts/159: modifyItem tagData arrives as fileproviderd's archive
+    /// (not the xattr's bytes). It must be stored as the
+    /// com.apple.metadata:_kMDItemUserTags xattr Finder writes, so a snapshot
+    /// restored outside the mount carries a tag Finder can read, and the
+    /// answer carries the same tags.
+    func testModifyItemStoresArchivedTagDataAsFinderXattr() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("tag me".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let name = "swifttest-159-tag-\(UUID().uuidString).txt"
+        let (created, _) = try create(ext, fileTemplate(name: name, mode: 0o600, modTime: Date(timeIntervalSince1970: 1_600_000_000)),
+                                      fields: [.filename, .parentItemIdentifier, .contents], contents: scratch)
+        defer { XCTAssertNil(delete(ext, created.itemIdentifier)) }
+
+        let sent = TagTemplate(created.itemIdentifier, parent: created.parentItemIdentifier, name: name,
+                               tagData: TagFixtures.archivedRed)
+        let exp = expectation(description: "modifyItem tagData")
+        var answered: NSFileProviderItem?
+        _ = ext.modifyItem(sent, baseVersion: dummyVersion, changedFields: [.tagData], contents: nil,
+                           request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            answered = item
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+
+        let stored = try ext.session().item(identifier: created.itemIdentifier).xattrs?[Item.userTagsXattr]
+        let storedTags = stored.flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) } as? [String]
+        XCTAssertEqual(storedTags, ["Red\n6"], "stored tag xattr: \(stored?.prefix(40).base64EncodedString() ?? "nil")")
+
+        let answeredTagData = try XCTUnwrap(answered?.tagData ?? nil)
+        let answeredTags = (try? PropertyListSerialization.propertyList(from: answeredTagData, format: nil)) as? [String]
+        XCTAssertEqual(answeredTags, ["Red\n6"])
+    }
+
     /// prompts/143 (121 item 5): a modification date on its own (`touch -t`)
     /// is not stored, yet answered with nothing pending, so fileproviderd
     /// puts the old date back on disk. Expected to fail until 143 is fixed;
@@ -1172,5 +1212,21 @@ final class ExtensionTests: XCTestCase {
         let ext = Extension(domain: domain)
 
         ext.handleGoEvent("not json")
+    }
+}
+
+/// A modifyItem template carrying tagData exactly as fileproviderd sends it
+/// (Item can only carry the stored xattr; prompts/159).
+private final class TagTemplate: NSObject, NSFileProviderItemProtocol {
+    let itemIdentifier: NSFileProviderItemIdentifier
+    let parentItemIdentifier: NSFileProviderItemIdentifier
+    let filename: String
+    let tagData: Data?
+
+    init(_ id: NSFileProviderItemIdentifier, parent: NSFileProviderItemIdentifier, name: String, tagData: Data?) {
+        itemIdentifier = id
+        parentItemIdentifier = parent
+        filename = name
+        self.tagData = tagData
     }
 }
