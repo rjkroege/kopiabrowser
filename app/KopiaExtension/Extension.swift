@@ -995,6 +995,19 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     completionHandler(Self.mapError(error))
                 }
             }
+        case "org.liqui.kopiabrowser.action.AuditSubtree":
+            // prompts/151 (120 sub-prompt Z): read-only. Off `queue`: it
+            // waits on fileproviderd's materialized and pending enumerators.
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let url = try self.auditSubtree(itemIdentifiers.first ?? .rootContainer)
+                    extLog.info("performAction AuditSubtree done: \(url.path, privacy: .public)")
+                    completionHandler(nil)
+                } catch {
+                    extLog.error("performAction AuditSubtree failed: \(error.localizedDescription, privacy: .public)")
+                    completionHandler(Self.mapError(error))
+                }
+            }
         case "org.liqui.kopiabrowser.action.EvictHierarchy":
             // Real progress, not the placeholder every other action here
             // returns: this can mean thousands of evictItem calls, so
@@ -1366,5 +1379,204 @@ enum Faults {
         }
         extLog.error("FAULT \(what, privacy: .public) item=\(id, privacy: .public)")
         return true
+    }
+}
+
+// MARK: Audit Subtree (prompts/151, 120 sub-prompt Z steps 2 and 3a)
+
+/// The report the "Audit Subtree" custom action writes to
+/// `<App Group>/logs/audit-<ts>.json`; `gokopiafp/cmd/fpaudit` reads it
+/// (its `AuditReport` mirrors this, field for field). `items` are what this
+/// extension tells fileproviderd (`makeItem` of every `debug.subtree` item);
+/// `materialized` and `pending` are fileproviderd's own view, read through
+/// its materialized and pending set enumerators.
+struct AuditReport: Encodable {
+    struct ItemRecord: Encodable {
+        let path: String
+        let id: String
+        let parent: String
+        let filename: String
+        let type: String
+        let packageType: String?
+        let contentType: String
+        let documentSize: Int64?
+        let symlinkTargetPath: String?
+        let contentModificationDate: Double?
+        let isUploaded: Bool
+        let isUploading: Bool
+        let contentVersion: String
+        let metadataVersion: String
+        let capabilities: UInt
+        let fileSystemFlags: UInt
+        let contentPolicy: Int
+        let extendedAttributes: [String: Data]
+        let tagData: Data?
+    }
+
+    struct SystemItem: Encodable {
+        let id: String
+        let parent: String
+        let filename: String
+        let contentVersion: String
+        let isUploaded: Bool?
+        let isDownloaded: Bool?
+        let documentSize: Int64?
+        let uploadingError: String?
+        let downloadingError: String?
+    }
+
+    let version = 1
+    let taken: String
+    let domain: String
+    let displayName: String
+    let readOnly: Bool
+    let rootID: String
+    let rootPath: String
+    let truncated: Bool
+    let items: [ItemRecord]
+    let materialized: [SystemItem]
+    let materializedError: String?
+    let pending: [SystemItem]
+    let pendingError: String?
+}
+
+/// Collects every page of an enumerator fileproviderd hands us (the
+/// materialized or pending set), synchronously, bounded by a timeout.
+private final class CollectingObserver: NSObject, NSFileProviderEnumerationObserver {
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private(set) var items: [NSFileProviderItem] = []
+    private(set) var next: NSFileProviderPage?
+    private(set) var error: Error?
+
+    func didEnumerate(_ updatedItems: [NSFileProviderItem]) {
+        lock.lock()
+        items.append(contentsOf: updatedItems)
+        lock.unlock()
+    }
+
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?) {
+        next = nextPage
+        done.signal()
+    }
+
+    func finishEnumeratingWithError(_ error: Error) {
+        self.error = error
+        done.signal()
+    }
+
+    /// Every item of enumerator, page by page; nil plus a message on failure.
+    static func collect(_ enumerator: NSFileProviderEnumerator, timeout: TimeInterval = 60) -> ([NSFileProviderItem], String?) {
+        defer { enumerator.invalidate() }
+
+        var all: [NSFileProviderItem] = []
+        var page = NSFileProviderPage(rawValue: Data())
+
+        for _ in 0..<10_000 {
+            let o = CollectingObserver()
+            enumerator.enumerateItems(for: o, startingAt: page)
+            if o.done.wait(timeout: .now() + timeout) == .timedOut {
+                return (all, "timed out after \(Int(timeout)) s")
+            }
+            if let error = o.error {
+                return (all, error.localizedDescription)
+            }
+            all.append(contentsOf: o.items)
+            guard let next = o.next else {
+                return (all, nil)
+            }
+            page = next
+        }
+
+        return (all, "more than 10000 pages")
+    }
+}
+
+extension Extension {
+    /// Writes the Audit Subtree report for the subtree at identifier and
+    /// returns its URL. Read-only: `debug.subtree` walks the store without
+    /// faulting anything in, and the two enumerators only read
+    /// fileproviderd's sets.
+    func auditSubtree(_ identifier: NSFileProviderItemIdentifier) throws -> URL {
+        let session = try session()
+        let tree = try session.subtree(of: identifier)
+
+        let items: [AuditReport.ItemRecord] = tree.items.map { entry in
+            let item = makeItem(entry.item)
+            return AuditReport.ItemRecord(
+                path: entry.path,
+                id: item.itemIdentifier.rawValue,
+                parent: item.parentItemIdentifier.rawValue,
+                filename: item.filename,
+                type: entry.item.type,
+                packageType: entry.item.packageType,
+                contentType: item.contentType.identifier,
+                documentSize: item.documentSize?.int64Value,
+                symlinkTargetPath: item.symlinkTargetPath,
+                contentModificationDate: item.contentModificationDate?.timeIntervalSince1970,
+                isUploaded: item.isUploaded,
+                isUploading: item.isUploading,
+                contentVersion: String(decoding: item.itemVersion.contentVersion, as: UTF8.self),
+                metadataVersion: String(decoding: item.itemVersion.metadataVersion, as: UTF8.self),
+                capabilities: item.capabilities.rawValue,
+                fileSystemFlags: item.fileSystemFlags.rawValue,
+                contentPolicy: item.contentPolicy.rawValue,
+                extendedAttributes: item.extendedAttributes,
+                tagData: item.tagData)
+        }
+
+        let manager = NSFileProviderManager(for: domain)
+        var materialized: [NSFileProviderItem] = [], materializedError: String?
+        var pending: [NSFileProviderItem] = [], pendingError: String?
+        if let manager {
+            (materialized, materializedError) = CollectingObserver.collect(manager.enumeratorForMaterializedItems())
+            (pending, pendingError) = CollectingObserver.collect(manager.enumeratorForPendingItems())
+        } else {
+            materializedError = "no NSFileProviderManager for the domain"
+            pendingError = materializedError
+        }
+
+        let report = AuditReport(
+            taken: ISO8601DateFormatter().string(from: Date()),
+            domain: domain.identifier.rawValue,
+            displayName: domain.displayName,
+            readOnly: session.isReadOnly,
+            rootID: identifier.rawValue,
+            rootPath: tree.rootPath,
+            truncated: tree.truncated,
+            items: items,
+            materialized: materialized.map(Self.systemItem),
+            materializedError: materializedError,
+            pending: pending.map(Self.systemItem),
+            pendingError: pendingError)
+
+        guard let dir = Shared.logDir else {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError,
+                          userInfo: [NSLocalizedDescriptionKey: "no App Group container"])
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: TimeZone(identifier: "UTC")!,
+                                                formatOptions: [.withYear, .withMonth, .withDay, .withTime, .withTimeZone])
+        let url = dir.appendingPathComponent("audit-\(stamp).json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(report).write(to: url, options: .atomic)
+
+        extLog.info("AuditSubtree \(tree.rootPath, privacy: .public): \(items.count) item(s), \(materialized.count) materialized, \(pending.count) pending")
+        return url
+    }
+
+    private static func systemItem(_ item: NSFileProviderItem) -> AuditReport.SystemItem {
+        AuditReport.SystemItem(
+            id: item.itemIdentifier.rawValue,
+            parent: item.parentItemIdentifier.rawValue,
+            filename: item.filename,
+            contentVersion: item.itemVersion.map { String(decoding: $0.contentVersion, as: UTF8.self) } ?? "",
+            isUploaded: item.isUploaded,
+            isDownloaded: item.isDownloaded,
+            documentSize: item.documentSize??.int64Value,
+            uploadingError: item.uploadingError??.localizedDescription,
+            downloadingError: item.downloadingError??.localizedDescription)
     }
 }

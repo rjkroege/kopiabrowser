@@ -36,29 +36,20 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	bolt "go.etcd.io/bbolt"
-
+	"github.com/rjkroege/kopiabrowser/gokopiafp/fpcheck"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/fpdb"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/fswalk"
-	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
-
-// appGroup is the extension's App Group container (store.bbolt lives under
-// domains/<id>/store/).
-const appGroup = "L3UL39T9CD.org.liqui.kopiabrowser"
 
 // Report is everything one run found (-json).
 type Report struct {
@@ -181,8 +172,7 @@ func run(ctx context.Context, o options, arg string) (*Report, error) {
 			return nil, err
 		}
 
-		home, _ := os.UserHomeDir()
-		storePath = filepath.Join(home, "Library", "Group Containers", appGroup, "domains", dom.id, "store", "store.bbolt")
+		storePath = fpcheck.StorePath(dom.id)
 	}
 
 	r.Database = dbPath
@@ -219,9 +209,9 @@ func run(ctx context.Context, o options, arg string) (*Report, error) {
 
 	if !o.noStore {
 		if o.capture != "" {
-			in.Records, err = readNDJSON(filepath.Join(o.capture, "store.ndjson"))
+			in.Records, err = fpcheck.ReadNDJSON(filepath.Join(o.capture, "store.ndjson"))
 		} else {
-			in.Records, err = readStore(ctx, storePath, o.tmp)
+			in.Records, err = fpcheck.ReadStore(ctx, storePath, o.tmp)
 		}
 
 		if err != nil {
@@ -259,8 +249,14 @@ func run(ctx context.Context, o options, arg string) (*Report, error) {
 				in.Walk, c, err = fswalk.Parse(string(text))
 			}
 		case r.Mount != "":
-			in.Walk, c, err = walk(r.Mount, o.walkTimeout)
+			var errs []error
+
+			in.Walk, c, errs, err = fpcheck.Walk(r.Mount, o.walkTimeout)
 			in.WalkModes = true
+
+			for _, e := range errs {
+				fmt.Fprintln(os.Stderr, "fpstate: walk:", e)
+			}
 		default:
 			err = errors.New("no mount")
 		}
@@ -271,7 +267,7 @@ func run(ctx context.Context, o options, arg string) (*Report, error) {
 		} else {
 			var ignored []fswalk.Entry
 
-			in.Walk, ignored = splitIgnored(in.Walk)
+			in.Walk, ignored = fpcheck.SplitIgnored(in.Walk)
 			r.Ignored = len(ignored)
 
 			if len(ignored) > 0 {
@@ -298,57 +294,6 @@ func run(ctx context.Context, o options, arg string) (*Report, error) {
 	r.Elapsed = time.Since(start).Round(time.Millisecond).String()
 
 	return r, nil
-}
-
-// walk walks the mount with dataless materialization off, giving up after
-// timeout. Errors on single items are warnings, not failures.
-func walk(mount string, timeout time.Duration) ([]fswalk.Entry, fswalk.Census, error) {
-	if err := fswalk.DatalessOff(); err != nil {
-		return nil, fswalk.Census{}, err
-	}
-
-	type result struct {
-		e    []fswalk.Entry
-		c    fswalk.Census
-		errs []error
-	}
-
-	ch := make(chan result, 1)
-
-	go func() {
-		e, c, errs := fswalk.Walk(mount)
-		ch <- result{e, c, errs}
-	}()
-
-	select {
-	case res := <-ch:
-		for _, err := range res.errs {
-			fmt.Fprintln(os.Stderr, "fpstate: walk:", err)
-		}
-
-		return res.e, res.c, nil
-	case <-time.After(timeout):
-		return nil, fswalk.Census{}, fmt.Errorf("walk timed out after %v", timeout)
-	}
-}
-
-// ignoredNames are files fileproviderd keeps out of FS_snapshot: on the
-// host's moviez domain, at rest, the only walk entry without a row was a
-// .DS_Store (2026-11-09).
-var ignoredNames = map[string]bool{".DS_Store": true}
-
-func splitIgnored(entries []fswalk.Entry) (kept, ignored []fswalk.Entry) {
-	kept = entries[:0:0]
-
-	for _, e := range entries {
-		if ignoredNames[filepath.Base(e.Rel)] && e.Kind == 'f' {
-			ignored = append(ignored, e)
-		} else {
-			kept = append(kept, e)
-		}
-	}
-
-	return kept, ignored
 }
 
 type domain struct{ id, mount string }
@@ -397,80 +342,4 @@ func captureDomain(dir string) string {
 	}
 
 	return "(capture)"
-}
-
-// readStore clones store.bbolt (cp -c) and reads every record from the
-// clone, read-only, with a lock timeout (a bbolt read-only open without
-// one hangs against a live store; prompts/122).
-func readStore(ctx context.Context, path, tmp string) (map[string]store.Record, error) {
-	dir, err := os.MkdirTemp(tmp, "fpstate-store-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir) //nolint:errcheck
-
-	clone := filepath.Join(dir, "store.bbolt")
-	if out, err := exec.CommandContext(ctx, "/bin/cp", "-c", path, clone).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("cp -c %s: %v: %s", path, err, strings.TrimSpace(string(out)))
-	}
-
-	db, err := bolt.Open(clone, 0o600, &bolt.Options{ReadOnly: true, Timeout: 3 * time.Second})
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close() //nolint:errcheck
-
-	recs := map[string]store.Record{}
-
-	err = db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("items"))
-		if b == nil {
-			return errors.New("no items bucket")
-		}
-
-		return b.ForEach(func(k, v []byte) error {
-			var rec store.Record
-			if err := json.Unmarshal(v, &rec); err != nil {
-				return fmt.Errorf("record %s: %w", k, err)
-			}
-
-			recs[rec.ID] = rec
-
-			return nil
-		})
-	})
-
-	return recs, err
-}
-
-// readNDJSON reads a capture's kvdump output.
-func readNDJSON(path string) (map[string]store.Record, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close() //nolint:errcheck
-
-	return decodeNDJSON(f)
-}
-
-func decodeNDJSON(r io.Reader) (map[string]store.Record, error) {
-	recs := map[string]store.Record{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-
-	for sc.Scan() {
-		if len(strings.TrimSpace(sc.Text())) == 0 {
-			continue
-		}
-
-		var rec store.Record
-		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
-			return nil, err
-		}
-
-		recs[rec.ID] = rec
-	}
-
-	return recs, sc.Err()
 }

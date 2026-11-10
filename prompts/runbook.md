@@ -1064,6 +1064,11 @@ private `test@kopiabrowser:/swifttest/…` sources and delete them.)
   read-through cache, not a per-item materialization concept, with no
   natural "this item was evicted" hook.
 
+- **Audit Subtree** (right-click any item → *Audit Subtree*,
+  `org.liqui.kopiabrowser.action.AuditSubtree`, prompts/151): read-only;
+  writes `$CONTAINER/logs/audit-<ts>.json` with the extension's items and
+  fileproviderd's materialized and pending sets for `fpaudit` (§4).
+
 - **`add` never modifies fixture files** — kopia's "ignore identical
   snapshots" policy is off, so an identical-content snapshot still gets a
   fresh manifest. This keeps the deterministic P0 fixture intact for the Go
@@ -1139,6 +1144,74 @@ only detector of a stale content version on disk (080 E14(a)). `-headline`
 reads the database only, `-json` for scripts, `-capture build/fpstate/<label>`
 replays an 080 capture. Exit 4 means a check or the census found a
 difference. How to read it: `prompts/skills-reconciliation-monitoring.md`.
+The checks themselves live in `gokopiafp/fpcheck` (`Consistency`, and
+`Index`, the one join of store and fileproviderd tables), shared with
+`fpaudit` below.
+
+**A scenario against a table written beforehand: `tools/fp120-scenario.sh`
++ `gokopiafp/cmd/fpaudit`** (`prompts/151`, 120 sub-prompt Z). The script
+runs on the machine with the mount, in one fresh directory
+`T=<mount>/fp120-<date>`: `run` makes the known state (files of 0 B to
+20 MiB, directories, a symlink, a `.nib` package, a tag, a syncing xattr,
+`chmod 755`, `touch -m`, `SetFile -d`, rename, reparent, swap, deletes,
+overwrite, append, an edit during a Snapshot Now upload, eviction, and the
+known-lossy controls: a hard link, `chgrp`, a non-syncing xattr);
+`collect` runs Snapshot Now and Audit Subtree through the app's hooks,
+`kopia ls -l -r` of `T` in the newest snapshot (with `TZ=UTC`),
+`fileproviderctl dump` and `check -a T`, then `fpaudit`. Its default mount
+is the guest's KopiaTest; **any other mount needs `--go-ahead`, which
+only the user gives**: on the host every mount commits into a real lineage
+(debugexercise is production `/a`). The expected final state is
+`tools/fp120-expected.tsv` (columns in its header; `limits` names the
+fields that are known to differ and why: `design.md` Q5, filed bugs).
+
+```sh
+# guest (runbook §10): copy the script, table and binary, then run there
+(cd gokopiafp && go build -o ../build/vm/fpaudit ./cmd/fpaudit)
+scp build/vm/fpaudit goldenmac.local:Deploy/bin/
+scp tools/fp120-scenario.sh tools/fp120-expected.tsv goldenmac.local:Deploy/
+ssh goldenmac.local '~/Deploy/fp120-scenario.sh all'     # → /tmp/fp120/<name>/
+
+# fpaudit alone (read-only; clones like fpstate)
+fpaudit -expected expected.tsv -subtree fp120-<date> [-audit audit.json] \
+    [-kopia-ls kopia-ls.txt -kopia-links kopia-links.tsv] [-json] [-all] <domain-id|display-name>
+```
+
+fpaudit joins eight legs by path under the subtree: `expected` (the
+table), `store` (the store clone, as `session.ItemFromRecord`), `audit`
+(the extension's `makeItem` of every item), `enum` (fileproviderd's
+materialized and pending sets, from the same report), `fp`
+(`FP_snapshot`), `fs` (`FS_snapshot`), `disk` (lstat, xattrs, link
+targets; dataless-safe) and `kopia`. Per path and field (exists, type,
+size, owner bits, mtime, btime and gid where the table names them,
+xattrs, tag, symlink, materialized, version, uploaded, pending, error) it
+prints `agree`, `known-limit (<reason>)` or `MISMATCH`, only the
+non-agreeing rows unless `-all`, then fpstate's four-way report for the
+whole domain and every pending item. A path no leg should have (a deleted
+one) or one the table doesn't list is a MISMATCH on `exists`. Directory
+versions are a built-in known limit (fpstate's `dir-version`). A
+package's descendants are not compared (fpstate skips them too).
+fileproviderd's materialized and pending set items carry no item version
+and report `isUploaded` false for every item (macOS 27.2), so the `enum`
+leg compares only membership and errors. A run: prompts/151 "Guest dry
+run". Exit 4 on any MISMATCH, failed
+fpstate check or pending item.
+
+**Audit Subtree** (`org.liqui.kopiabrowser.action.AuditSubtree`, any item
+in Finder): writes `$CONTAINER/logs/audit-<UTC time>.json` from inside the
+extension: every registered item under the selection (`debug.subtree`, a
+read-only `Store.ChildrenOf` walk, no faulting in) as `makeItem` builds
+it, plus `NSFileProviderManager.enumeratorForMaterializedItems` and
+`enumeratorForPendingItems` (pending must be empty at quiescence). It logs
+`performAction AuditSubtree done: <path>`. From a shell, through the
+extension's own service in a fresh app process (`open -n` after quitting
+the app), with the result in the app log and, in Debug, in
+`/tmp/kopiabrowser-testrepo/<hook>-result.txt`:
+
+```sh
+open -n KopiaBrowser.app --args --audit-subtree <path in a mount>   # or <domain-id>:<item-id>
+open -n KopiaBrowser.app --args --snapshot-now <path in a mount>    # Snapshot Now, same route
+```
 
 - Record fields of note: `dirty` (content modified, in `delta/`),
   `tombstone` (masks a deleted/renamed-away base entry), `base` (the kopia

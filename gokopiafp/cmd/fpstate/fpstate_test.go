@@ -8,11 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/rjkroege/kopiabrowser/gokopiafp/fpcheck"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/fpdb"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/fswalk"
-	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
 )
 
 const testdata = "../../fpdb/testdata"
@@ -186,7 +185,7 @@ func TestOwnerModeAndDataless(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recs, err := readNDJSON(filepath.Join(testdata, "e14a-2.store.ndjson"))
+	recs, err := fpcheck.ReadNDJSON(filepath.Join(testdata, "e14a-2.store.ndjson"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,41 +229,5 @@ func TestOwnerModeAndDataless(t *testing.T) {
 
 	if c := byName[ckDataless]; c.Count != 1 || !strings.HasPrefix(c.Examples[0], "code:") {
 		t.Errorf("dataless = %+v", c)
-	}
-}
-
-func TestStructuralDiff(t *testing.T) {
-	mt := time.Unix(1794231416, 813428297)
-	it := session.Item{Name: "a|b.txt", Size: 86, ModTime: mt, Mode: 420}
-
-	if d := structuralDiff("a|b.txt|86|1794231416.813|420|", it); d != "" {
-		t.Errorf("equal versions differ: %s", d)
-	}
-
-	it.Xattrs = map[string][]byte{"com.apple.metadata:kMDItemWhereFroms": []byte("x")}
-
-	for _, rec := range []string{
-		"a|b.txt|87|1794231416.813|420|",
-		"a|b.txt|86|1794231417.813|420|",
-		"a|b.txt|86|1794231416.813|384|" + XattrsDigest(it.Xattrs),
-		"a|b.txt|86|1794231416.813|420|",
-		"short|1",
-	} {
-		if structuralDiff(rec, it) == "" {
-			t.Errorf("%q: no difference found", rec)
-		}
-	}
-}
-
-// TestXattrsDigest pins Item.swift's xattrsDigest: SHA-256 of
-// "a\0" "1\0" "b\0" "2\0" (names sorted), first 8 bytes.
-func TestXattrsDigest(t *testing.T) {
-	if d := XattrsDigest(nil); d != "" {
-		t.Errorf("no xattrs: %q", d)
-	}
-
-	got := XattrsDigest(map[string][]byte{"b": []byte("2"), "a": []byte("1")})
-	if got != "37664b19301f4651" /* printf 'a\0001\000b\0002\000' | shasum -a 256 */ {
-		t.Errorf("digest = %s", got)
 	}
 }

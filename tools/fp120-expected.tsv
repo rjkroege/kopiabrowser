@@ -1,0 +1,52 @@
+# Expected final state of tools/fp120-scenario.sh's subtree (prompts/151,
+# 120 sub-prompt Z step 1), read by gokopiafp/cmd/fpaudit -expected.
+# Written before any run. Paths are relative to the scenario directory
+# T=<mount>/fp120-<date>. Tab-separated; "-" = not compared against the
+# table (the legs are still compared with each other). @GID@ is filled in
+# by the script (a group of the user other than the primary one).
+#
+# Columns: type f|d|l|pkg|absent; size in bytes (files); owner = the
+# owner's rwx digit; mtime/btime RFC 3339 UTC; gid numeric; xattrs = names
+# (compared: the ones fileproviderd syncs, plus any named here); tag =
+# Finder tag names; symlink = target; materialized yes|no (files and
+# packages); limits = field=reason;... for differences that are known
+# (design.md Q5 "Limits", filed bugs).
+path	type	size	owner	mtime	btime	gid	xattrs	tag	symlink	materialized	limits
+.	d	-	7	-	-	-	none	none	-	-	-
+empty.txt	f	0	6	-	-	-	none	none	-	yes	-
+small.txt	f	12	6	-	-	-	none	none	-	yes	-
+big.bin	f	20971520	6	-	-	-	none	none	-	yes	-
+dir	d	-	7	-	-	-	none	none	-	-	-
+nest	d	-	7	-	-	-	none	none	-	-	-
+nest/a	d	-	7	-	-	-	none	none	-	-	-
+nest/a/b	d	-	7	-	-	-	none	none	-	-	-
+nest/a/b/leaf.txt	f	5	6	-	-	-	none	none	-	yes	-
+link	l	-	-	-	-	-	-	-	small.txt	-	-
+Gap151.nib	pkg	-	-	-	-	-	-	-	-	yes	-
+tagged.txt	f	7	6	-	-	-	none	Red	-	yes	-
+xattr.txt	f	6	6	-	-	-	com.apple.metadata:kMDItemWhereFroms	none	-	yes	-
+exec.sh	f	21	7	-	-	-	none	none	-	yes	-
+mtime.txt	f	6	6	2020-01-02T03:04:05Z	-	-	none	none	-	yes	mtime=143: touch -m alone is answered as accepted but not stored, and the mount reverts it
+btime.txt	f	6	6	-	2020-01-02T03:04:05Z	-	none	none	-	yes	btime=Q5: a plain file's birth time is never reported by fileproviderd, so not stored (113)
+renamed.txt	f	8	6	-	-	-	none	none	-	yes	-
+renamed-old.txt	absent	-	-	-	-	-	-	-	-	-	-
+src	d	-	7	-	-	-	none	none	-	-	-
+src/moved.txt	absent	-	-	-	-	-	-	-	-	-	-
+dir/moved.txt	f	6	6	-	-	-	none	none	-	yes	-
+swapA.txt	f	3	6	-	-	-	none	none	-	yes	-
+swapB.txt	f	2	6	-	-	-	none	none	-	yes	-
+swap.tmp	absent	-	-	-	-	-	-	-	-	-	-
+doomed.txt	absent	-	-	-	-	-	-	-	-	-	-
+doomeddir	absent	-	-	-	-	-	-	-	-	-	-
+doomeddir/x.txt	absent	-	-	-	-	-	-	-	-	-	-
+doomeddir/y	absent	-	-	-	-	-	-	-	-	-	-
+doomeddir/y/z.txt	absent	-	-	-	-	-	-	-	-	-	-
+overwrite.txt	f	15	6	-	-	-	none	none	-	yes	-
+append.txt	f	8	6	-	-	-	none	none	-	yes	-
+uploading.bin	f	20971525	6	-	-	-	none	none	-	yes	-
+evict.txt	f	9	6	-	-	-	none	none	-	yes	-
+evicted.txt	f	8	6	-	-	-	none	none	-	no	-
+hl-src.txt	f	10	6	-	-	-	none	none	-	yes	-
+hl-link.txt	f	10	6	-	-	-	none	none	-	yes	exists=Q5: no createItem for a new hard link to a clean file, so the second name is never stored (116)
+chgrp.txt	f	6	6	-	-	@GID@	none	none	-	yes	gid=Q5: chgrp sends no event and isn't stored (117)
+noxattr.txt	f	8	6	-	-	-	org.example.fp120	none	-	yes	xattrs=Q5: org.example.* doesn't pass the sync rule, so fileproviderd never reports it (112)
