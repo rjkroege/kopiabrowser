@@ -374,6 +374,219 @@ final class ExtensionTests: XCTestCase {
         wait(for: [deleteDirExp], timeout: 5)
     }
 
+    // MARK: mutation answers (prompts/148; 120 sub-prompts H, I, J)
+
+    private func delete(_ ext: Extension, _ id: NSFileProviderItemIdentifier, recursive: Bool = false) -> Error? {
+        let exp = expectation(description: "deleteItem \(id.rawValue)")
+        var result: Error?
+        _ = ext.deleteItem(identifier: id, baseVersion: dummyVersion,
+                           options: recursive ? [.recursive] : [],
+                           request: NSFileProviderRequest()) { error in
+            result = error
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return result
+    }
+
+    private func create(_ ext: Extension, _ template: Item, fields: NSFileProviderItemFields,
+                        contents: URL?) throws -> (Item, NSFileProviderItemFields) {
+        let exp = expectation(description: "createItem \(template.filename)")
+        var created: NSFileProviderItem?
+        var pending: NSFileProviderItemFields = []
+        _ = ext.createItem(basedOn: template, fields: fields, contents: contents,
+                           request: NSFileProviderRequest()) { item, stillPending, _, error in
+            XCTAssertNil(error)
+            created = item
+            pending = stillPending
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return (try XCTUnwrap(created as? Item), pending)
+    }
+
+    private func modify(_ ext: Extension, _ template: Item, changedFields: NSFileProviderItemFields,
+                        contents: URL? = nil) throws -> (Item, NSFileProviderItemFields) {
+        let exp = expectation(description: "modifyItem \(template.filename)")
+        var modified: NSFileProviderItem?
+        var pending: NSFileProviderItemFields = []
+        _ = ext.modifyItem(template, baseVersion: dummyVersion, changedFields: changedFields,
+                           contents: contents, request: NSFileProviderRequest()) { item, stillPending, _, error in
+            XCTAssertNil(error)
+            modified = item
+            pending = stillPending
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return (try XCTUnwrap(modified as? Item), pending)
+    }
+
+    /// Invariant I6 (prompts/120): every field fileproviderd sent that is not
+    /// in stillPendingFields comes back with the value it sent
+    /// (NSFileProviderReplicatedExtension.h: "If a field in the returned item
+    /// does not match the itemTemplate, and is not in the list of
+    /// stillPendingFields, the value from the item will be propagated to the
+    /// disk"). Covers the fields the extension stores.
+    private func assertI6(_ sent: Item, _ got: Item, fields: NSFileProviderItemFields,
+                          pending: NSFileProviderItemFields, file: StaticString = #filePath, line: UInt = #line) {
+        let checked = fields.subtracting(pending)
+        if checked.contains(.filename) {
+            XCTAssertEqual(got.filename, sent.filename, "filename", file: file, line: line)
+        }
+        if checked.contains(.parentItemIdentifier) {
+            XCTAssertEqual(got.parentItemIdentifier, sent.parentItemIdentifier, "parentItemIdentifier", file: file, line: line)
+        }
+        if checked.contains(.contentModificationDate) {
+            XCTAssertEqual(got.contentModificationDate?.timeIntervalSince1970 ?? -1,
+                           sent.contentModificationDate?.timeIntervalSince1970 ?? -2, accuracy: 0.001,
+                           "contentModificationDate", file: file, line: line)
+        }
+        if checked.contains(.fileSystemFlags) {
+            XCTAssertEqual(got.fileSystemFlags, sent.fileSystemFlags, "fileSystemFlags", file: file, line: line)
+        }
+        if checked.contains(.tagData) {
+            XCTAssertEqual(got.tagData, sent.tagData, "tagData", file: file, line: line)
+        }
+        if checked.contains(.extendedAttributes) {
+            XCTAssertEqual(got.extendedAttributes, sent.extendedAttributes, "extendedAttributes", file: file, line: line)
+        }
+    }
+
+    private func fileTemplate(id: String = "template", name: String, mode: UInt32, modTime: Date,
+                              xattrs: [String: Data]? = nil) -> Item {
+        Item(FFIItem(id: id, parent: "root", name: name, type: "f", size: 0,
+                     modTime: modTime, dirty: nil, uploading: nil, version: "", underGit: nil,
+                     symlinkTarget: nil, packageType: nil, mode: mode, xattrs: xattrs))
+    }
+
+    /// deleteItem, "Error cases": "If the deletion targets an item that is
+    /// unknown from the extension because that item may have already been
+    /// deleted remotely, then the extension should report a success."
+    /// Before 148 this was .serverUnreachable (retried forever, 121 item 1).
+    func testDeleteUnknownItemReportsSuccess() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        XCTAssertNil(delete(ext, NSFileProviderItemIdentifier("i-never-allocated-148")))
+        XCTAssertNil(delete(ext, NSFileProviderItemIdentifier("i-never-allocated-148"), recursive: true))
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("x".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let (created, _) = try create(ext, template(name: "swifttest-148-gone-\(UUID().uuidString).txt"),
+                                      fields: [], contents: scratch)
+        XCTAssertNil(delete(ext, created.itemIdentifier))
+        XCTAssertNil(delete(ext, created.itemIdentifier), "a second delete of the same item must also succeed")
+    }
+
+    /// I6 for createItem (120 sub-prompt H step 1): filename, parent,
+    /// contentModificationDate, the owner's permission bits and Finder tags
+    /// come back as sent, with nothing pending.
+    func testCreateItemAnswersTheTemplate() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("created by 148".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let when = Date(timeIntervalSince1970: 1_600_000_000)
+        let tags = Data("bplist00-tag-148".utf8)
+        let fields: NSFileProviderItemFields = [.filename, .parentItemIdentifier, .contents,
+                                                .contentModificationDate, .fileSystemFlags, .tagData]
+
+        for mode: UInt32 in [0o700, 0o600, 0o500, 0o400] {
+            let sent = fileTemplate(name: "swifttest-148-create-\(UUID().uuidString).sh", mode: mode, modTime: when,
+                                    xattrs: [Item.userTagsXattr: tags])
+            let (got, pending) = try create(ext, sent, fields: fields, contents: scratch)
+            XCTAssertEqual(pending, [], "createItem leaves nothing pending")
+            assertI6(sent, got, fields: fields, pending: pending)
+            XCTAssertEqual(got.documentSize?.intValue, "created by 148".utf8.count)
+            XCTAssertNil(delete(ext, got.itemIdentifier))
+        }
+    }
+
+    /// I6 for modifyItem (120 sub-prompt I steps 1, 2): a chmod comes back
+    /// with the owner bits it asked for (prompts/117), a tag change with the
+    /// tag, a content change with its date, a rename with the name.
+    func testModifyItemAnswersTheRequest() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        let scratch2 = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("version two".utf8).write(to: scratch2)
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            try? FileManager.default.removeItem(at: scratch2)
+        }
+
+        let name = "swifttest-148-modify-\(UUID().uuidString).sh"
+        let (created, _) = try create(ext, fileTemplate(name: name, mode: 0o600, modTime: Date(timeIntervalSince1970: 1_600_000_000)),
+                                      fields: [.filename, .parentItemIdentifier, .contents, .fileSystemFlags],
+                                      contents: scratch)
+        defer { XCTAssertNil(delete(ext, created.itemIdentifier)) }
+        let id = created.ffi.id
+
+        // chmod: owner rwx, r-x, r--, rw-.
+        for mode: UInt32 in [0o700, 0o500, 0o400, 0o600] {
+            let sent = fileTemplate(id: id, name: name, mode: mode, modTime: created.ffi.modTime)
+            let (got, pending) = try modify(ext, sent, changedFields: [.fileSystemFlags])
+            assertI6(sent, got, fields: [.fileSystemFlags], pending: pending)
+        }
+
+        // Finder tag.
+        let tags = Data("bplist00-tag-148".utf8)
+        let tagged = fileTemplate(id: id, name: name, mode: 0o600, modTime: created.ffi.modTime,
+                                  xattrs: [Item.userTagsXattr: tags])
+        let (gotTag, tagPending) = try modify(ext, tagged, changedFields: [.tagData])
+        assertI6(tagged, gotTag, fields: [.tagData], pending: tagPending)
+
+        // New contents with their date.
+        let when = Date(timeIntervalSince1970: 1_650_000_000)
+        let edited = fileTemplate(id: id, name: name, mode: 0o600, modTime: when, xattrs: [Item.userTagsXattr: tags])
+        let (gotEdit, editPending) = try modify(ext, edited, changedFields: [.contents, .contentModificationDate], contents: scratch2)
+        assertI6(edited, gotEdit, fields: [.contents, .contentModificationDate], pending: editPending)
+        XCTAssertEqual(gotEdit.documentSize?.intValue, "version two".utf8.count)
+
+        // Rename.
+        let newName = "swifttest-148-renamed-\(UUID().uuidString).sh"
+        let renamed = fileTemplate(id: id, name: newName, mode: 0o600, modTime: when, xattrs: [Item.userTagsXattr: tags])
+        let (gotName, namePending) = try modify(ext, renamed, changedFields: [.filename])
+        assertI6(renamed, gotName, fields: [.filename], pending: namePending)
+    }
+
+    /// prompts/143 (121 item 5): a modification date on its own (`touch -t`)
+    /// is not stored, yet answered with nothing pending, so fileproviderd
+    /// puts the old date back on disk. Expected to fail until 143 is fixed;
+    /// XCTExpectFailure is strict, so this test fails once it passes, as a
+    /// reminder to drop the wrapper.
+    func testModifyDateAloneIsAnsweredAsStoredKnownGap143() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let name = "swifttest-148-touch-\(UUID().uuidString).txt"
+        let (created, _) = try create(ext, fileTemplate(name: name, mode: 0o600, modTime: Date(timeIntervalSince1970: 1_600_000_000)),
+                                      fields: [.filename, .parentItemIdentifier, .contents], contents: scratch)
+        defer { XCTAssertNil(delete(ext, created.itemIdentifier)) }
+
+        let touched = fileTemplate(id: created.ffi.id, name: name, mode: 0o600,
+                                   modTime: Date(timeIntervalSince1970: 1_577_836_800))
+        let (got, pending) = try modify(ext, touched, changedFields: [.contentModificationDate])
+        XCTExpectFailure("prompts/143: a date-only modifyItem is not stored but answered with nothing pending")
+        assertI6(touched, got, fields: [.contentModificationDate], pending: pending)
+    }
+
     // MARK: performAction
 
     func testPerformActionFetchNow() throws {

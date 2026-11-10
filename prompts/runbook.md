@@ -646,6 +646,16 @@ items), so no Swift-side change was needed. Regression test extended:
 covers the rename-into-`.snapshots` case and asserts `not-found`, not
 `op-failed`.
 
+**A fourth, 2026-11-09 (prompts/148, from 120's code reading, not seen
+live):** `item.delete` of an item the store doesn't hold (never known,
+already removed, or already a tombstone) was `op-failed` →
+`.serverUnreachable`, retried forever. The `deleteItem` header says "the
+extension should report a success". **Fixed**: `Store.Delete` wraps
+`store.ErrUnknownItem` and `opItemDelete` returns success, logging
+`[session] item.delete: id="…" already gone; reporting success` (stats
+outcome `duplicate`). A recursive delete now also logs `purged=<n>`, the
+descendants it reports as deleted on the next `workingSet.changes`.
+
 **Believed benign but unverified, flagged rather than changed**:
 `DirectoryEnumerator.enumerateChanges` (`Enumerator.swift`) is a hardcoded
 no-op ("no external-change detection yet (P6)") and has no

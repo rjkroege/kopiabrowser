@@ -1413,11 +1413,9 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 
 	if _, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// See opItemGet/opItemModify's identical check (prompts/053/085): the
-		// sentinel has no store record, so Store.Delete would otherwise fail
-		// with a generic "unknown item" error that opItemDelete's own error
-		// handling doesn't classify as permanent (only ErrHasChildren is),
-		// which would feed the same unthrottled-retry-storm misclassification
-		// prompts/074/085 fixed for other triggers. Nothing to actually
+		// sentinel has no store record. Store.Delete would now answer
+		// ErrUnknownItem, also a success below (prompts/148), but this check
+		// keeps the sentinel from ever reaching the store. Nothing to actually
 		// delete — it's synthesized fresh on every item.get/dir.enumerate —
 		// so report success. Not a genuine write; "duplicate" per
 		// opItemModify's identical sentinel case.
@@ -1431,15 +1429,25 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		a.Recursive = true
 	}
 
-	if err := s.st.Delete(a.ItemID, a.Recursive); err != nil {
+	purged, err := s.st.DeletePurged(a.ItemID, a.Recursive)
+	if err != nil {
+		if errors.Is(err, store.ErrUnknownItem) {
+			// NSFileProviderReplicatedExtension.h, deleteItem: "If the
+			// deletion targets an item that is unknown from the extension
+			// because that item may have already been deleted remotely, then
+			// the extension should report a success." As op-failed this was
+			// .serverUnreachable in Swift: retried forever, the 2026-08-11
+			// storm shape (prompts/148, 121 item 1). "duplicate": the store
+			// already reflects what was asked, like the sentinel case above.
+			log.Printf("[%s] item.delete: id=%q already gone; reporting success", tag, a.ItemID)
+
+			outcome = "duplicate"
+
+			return okResponse(map[string]any{})
+		}
+
 		log.Printf("[%s] item.delete failed: id=%q recursive=%v: %v", tag, a.ItemID, a.Recursive, err)
 
-		// Not writeOutcome(err): store.Delete's "unknown item" case (already
-		// gone) isn't a sentinel-wrapped error like the create/rename
-		// AlreadyExists collisions, so it would fall through writeOutcome's
-		// default to "error" anyway — correct here, since "duplicate" is
-		// reserved for an AlreadyExists-style "store already has this",
-		// not delete's inverse "store already lacks this."
 		if errors.Is(err, store.ErrHasChildren) {
 			return errResponse(CodeNotEmpty, "deleting: %v", err)
 		}
@@ -1447,7 +1455,13 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "deleting: %v", err)
 	}
 
-	log.Printf("[%s] item.delete ok: id=%q recursive=%v", tag, a.ItemID, a.Recursive)
+	// deleteItem: "If the deletion is recursive the provider should take
+	// care of reporting the deletion of all the deleted items through the
+	// working set." The purged descendants (none inside a package) go out as
+	// didDeleteItems on the next feed (prompts/148, 121 item 10).
+	s.markItemsRemoved(purged...)
+
+	log.Printf("[%s] item.delete ok: id=%q recursive=%v purged=%d", tag, a.ItemID, a.Recursive, len(purged))
 
 	outcome = "new"
 

@@ -509,10 +509,12 @@ func TestOpItemDeleteErrors(t *testing.T) {
 		"args": map[string]any{}, // missing itemID
 	}, CodeInvalidRequest)
 
-	callExpectError(t, m, map[string]any{
+	// An unknown item is a success, not an error (deleteItem header;
+	// prompts/148, TestDeleteUnknownItemReportsSuccess).
+	call(t, m, map[string]any{
 		"op": "item.delete", "handle": handle,
 		"args": map[string]any{"itemID": "no-such-item"},
-	}, CodeOpFailed)
+	})
 
 	// A directory with a local child can't be deleted out from under it.
 	res := call(t, m, map[string]any{

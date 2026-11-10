@@ -468,7 +468,13 @@ Transitions:
   **`item.modify`** with a rename/reparent → **Moved/renamed** (and a **Tombstone**
   is planted at the old base placement if the record still occupied it).
 - **`item.delete`** → **Tombstone** for a base-backed record, or the record is
-  removed outright for a local-only one.
+  removed outright for a local-only one. Deleting an item the store doesn't
+  hold (never known, already removed, or a tombstone) succeeds, as the
+  `deleteItem` header asks (`store.ErrUnknownItem`, prompts/148). A recursive
+  delete purges registered descendants and reports them as `didDeleteItems`
+  on the next working-set feed (the header: "the provider should take care
+  of reporting the deletion of all the deleted items through the working
+  set"); a package's descendants are never reported.
 - **Snapshot commit** (`CommitSnapshot`, after a successful upload): every
   Created / Content-modified / Moved record gets a fresh `Base` at its current
   placement, `Dirty` clears, and its delta content is released → back to
