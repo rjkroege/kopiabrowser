@@ -67,6 +67,86 @@ Fpaudit on fpdb/fpstate, the scenario script and expected-state table, the Audit
 - The host fixture `/tmp/kopiabrowser-testrepo` is shared across worktrees:
   never run `mkrepo.sh`, `rmrepo.sh`, `make clean`, `make test-cover`.
 
+### What was built (2026-11-09)
+
+- `gokopiafp/fpcheck`: fpstate's `consistency.go` moved out of `cmd/fpstate`
+  into a package, with `Index` (fileproviderd rows by ID and inode, the
+  reconciliation FS → FP map, store and FP paths) as the one join.
+  `Consistency` runs on it; fpstate is unchanged in behaviour (its tests
+  pass as they were). Also `ReadStore` (`cp -c` clone, bolt with Timeout),
+  `ReadNDJSON`, `Walk`, `SplitIgnored`, `ParseStructural`.
+- `debug.subtree` (`gokopiafp/session/subtree.go`): read-only
+  `Store.ChildrenOf` walk, each item built as `item.get` builds it
+  (`itemFromRecordLive` + `markUploading`); package descendants left out,
+  `.git` sentinel included (as `dir.enumerate`), a target inside a
+  package lists the package; capped at 100,000 items. `subtree_test.go`.
+- "Audit Subtree" action (`app/Provider/Info.plist`, `TRUEPREDICATE`) →
+  `Extension.auditSubtree` writes `$CONTAINER/logs/audit-<ts>.json`:
+  `makeItem` of every `debug.subtree` item, plus fileproviderd's
+  materialized and pending sets from
+  `enumeratorForMaterializedItems`/`enumeratorForPendingItems` with our own
+  observer. Shell route: the app's `--audit-subtree <path|domain:item>` and
+  `--snapshot-now <path|domain:item>` hooks, through the extension's own
+  service (`PutBackReceiving` gained `auditSubtree` and `snapshotNow`).
+  Swift test `testSubtreeListsItemsAsItemGet`.
+- `gokopiafp/cmd/fpaudit`: the eight-leg join (expected, store, audit,
+  enum, fp, fs, disk, kopia) by path, per field agree / known-limit /
+  MISMATCH, plus fpstate's four-way report and the pending list. Unit tests
+  for the joins (`fpaudit_test.go`: agreeing fixture, every MISMATCH kind,
+  limits, package descendants, the non-syncing xattr control, the shipped
+  table, bplist tags, kopia ls parsing).
+- `tools/fp120-scenario.sh` (`run` / `collect` / `all`; default mount the
+  guest's KopiaTest, anything else needs `--go-ahead`) and
+  `tools/fp120-expected.tsv`.
+
+### Expected final state (written 2026-11-09, before any run)
+
+The same table as `tools/fp120-expected.tsv` (the machine-read copy).
+Paths are relative to `T=<mount>/fp120-<date>`. "-" = not compared with
+the table (the legs are still compared with each other). Every present row
+also expects uploaded = yes, pending = no, no upload/download error.
+`owner` is the owner's rwx digit (FileProvider carries only that, Q5).
+
+| path | type | size | owner | mtime | btime | gid | xattrs | tag | symlink | materialized | known limit |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `.` | d | - | 7 | - | - | - | none | none | - | - | |
+| `empty.txt` | f | 0 | 6 | - | - | - | none | none | - | yes | |
+| `small.txt` | f | 12 | 6 | - | - | - | none | none | - | yes | |
+| `big.bin` | f | 20971520 | 6 | - | - | - | none | none | - | yes | |
+| `dir` | d | - | 7 | - | - | - | none | none | - | - | |
+| `nest`, `nest/a`, `nest/a/b` | d | - | 7 | - | - | - | none | none | - | - | |
+| `nest/a/b/leaf.txt` | f | 5 | 6 | - | - | - | none | none | - | yes | |
+| `link` | l | - | - | - | - | - | - | - | `small.txt` | - | |
+| `Gap151.nib` | pkg | - | - | - | - | - | - | - | - | yes | |
+| `tagged.txt` | f | 7 | 6 | - | - | - | none | Red | - | yes | |
+| `xattr.txt` | f | 6 | 6 | - | - | - | `com.apple.metadata:kMDItemWhereFroms` | none | - | yes | |
+| `exec.sh` (`chmod 755`) | f | 21 | 7 | - | - | - | none | none | - | yes | |
+| `mtime.txt` (`touch -m`) | f | 6 | 6 | 2020-01-02T03:04:05Z | - | - | none | none | - | yes | mtime: 143 |
+| `btime.txt` (`SetFile -d`) | f | 6 | 6 | - | 2020-01-02T03:04:05Z | - | none | none | - | yes | btime: Q5 (113) |
+| `renamed.txt` | f | 8 | 6 | - | - | - | none | none | - | yes | |
+| `renamed-old.txt` | absent | | | | | | | | | | |
+| `src` | d | - | 7 | - | - | - | none | none | - | - | |
+| `src/moved.txt` | absent | | | | | | | | | | |
+| `dir/moved.txt` | f | 6 | 6 | - | - | - | none | none | - | yes | |
+| `swapA.txt` | f | 3 | 6 | - | - | - | none | none | - | yes | |
+| `swapB.txt` | f | 2 | 6 | - | - | - | none | none | - | yes | |
+| `swap.tmp` | absent | | | | | | | | | | |
+| `doomed.txt` | absent | | | | | | | | | | |
+| `doomeddir` and everything under it | absent | | | | | | | | | | |
+| `overwrite.txt` | f | 15 | 6 | - | - | - | none | none | - | yes | |
+| `append.txt` | f | 8 | 6 | - | - | - | none | none | - | yes | |
+| `uploading.bin` (edited during Snapshot Now) | f | 20971525 | 6 | - | - | - | none | none | - | yes | |
+| `evict.txt` (evicted, then read) | f | 9 | 6 | - | - | - | none | none | - | yes | |
+| `evicted.txt` (evicted) | f | 8 | 6 | - | - | - | none | none | - | no | |
+| `hl-src.txt` | f | 10 | 6 | - | - | - | none | none | - | yes | |
+| `hl-link.txt` (`ln` to the clean `hl-src.txt`) | f | 10 | 6 | - | - | - | none | none | - | yes | exists: Q5 hard link (116) |
+| `chgrp.txt` | f | 6 | 6 | - | - | other group | none | none | - | yes | gid: Q5 chgrp (117) |
+| `noxattr.txt` (`org.example.fp120`) | f | 8 | 6 | - | - | - | `org.example.fp120` | none | - | yes | xattrs: Q5 non-syncing (112) |
+
+Not in the table, by design: a package's descendants (fileproviderd knows
+the package as one item, 074), and directory versions (fpstate's info-only
+`dir-version`, a built-in known limit in fpaudit).
+
 ### Findings
 
 _(confirmed: test + commit; refuted: evidence; decision: proposal awaiting the user)_

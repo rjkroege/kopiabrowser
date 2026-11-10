@@ -218,6 +218,25 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        // Scripting hooks (prompts/151, tools/fp120-scenario.sh): run a
+        // domain's "Audit Subtree" or "Snapshot Now" custom action on the
+        // item at <path> inside a mount, which a shell can't do through
+        // Finder. They go through the extension's own service
+        // (PutBackXPC), so they work only in a fresh app process, like the
+        // other hooks.
+        //   open -n KopiaBrowser.app --args --audit-subtree <path>
+        //   open -n KopiaBrowser.app --args --snapshot-now <path>
+        if let i = args.firstIndex(of: "--audit-subtree"), i + 1 < args.count {
+            ActionHook.run("audit-subtree", path: args[i + 1]) { item, domain in
+                try PutBackXPC.auditSubtree(itemIdentifier: item, on: domain)
+            }
+        }
+        if let i = args.firstIndex(of: "--snapshot-now"), i + 1 < args.count {
+            ActionHook.run("snapshot-now", path: args[i + 1]) { _, domain in
+                try PutBackXPC.snapshotNow(on: domain)
+            }
+        }
+
         // Scripting hook (used by acceptance checks and tools/e2e.sh):
         // launch with --add-test-domain to connect the P0 test repository
         // and register a domain for it without UI interaction.
@@ -368,6 +387,52 @@ enum WriterAgent {
         appLog.info("writer \(line, privacy: .public)")
         #if DEBUG
         try? line.write(toFile: "/tmp/kopiabrowser-testrepo/writer-status.txt", atomically: true, encoding: .utf8)
+        #endif
+    }
+}
+
+/// The --audit-subtree / --snapshot-now scripting hooks (prompts/151):
+/// resolve a path inside a mount to its item and domain, then run the
+/// action in that domain's own extension process. The result line ("ok
+/// <value>" or "error <message>") goes to the app log and, in Debug, to
+/// /tmp/kopiabrowser-testrepo/<name>-result.txt for the scenario script.
+enum ActionHook {
+    /// target is a path inside a mount, or "<domain-id>:<item-id>" (store
+    /// IDs; "root" for the domain root) when the path can't be resolved.
+    static func run(_ name: String, path target: String,
+                    _ action: @escaping (NSFileProviderItemIdentifier, NSFileProviderDomain) throws -> String) {
+        func perform(_ item: NSFileProviderItemIdentifier, _ domainID: NSFileProviderDomainIdentifier) {
+            let displayName = DomainConfig.find(id: domainID.rawValue)?.displayName ?? domainID.rawValue
+            let domain = NSFileProviderDomain(identifier: domainID, displayName: displayName)
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    finish(name, "ok \(try action(item, domain))")
+                } catch {
+                    finish(name, "error \(error.localizedDescription)")
+                }
+            }
+        }
+
+        if !target.hasPrefix("/"), let colon = target.firstIndex(of: ":") {
+            let domainID = String(target[..<colon]), itemID = String(target[target.index(after: colon)...])
+            perform(itemID == "root" ? .rootContainer : NSFileProviderItemIdentifier(itemID),
+                    NSFileProviderDomainIdentifier(rawValue: domainID))
+            return
+        }
+
+        NSFileProviderManager.getIdentifierForUserVisibleFile(at: URL(fileURLWithPath: target)) { item, domainID, error in
+            guard let item, let domainID else {
+                finish(name, "error \(target): \(error?.localizedDescription ?? "not in a File Provider domain")")
+                return
+            }
+            perform(item, domainID)
+        }
+    }
+
+    private static func finish(_ name: String, _ line: String) {
+        appLog.info("\(name, privacy: .public): \(line, privacy: .public)")
+        #if DEBUG
+        try? (line + "\n").write(toFile: "/tmp/kopiabrowser-testrepo/\(name)-result.txt", atomically: true, encoding: .utf8)
         #endif
     }
 }

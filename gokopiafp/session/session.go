@@ -571,6 +571,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDirEnumerate(ctx, req.Args) })
 	case "hierarchy.evictable":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opHierarchyEvictable(req.Args) })
+	case "debug.subtree":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDebugSubtree(ctx, req.Args) })
 	case "prefetch.evict":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPrefetchEvict(req.Args) })
 	case "package.materialize":

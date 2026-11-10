@@ -192,6 +192,42 @@ final class DomainSessionTests: XCTestCase {
         }
     }
 
+    // MARK: debug.subtree (prompts/151, the Audit Subtree action)
+
+    /// The Swift↔Go round trip for `subtree(of:)`: paths relative to the
+    /// root, items as `item(identifier:)` returns them. The Go side's walk
+    /// (packages, sentinels, tombstones) is pinned by
+    /// gokopiafp/session/subtree_test.go. Safe-mutation bucket:
+    /// create-then-delete, never snapshotted.
+    func testSubtreeListsItemsAsItemGet() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("audit me".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let name = "swifttest-audit-\(UUID().uuidString)"
+        let dir = try session.createItem(.init(parentID: "root", name: name, type: "d"))
+        let file = try session.createItem(.init(parentID: dir.id, name: "a.txt", type: "f",
+                                                contentPath: scratch.path, modTime: Date()))
+
+        let tree = try session.subtree(of: NSFileProviderItemIdentifier(dir.id))
+        XCTAssertEqual(tree.rootPath, name)
+        XCTAssertFalse(tree.truncated)
+        XCTAssertEqual(tree.items.map(\.path), [".", "a.txt"])
+        XCTAssertEqual(tree.items.last?.item.id, file.id)
+        XCTAssertEqual(tree.items.last?.item.version, try session.item(identifier: NSFileProviderItemIdentifier(file.id)).version)
+
+        XCTAssertThrowsError(try session.subtree(of: NSFileProviderItemIdentifier("no-such-item"))) { error in
+            XCTAssertEqual((error as? KopiaFFI.FFIError)?.code, "not-found")
+        }
+
+        try session.deleteItem(file.id, recursive: false)
+        try session.deleteItem(dir.id, recursive: false)
+    }
+
     // MARK: poll
 
     func testPollAgainstUnchangedFixtureReportsNoChange() throws {

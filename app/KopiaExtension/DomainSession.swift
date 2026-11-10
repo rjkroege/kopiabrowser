@@ -203,6 +203,26 @@ final class DomainSession {
             args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
     }
 
+    /// `debug.subtree`'s response (prompts/151): every registered item under
+    /// a root, with its path relative to the root, built as `item.get` builds
+    /// it. Read-only; backs the "Audit Subtree" custom action.
+    struct SubtreeResult: Decodable {
+        struct Entry: Decodable {
+            let path: String
+            let item: FFIItem
+        }
+
+        let rootPath: String
+        let items: [Entry]
+        let truncated: Bool
+    }
+
+    func subtree(of identifier: NSFileProviderItemIdentifier) throws -> SubtreeResult {
+        try KopiaFFI.call(
+            op: "debug.subtree", handle: handle, via: transport,
+            args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
+    }
+
     struct PrefetchEvictArgs: Encodable {
         let itemIDs: [String]
     }

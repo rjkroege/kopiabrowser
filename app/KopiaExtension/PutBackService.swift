@@ -51,6 +51,16 @@ import Foundation
     /// (errorCode, errorMessage).
     func acceptPutBack(dirPath: String, dirEntryJSON: String,
                        reply: @escaping (String?, String?, String?) -> Void)
+
+    /// prompts/151: the "Audit Subtree" custom action, reached from the
+    /// app's `--audit-subtree <path>` scripting hook (a shell can't invoke a
+    /// Finder action). Reply is (report path) XOR (errorCode, errorMessage).
+    func auditSubtree(itemIdentifier: String,
+                      reply: @escaping (String?, String?, String?) -> Void)
+
+    /// prompts/151: "Snapshot Now", from the app's `--snapshot-now <path>`
+    /// hook. Reply is (manifest ID) XOR (errorCode, errorMessage).
+    func snapshotNow(reply: @escaping (String?, String?, String?) -> Void)
 }
 
 /// Exported over the XPC connection PutBackServiceSource's listener accepts;
@@ -108,6 +118,48 @@ final class PutBackReceiver: NSObject, PutBackReceiving {
             reply(nil, ffi.code, ffi.message)
         } catch {
             reply(nil, "internal", error.localizedDescription)
+        }
+    }
+
+    func auditSubtree(itemIdentifier: String, reply: @escaping (String?, String?, String?) -> Void) {
+        guard let ext else {
+            reply(nil, "internal", "extension instance deallocated")
+            return
+        }
+
+        extLog.info("XPC auditSubtree item=\(itemIdentifier, privacy: .public)")
+
+        // Off the XPC queue: the audit waits on fileproviderd's enumerators.
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let url = try ext.auditSubtree(NSFileProviderItemIdentifier(rawValue: itemIdentifier))
+                reply(url.path, nil, nil)
+            } catch let ffi as KopiaFFI.FFIError {
+                reply(nil, ffi.code, ffi.message)
+            } catch {
+                reply(nil, "internal", error.localizedDescription)
+            }
+        }
+    }
+
+    func snapshotNow(reply: @escaping (String?, String?, String?) -> Void) {
+        guard let ext else {
+            reply(nil, "internal", "extension instance deallocated")
+            return
+        }
+
+        extLog.info("XPC snapshotNow")
+
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let id = try ext.session().snapshotNow()
+                NSFileProviderManager(for: ext.domain)?.signalEnumerator(for: .workingSet) { _ in }
+                reply(id, nil, nil)
+            } catch let ffi as KopiaFFI.FFIError {
+                reply(nil, ffi.code, ffi.message)
+            } catch {
+                reply(nil, "internal", error.localizedDescription)
+            }
         }
     }
 }
@@ -260,6 +312,40 @@ public enum PutBackXPC {
                     complete(.success(ResolvedItem(dirPath: dirPath, dirEntryJSON: dirEntryJSON)))
                 } else {
                     complete(.failure(KopiaFFI.FFIError(code: "internal", message: "empty resolvePutBack reply")))
+                }
+            }
+        }
+    }
+
+    /// prompts/151: runs the Audit Subtree action in `domain`'s own process
+    /// on itemIdentifier and returns the report's path.
+    public static func auditSubtree(itemIdentifier: NSFileProviderItemIdentifier,
+                                    on domain: NSFileProviderDomain,
+                                    timeout: TimeInterval = 180) throws -> String {
+        try withReceiver(on: domain, timeout: timeout,
+                         unreachableMessage: "Audit Subtree on \(domain.displayName) never completed") { proxy, complete in
+            proxy.auditSubtree(itemIdentifier: itemIdentifier.rawValue) { path, code, message in
+                if let code {
+                    complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
+                } else if let path {
+                    complete(.success(path))
+                } else {
+                    complete(.failure(KopiaFFI.FFIError(code: "internal", message: "empty auditSubtree reply")))
+                }
+            }
+        }
+    }
+
+    /// prompts/151: Snapshot Now in `domain`'s own process; returns the
+    /// manifest ID.
+    public static func snapshotNow(on domain: NSFileProviderDomain, timeout: TimeInterval = 600) throws -> String {
+        try withReceiver(on: domain, timeout: timeout,
+                         unreachableMessage: "Snapshot Now on \(domain.displayName) never completed") { proxy, complete in
+            proxy.snapshotNow { id, code, message in
+                if let code {
+                    complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
+                } else {
+                    complete(.success(id ?? ""))
                 }
             }
         }
