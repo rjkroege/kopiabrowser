@@ -33,6 +33,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     private let sessionLock = NSLock()
     private var cachedSession: DomainSession?
+
+    /// Tests only (prompts/149): runs in fetchContents/fetchPartialContents
+    /// after the item.get and before the bytes are read, with the item that
+    /// item.get returned. Lets a test edit the item in between.
+    var fetchHookBeforeRead: ((FFIItem) -> Void)?
     private var pollTimer: DispatchSourceTimer?
 
     // Cross-domain Put Back's process boundary (prompts/064 direction 7,
@@ -412,6 +417,83 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     // MARK: content
 
+    /// How many times a fetch reads before giving up on an item that keeps
+    /// changing under it (fetchConsistently).
+    static let fetchAttempts = 3
+
+    /// The bytes a fetch hands fileproviderd must match the item it hands
+    /// back (prompts/120 invariant I8; the header: "If some content is
+    /// returned, the item must have the corresponding version"). Reads are
+    /// not ordered against edits, commits or rebases, so the item can change
+    /// between the item.get and the read: an edit makes the read return the
+    /// new generation's bytes (or, between two kfp_read chunks, a mix of
+    /// two), a rebase the new Base's (prompts/149,
+    /// gokopiafp/session/fetch_fidelity_test.go).
+    ///
+    /// So: item.get, read, item.get again. If the content version or size
+    /// moved, the bytes may belong to either version, so they're dropped and
+    /// the fetch starts over. A read that fails while the item changed (a
+    /// replaced delta file, content.ensure refusing an item that just went
+    /// dirty) is retried the same way. A commit in between keeps the version
+    /// (prompts/050) and the bytes, so it costs no retry. Gives up after
+    /// fetchAttempts with `.serverUnreachable`, which fileproviderd retries.
+    func fetchConsistently<R>(_ op: String, session: DomainSession, identifier: NSFileProviderItemIdentifier,
+                              resultURL: (R) -> URL, read: (FFIItem) throws -> R) throws -> (R, FFIItem) {
+        func sameContent(_ a: FFIItem, _ b: FFIItem) -> Bool {
+            a.version == b.version && a.size == b.size && a.type == b.type
+        }
+
+        for attempt in 1...Self.fetchAttempts {
+            let before = try session.item(identifier: identifier)
+            fetchHookBeforeRead?(before)
+
+            let result: R
+            do {
+                result = try read(before)
+            } catch {
+                guard attempt < Self.fetchAttempts,
+                      let now = try? session.item(identifier: identifier), !sameContent(before, now) else {
+                    throw error
+                }
+
+                extLog.info("\(op, privacy: .public) item=\(identifier.rawValue, privacy: .public) changed during a failed read (version \(before.version, privacy: .public) size \(before.size) -> version \(now.version, privacy: .public) size \(now.size)), attempt \(attempt)/\(Self.fetchAttempts): \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+
+            let after = try session.item(identifier: identifier)
+            if sameContent(before, after) {
+                return (result, after)
+            }
+
+            try? FileManager.default.removeItem(at: resultURL(result))
+            extLog.info("\(op, privacy: .public) item=\(identifier.rawValue, privacy: .public) changed during the read (version \(before.version, privacy: .public) size \(before.size) -> version \(after.version, privacy: .public) size \(after.size)), attempt \(attempt)/\(Self.fetchAttempts)")
+        }
+
+        extLog.error("\(op, privacy: .public) item=\(identifier.rawValue, privacy: .public) kept changing during \(Self.fetchAttempts) reads; failing the fetch for fileproviderd to retry")
+        throw NSFileProviderError(.serverUnreachable)
+    }
+
+    /// fetchPartialContents' result: the file, the range to report, and the
+    /// aligned request (for the log).
+    struct PartialFetch {
+        let url: URL
+        let start: Int64
+        let length: Int64
+        let alignedStart: Int64
+        let alignedEnd: Int64
+    }
+
+    /// fileproviderd's minimal range rounded outward to `align` and clamped
+    /// to [0, size]. A request at or past EOF becomes the last aligned block
+    /// up to EOF, never a negative length. Same as Go's alignedRequest
+    /// (gokopiafp/session/partialrange.go), whose property test covers it.
+    static func alignedRequest(size: Int64, location: Int64, length: Int64, align: Int64) -> (start: Int64, end: Int64) {
+        let loc = max(location, 0)
+        let start = min(loc / align * align, size / align * align)
+        let end = max(min((loc + max(length, 0) + align - 1) / align * align, size), start)
+        return (start, end)
+    }
+
     public func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier,
                               version requestedVersion: NSFileProviderItemVersion?,
                               request: NSFileProviderRequest,
@@ -441,52 +523,51 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
-                let ffi = try session.item(identifier: itemIdentifier)
 
-                // Drive Finder's circular download indicator: totalUnitCount is
-                // the file size and session.read advances completedUnitCount per
-                // chunk (P1). Guarantee it reaches 100% on success so a byte
-                // count that falls short of the estimate never leaves Finder
-                // showing a perpetually-downloading pie. Empty files complete at
-                // once (total 1/1 rather than 0/0).
-                progress.totalUnitCount = max(ffi.size, 1)
+                // The item handed back is the one the bytes belong to
+                // (fetchConsistently, prompts/149).
+                let ((url, bytesReported), ffi) = try self.fetchConsistently(
+                    "fetchContents", session: session, identifier: itemIdentifier, resultURL: { $0.0 }
+                ) { ffi -> (URL, Int64) in
+                    // Drive Finder's circular download indicator: totalUnitCount is
+                    // the file size and session.read advances completedUnitCount per
+                    // chunk (P1). Guarantee it reaches 100% on success so a byte
+                    // count that falls short of the estimate never leaves Finder
+                    // showing a perpetually-downloading pie. Empty files complete at
+                    // once (total 1/1 rather than 0/0).
+                    progress.totalUnitCount = max(ffi.size, 1)
 
-                let url: URL
-                let bytesReported: Int64
-
-                // ffi.type is "f", "d" or "s". fileproviderd never fetches a
-                // plain folder (it enumerates it) nor a symlink (its target
-                // rides on the item, prompts/065), so only packages and files
-                // get here; a stray plain "d" would fail in content.ensure.
-                if ffi.type == "d" && ffi.packageType != nil {
-                    // A package is fetched whole, as a directory (prompts/074).
-                    url = try session.materializePackage(itemID: storeID, domain: self.domain)
-                    bytesReported = 0
-                } else if ffi.size == 0 {
-                    // An empty file has nothing to materialize — content.ensure
-                    // would reject [0,1) against a 0-byte file (there's no such
-                    // range to cover), so skip it entirely rather than padding
-                    // the request length the way totalUnitCount above does.
-                    url = try session.makeScratchFile(domain: self.domain)
-                    bytesReported = 0
-                } else if ffi.dirty == true {
-                    // Dirty content can change under us via a concurrent local
-                    // edit; it is never routed through the prefetch cache
-                    // (prompts/018-prefetch-cache.md scope) — read the delta area
-                    // directly, as before.
-                    url = try session.makeScratchFile(domain: self.domain)
-                    bytesReported = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
-                } else {
-                    // content.ensure(0, size) forces full materialization of a
-                    // clean item — the fetchContents contract — but now through
-                    // the shared sparse cache: a concurrent fetchPartialContents
-                    // on the same item reuses the same growth, and a clone
-                    // (not a fresh read) is what's handed to the completion
-                    // handler (prompts/018-prefetch-cache.md).
-                    let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size,
-                                                                         domain: self.domain)
-                    url = clone
-                    bytesReported = region.regionEnd - region.regionStart
+                    // ffi.type is "f", "d" or "s". fileproviderd never fetches a
+                    // plain folder (it enumerates it) nor a symlink (its target
+                    // rides on the item, prompts/065), so only packages and files
+                    // get here; a stray plain "d" would fail in content.ensure.
+                    if ffi.type == "d" && ffi.packageType != nil {
+                        // A package is fetched whole, as a directory (prompts/074).
+                        return (try session.materializePackage(itemID: storeID, domain: self.domain), 0)
+                    } else if ffi.size == 0 {
+                        // An empty file has nothing to materialize — content.ensure
+                        // would reject [0,1) against a 0-byte file (there's no such
+                        // range to cover), so skip it entirely rather than padding
+                        // the request length the way totalUnitCount above does.
+                        return (try session.makeScratchFile(domain: self.domain), 0)
+                    } else if ffi.dirty == true {
+                        // Dirty content can change under us via a concurrent local
+                        // edit; it is never routed through the prefetch cache
+                        // (prompts/018-prefetch-cache.md scope) — read the delta area
+                        // directly, as before.
+                        let url = try session.makeScratchFile(domain: self.domain)
+                        return (url, try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress))
+                    } else {
+                        // content.ensure(0, size) forces full materialization of a
+                        // clean item — the fetchContents contract — but now through
+                        // the shared sparse cache: a concurrent fetchPartialContents
+                        // on the same item reuses the same growth, and a clone
+                        // (not a fresh read) is what's handed to the completion
+                        // handler (prompts/018-prefetch-cache.md).
+                        let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size,
+                                                                             domain: self.domain)
+                        return (clone, region.regionEnd - region.regionStart)
+                    }
                 }
 
                 progress.completedUnitCount = progress.totalUnitCount
@@ -533,54 +614,60 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
-                let ffi = try session.item(identifier: itemIdentifier)
+                let align = max(Int64(alignment), 1)
 
-                // align the requested range outward, clamped to file size
-                let align = Int64(alignment)
-                let start = (Int64(requestedRange.location) / align) * align
-                let requestedEnd = Int64(requestedRange.location + requestedRange.length)
-                let end = min(((requestedEnd + align - 1) / align) * align, ffi.size)
-                let length = end - start
+                // The item handed back is the one the bytes belong to
+                // (fetchConsistently, prompts/149).
+                let (fetched, ffi) = try self.fetchConsistently(
+                    "fetchPartialContents", session: session, identifier: itemIdentifier, resultURL: { $0.url }
+                ) { ffi -> PartialFetch in
+                    // Align the requested range outward, clamped to the file;
+                    // a request at or past EOF becomes the last aligned block
+                    // up to EOF. Mirrors Go's alignedRequest (session/partialrange.go),
+                    // which does this for the clean path below.
+                    let (start, end) = Self.alignedRequest(size: ffi.size, location: Int64(requestedRange.location),
+                                                           length: Int64(requestedRange.length), align: align)
+                    let length = end - start
 
-                progress.totalUnitCount = max(length, 1)
+                    progress.totalUnitCount = max(length, 1)
 
-                let url: URL
-                let reportedStart: Int64
-                let reportedLength: Int64
+                    if ffi.size == 0 {
+                        // An empty file has nothing to fetch: hand back an empty
+                        // scratch file for [0,0), as fetchContents does. Going
+                        // through the prefetch cache here used to return a cache
+                        // path that was never created (prompts/136).
+                        return PartialFetch(url: try session.makeScratchFile(domain: self.domain),
+                                            start: 0, length: 0, alignedStart: start, alignedEnd: end)
+                    } else if ffi.dirty == true {
+                        // Dirty content: unchanged direct read from the delta area
+                        // (prompts/018-prefetch-cache.md scope — never cached).
+                        let url = try session.makeScratchFile(domain: self.domain)
+                        let fh = try FileHandle(forWritingTo: url)
+                        try fh.truncate(atOffset: UInt64(end))
+                        try fh.close()
 
-                if ffi.size == 0 {
-                    // An empty file has nothing to fetch: hand back an empty
-                    // scratch file for [0,0), as fetchContents does. Going
-                    // through the prefetch cache here used to return a cache
-                    // path that was never created (prompts/136).
-                    url = try session.makeScratchFile(domain: self.domain)
-                    reportedStart = 0
-                    reportedLength = 0
-                } else if ffi.dirty == true {
-                    // Dirty content: unchanged direct read from the delta area
-                    // (prompts/018-prefetch-cache.md scope — never cached).
-                    url = try session.makeScratchFile(domain: self.domain)
-                    let fh = try FileHandle(forWritingTo: url)
-                    try fh.truncate(atOffset: UInt64(end))
-                    try fh.close()
-
-                    _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
-                    reportedStart = start
-                    reportedLength = length
-                } else {
-                    // Materialize (or reuse an already-materialized) region
-                    // covering [start,end) and hand back a clone of it. The
-                    // completion handler reports the *whole* covering region,
-                    // not just [start,end) — deliberately larger when more is
-                    // already resident, per prompts/018-prefetch-cache.md: this is
-                    // what collapses a sequential reader's request count
-                    // instead of just answering each one a bit faster.
-                    let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: start, length: length,
-                                                                         domain: self.domain)
-                    url = clone
-                    reportedStart = region.regionStart
-                    reportedLength = region.regionEnd - region.regionStart
+                        _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
+                        return PartialFetch(url: url, start: start, length: length, alignedStart: start, alignedEnd: end)
+                    } else {
+                        // Materialize (or reuse an already-materialized) region
+                        // covering the request and hand back a clone of it. The
+                        // completion handler reports the *whole* covering region,
+                        // not just [start,end) — deliberately larger when more is
+                        // already resident, per prompts/018-prefetch-cache.md: this is
+                        // what collapses a sequential reader's request count
+                        // instead of just answering each one a bit faster. Go
+                        // aligns the request and trims the region to the
+                        // alignment (prompts/149), so it is passed as given.
+                        let (region, clone) = try session.ensureMaterialized(
+                            itemID: storeID, offset: Int64(requestedRange.location), length: Int64(requestedRange.length),
+                            alignment: align, domain: self.domain)
+                        return PartialFetch(url: clone, start: region.regionStart,
+                                            length: region.regionEnd - region.regionStart,
+                                            alignedStart: start, alignedEnd: end)
+                    }
                 }
+                let url = fetched.url, reportedStart = fetched.start, reportedLength = fetched.length
+                let start = fetched.alignedStart, end = fetched.alignedEnd
 
                 // guarantee the indicator completes for this range (P1)
                 progress.completedUnitCount = progress.totalUnitCount

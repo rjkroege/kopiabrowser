@@ -453,12 +453,15 @@ final class DomainSession {
     /// The sandboxed writer can't create files in FileProvider's temp dir, so
     /// with the writer Go clones into the App Group container and this moves
     /// the clone over (a rename: both are on the Data volume).
-    func ensureMaterialized(itemID: String, offset: Int64, length: Int64,
+    ///
+    /// `alignment`: see ContentEnsureArgs (fetchPartialContents passes it).
+    func ensureMaterialized(itemID: String, offset: Int64, length: Int64, alignment: Int64? = nil,
                             domain: NSFileProviderDomain) throws -> (region: ContentEnsureResult, url: URL) {
         let dest = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         let region: ContentEnsureResult = try writeForProvider(at: dest) { target in
             try KopiaFFI.call(op: "content.ensure", handle: handle, via: transport,
-                              args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length, destPath: target))
+                              args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length,
+                                                      alignment: alignment, destPath: target))
         }
         return (region, dest)
     }

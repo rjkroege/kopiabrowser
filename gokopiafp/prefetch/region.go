@@ -121,7 +121,8 @@ func min64(a, b int64) int64 {
 // given no existing region already covers it (caller checks that first).
 //
 //   - If a region touches/overlaps [offset,end), it is extended purely
-//     forward and/or backward from its current bounds — already-materialized
+//     forward or backward from its current bounds (one direction per call;
+//     the caller calls again if the request is still not covered) — already-materialized
 //     bytes are never re-fetched or discarded, and each step only adds
 //     roughly one window's worth of new bytes (plus whatever the request
 //     itself needs), so a long sequential read grows the same region
@@ -148,11 +149,18 @@ func growthTarget(regions []Region, window, fileSize, offset, end int64) (target
 			newEnd = min64(fileSize, max64(end, r.End+window))
 		}
 
+		// One direction per step: the target must never claim bytes the
+		// fetch range doesn't read. A request reaching past both ends (a
+		// whole-file fetchContents over a seek region) takes two steps,
+		// forward then backward (Cache.grow loops); claiming
+		// [newStart,newEnd) after fetching only [r.End,newEnd) left
+		// [newStart,r.Start) as zeros in the file fileproviderd got
+		// (prompts/149).
 		switch {
 		case newEnd > r.End:
-			return Region{Start: newStart, End: newEnd}, i, r.End, newEnd
+			return Region{Start: r.Start, End: newEnd}, i, r.End, newEnd
 		case newStart < r.Start:
-			return Region{Start: newStart, End: newEnd}, i, newStart, r.Start
+			return Region{Start: newStart, End: r.End}, i, newStart, r.Start
 		default:
 			// Shouldn't happen (nearbyIndex implies an uncovered request means
 			// something changes), but stay a no-op rather than mis-fetch.

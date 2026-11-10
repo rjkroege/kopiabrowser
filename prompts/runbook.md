@@ -424,6 +424,16 @@ fetchPartialContents start item=<id> requested=[<loc>, <loc+len>) align=<n> queu
 fetchPartialContents done item=<name> aligned=[<start>, <end>) bytes=<n> queue_wait_ms=<ms> elapsed_ms=<ms>
 ```
 
+Each fetch calls `item.get` before and after the read, so the item it
+returns is the one the bytes belong to (prompts/149). When the content
+version or size moved in between (an edit, a rebase), it drops the bytes and
+reads again, up to 3 times, logging
+`<op> item=<id> changed during the read (version A size N -> version B size M), attempt k/3`;
+after the third it fails with `.serverUnreachable` (`kept changing during 3 reads`).
+`fetchPartialContents` passes the minimal range and alignment to
+`content.ensure` as given, and Go aligns, clamps and trims the reported
+region (`session/partialrange.go`).
+
 A caller that reads through a lazily-materialized file sequentially in small
 blocks (`tar xzf` is the motivating case) drives `fetchPartialContents`
 repeatedly, one aligned block per call. These lines are logged at `.info`,

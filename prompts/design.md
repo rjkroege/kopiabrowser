@@ -501,6 +501,9 @@ store keeps it as an ordinary directory tree (snapshots stay browsable),
 with `Record.PackageType` (a UTType identifier) on the root. The item reports
 that type as its contentType with file-like capabilities; answering with
 `.folder` is an `itemKindMismatch`. The content version is `pkg:<generation>`.
+A contents modify and `package.materialize` are ordered by one session lock
+(`Session.muPackage`), so a fetch returns one generation's tree with that
+generation's version (prompts/149).
 Descendants never reach the working-set change feed; a change inside is
 reported as the package. Records faulted in from a snapshot stay plain
 directories.
