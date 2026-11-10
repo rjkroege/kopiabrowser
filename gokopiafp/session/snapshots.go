@@ -432,6 +432,13 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 			continue
 		}
 
+		if rec.ParkedFrom != "" {
+			// Parked until its own rename arrives (prompts/158): reporting
+			// the temporary name now would race that rename. The commit's
+			// UnparkAll re-marks it if the rename never comes.
+			continue
+		}
+
 		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(ctx, rec)))
 	}
 

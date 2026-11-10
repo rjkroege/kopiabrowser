@@ -74,6 +74,22 @@ final class ExtensionErrorMappingTests: XCTestCase {
         XCTAssertEqual(code(mapped), NSFileProviderError.filenameCollision.rawValue)
     }
 
+    // prompts/153: a move that would make a cycle, or put the item under a
+    // file or a deleted directory, never succeeds: .cannotSynchronize, never
+    // the retried .serverUnreachable. Deleting the root: .deletionRejected.
+    func testRefusedMapsToCannotSynchronize() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "refused", message: "renaming: invalid move"))
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.cannotSynchronize.rawValue)
+    }
+
+    func testRefusedDeleteMapsToDeletionRejected() {
+        let mapped = Extension.mapError(KopiaFFI.FFIError(code: "refused", message: "x"), deleting: true)
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.deletionRejected.rawValue)
+        XCTAssertTrue(Extension.isDeletionRefusal(KopiaFFI.FFIError(code: "refused", message: "x")))
+    }
+
     func testUnknownCodeFallsBackToServerUnreachableAndPreservesMessage() {
         let mapped = Extension.mapError(KopiaFFI.FFIError(code: "op-failed", message: "something broke"))
         XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)

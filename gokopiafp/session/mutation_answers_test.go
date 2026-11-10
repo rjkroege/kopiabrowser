@@ -5,7 +5,6 @@ package session
 // NSFileProviderReplicatedExtension.h.
 
 import (
-	"encoding/json"
 	"sort"
 	"strings"
 	"testing"
@@ -57,8 +56,8 @@ func TestDeleteUnknownItemReportsSuccess(t *testing.T) {
 	// The never-index sentinel short-circuit stays a success too.
 	call(t, m, deleteItemReq(handle, neverIndexSentinelIDFor("root"), false))
 
-	// The root is not "unknown": it stays a failure.
-	callExpectError(t, m, deleteItemReq(handle, "root", false), CodeOpFailed)
+	// The root is not "unknown": it stays a failure (refused, prompts/153).
+	callExpectError(t, m, deleteItemReq(handle, "root", false), CodeRefused)
 }
 
 // A read-only domain still refuses first, even for an unknown item: the
@@ -264,11 +263,6 @@ func TestChmodOwnerBitsRoundTrip(t *testing.T) {
 // only come from a modify that asks for one. This is that modify: moving a
 // directory under its own child must be refused, not stored.
 func TestReparentIntoOwnDescendantIsRefused(t *testing.T) {
-	// Fails today (2026-11-09): Store.Rename has no ancestor check, so the
-	// move is stored and the two directories leave the tree. Filed under
-	// prompts/148 "New bugs"; remove this skip with the fix.
-	t.Skip("known bug: Store.Rename accepts a move under the item's own descendant (prompts/148 New bugs)")
-
 	m := NewManager()
 	handle := openSession(t, m, false)
 	retargetSession(t, m, handle)
@@ -282,21 +276,77 @@ func TestReparentIntoOwnDescendantIsRefused(t *testing.T) {
 
 	a := mkdir("root", "cycleA148")
 	b := mkdir(a.ID, "cycleB148")
+	c := mkdir(b.ID, "cycleC153")
 
-	data, err := json.Marshal(map[string]any{
-		"op": "item.modify", "handle": handle,
-		"args": map[string]any{"itemID": a.ID, "newParentID": b.ID},
-	})
-	if err != nil {
-		t.Fatal(err)
+	reparent := func(id, parent string) map[string]any {
+		return map[string]any{
+			"op": "item.modify", "handle": handle,
+			"args": map[string]any{"itemID": id, "newParentID": parent},
+		}
 	}
 
-	var resp response
-	if err := json.Unmarshal(m.Call(data), &resp); err != nil {
-		t.Fatal(err)
+	// Under its own child, its own grandchild, and itself: each would make a
+	// cycle. prompts/153: a permanent "refused" (.cannotSynchronize in
+	// Swift), not op-failed (.serverUnreachable, retried forever).
+	callExpectError(t, m, reparent(a.ID, b.ID), CodeRefused)
+	callExpectError(t, m, reparent(a.ID, c.ID), CodeRefused)
+	callExpectError(t, m, reparent(a.ID, a.ID), CodeRefused)
+
+	// Nothing moved.
+	if got := enumerate(t, m, handle, "root")["cycleA148"]; got.ID != a.ID {
+		t.Errorf("root/cycleA148 = %q, want %q (the refused move changed the tree)", got.ID, a.ID)
 	}
 
-	if resp.Error == nil {
-		t.Errorf("moving %q under its own child %q succeeded; want a refusal (the store now holds a cycle)", a.ID, b.ID)
+	if got := enumerate(t, m, handle, a.ID)["cycleB148"]; got.ID != b.ID {
+		t.Errorf("cycleA148/cycleB148 = %q, want %q", got.ID, b.ID)
 	}
+}
+
+// prompts/153: the new parent of a move must be a live directory. A file
+// can't hold children, and a deleted directory (a tombstone in the store) is
+// gone: either move would put the item where no listing and no snapshot
+// reaches it.
+func TestReparentUnderFileOrDeletedDirIsRefused(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	mover := itemFrom(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "mover153.txt", "type": "f", "contentPath": writeTemp(t, "m")},
+	}))
+
+	file := itemFrom(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "notadir153.txt", "type": "f", "contentPath": writeTemp(t, "f")},
+	}))
+
+	// A snapshot directory, deleted: the store keeps it as a tombstone.
+	docs := enumerate(t, m, handle, "root")["docs"]
+	call(t, m, deleteItemReq(handle, docs.ID, true))
+
+	reparent := func(parent string) map[string]any {
+		return map[string]any{
+			"op": "item.modify", "handle": handle,
+			"args": map[string]any{"itemID": mover.ID, "newParentID": parent},
+		}
+	}
+
+	callExpectError(t, m, reparent(file.ID), CodeRefused)
+	callExpectError(t, m, reparent(docs.ID), CodeRefused)
+
+	if got := enumerate(t, m, handle, "root")["mover153.txt"]; got.ID != mover.ID {
+		t.Errorf("root/mover153.txt = %q, want %q (the refused move changed the tree)", got.ID, mover.ID)
+	}
+}
+
+// prompts/153 (from 148): deleting the root can never succeed, so it is a
+// permanent "refused" (.deletionRejected in Swift), not op-failed.
+func TestDeleteRootIsRefused(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	callExpectError(t, m, deleteItemReq(handle, "root", false), CodeRefused)
+	callExpectError(t, m, deleteItemReq(handle, "root", true), CodeRefused)
 }

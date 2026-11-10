@@ -103,7 +103,7 @@ func (s *Session) capsResyncNext(ctx context.Context, reported map[string]bool, 
 		}
 
 		rec, ok := s.st.Get(id)
-		if !ok || rec.Tombstone {
+		if !ok || rec.Tombstone || rec.ParkedFrom != "" { // parked: see workingSetChangesBatch
 			continue
 		}
 

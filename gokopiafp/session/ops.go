@@ -198,7 +198,13 @@ func (s *Session) itemFromRecordLive(ctx context.Context, rec store.Record) Item
 // Session.gitAncestorCache's doc comment for the memoization/staleness
 // tradeoff.
 func (s *Session) underGitLive(parentID string) bool {
-	if parentID == "" || parentID == store.RootID {
+	return s.underGitLiveDepth(parentID, 0)
+}
+
+// underGitLiveDepth is underGitLive's recursion, bounded (prompts/153):
+// Store.Rename refuses cycles, but a store written before it may hold one.
+func (s *Session) underGitLiveDepth(parentID string, depth int) bool {
+	if parentID == "" || parentID == store.RootID || depth >= store.MaxAncestorDepth {
 		return false
 	}
 
@@ -214,7 +220,7 @@ func (s *Session) underGitLive(parentID string) bool {
 		return false
 	}
 
-	under := rec.Name == ".git" || s.underGitLive(rec.ParentID)
+	under := rec.Name == ".git" || s.underGitLiveDepth(rec.ParentID, depth+1)
 
 	s.muGitCache.Lock()
 	if s.gitAncestorCache == nil {
@@ -1291,7 +1297,11 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		log.Printf("[%s] item.modify rename: id=%q type=%q from=(%q,%q) to=(%q,%q) enumeratedAt=%q",
 			tag, a.ItemID, rec.Type, oldParent, oldName, newParent, newName, rec.EnumeratedObjectID)
 
-		if err := s.st.Rename(a.ItemID, newParent, newName); err != nil {
+		// A name still held by another item is resolved, not refused: that
+		// item is parked under a hidden temporary name until its own rename
+		// arrives (store.RenameParking; prompts/158, decision 23).
+		parkedID, err := s.st.RenameParking(a.ItemID, newParent, newName)
+		if err != nil {
 			log.Printf("[%s] item.modify rename failed: id=%q from=(%q,%q) to=(%q,%q): %v",
 				tag, a.ItemID, oldParent, oldName, newParent, newName, err)
 
@@ -1306,7 +1316,19 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 				return errResponse(CodeNotFound, "renaming: %v", err)
 			}
 
+			if errors.Is(err, store.ErrInvalidMove) {
+				// A cycle, or a file or deleted directory as the new parent
+				// (prompts/153): never succeeds, so permanent.
+				return errResponse(CodeRefused, "renaming: %v", err)
+			}
+
 			return errResponse(CodeOpFailed, "renaming: %v", err)
+		}
+
+		if parkedID != "" {
+			parked, _ := s.st.Get(parkedID)
+			log.Printf("[%s] item.modify rename: parked id=%q from=(%q,%q) as %q until its own rename arrives",
+				tag, parkedID, newParent, newName, parked.Name)
 		}
 
 		tombstoned := s.st.TombstonesUnder(oldParent)[oldName]
@@ -1487,6 +1509,11 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 
 		if errors.Is(err, store.ErrHasChildren) {
 			return errResponse(CodeNotEmpty, "deleting: %v", err)
+		}
+
+		if errors.Is(err, store.ErrDeleteRoot) {
+			// Never succeeds (prompts/153): .deletionRejected in Swift.
+			return errResponse(CodeRefused, "deleting: %v", err)
 		}
 
 		return errResponse(CodeOpFailed, "deleting: %v", err)

@@ -178,6 +178,27 @@ func (s *Session) commitsBlocked() bool {
 	return s.st.GetMeta(metaCommitsBlocked) != ""
 }
 
+// releaseParked ends the parking of every item still parked at the start of
+// a commit (decision 23, prompts/158): its own rename never came, so it may
+// have been deleted on disk without a deleteItem. Rather than lose it, it
+// stays under its temporary name, goes into this commit, and is reported to
+// fileproviderd through the working-set feed. Each one is an error worth
+// seeing: Swift logs the rename.parked.unresolved event at .error.
+func (s *Session) releaseParked() {
+	for _, rec := range s.st.UnparkAll() {
+		log.Printf("[%s] PARKED ITEM NEVER RENAMED: id=%q parent=%q left %q and stays as %q; committing and reporting it under that name",
+			tag, rec.ID, rec.ParentID, rec.ParkedFrom, rec.Name)
+
+		s.markItemsChanged(rec.ID)
+
+		if s.emit != nil {
+			s.emit("rename.parked.unresolved", map[string]any{
+				"itemID": rec.ID, "parentID": rec.ParentID, "name": rec.Name, "parkedFrom": rec.ParkedFrom,
+			})
+		}
+	}
+}
+
 // createSnapshotChecked is CreateSnapshot for a live domain, with the E2 rule:
 //
 //   - while commits are blocked it returns ErrCommitsBlocked without trying;
@@ -191,6 +212,8 @@ func (s *Session) createSnapshotChecked(ctx context.Context, trigger string) (go
 	if s.commitsBlocked() {
 		return gokopiafp.SnapshotResult{}, errors.Wrapf(ErrCommitsBlocked, "source %q", s.source)
 	}
+
+	s.releaseParked()
 
 	var res gokopiafp.SnapshotResult
 

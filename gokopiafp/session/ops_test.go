@@ -22,6 +22,7 @@ import (
 	"github.com/kopia/kopia/snapshot"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 // ------------------------------------------------------------ repo.connect
@@ -487,13 +488,14 @@ func TestOpItemModifyErrors(t *testing.T) {
 		"args": map[string]any{"itemID": root["README.txt"].ID, "contentPath": "/no/such/path"},
 	}, CodeOpFailed)
 
-	// Renaming onto an existing sibling name collides — a permanent rejection,
-	// so it rides CodeAlreadyExists rather than the generic CodeOpFailed (see
-	// TestOpItemModifyRenameAlreadyExistsCode for the store-level regression).
+	// Moving under a file never succeeds: a permanent CodeRefused, not the
+	// generic CodeOpFailed (prompts/153). Renaming onto an existing sibling's
+	// name parks that sibling instead of failing (prompts/158,
+	// TestOpItemModifyRenameOntoHeldNameParksTheHolder).
 	callExpectError(t, m, map[string]any{
 		"op": "item.modify", "handle": handle,
-		"args": map[string]any{"itemID": root["README.txt"].ID, "newName": "empty.txt"},
-	}, CodeAlreadyExists)
+		"args": map[string]any{"itemID": root["README.txt"].ID, "newParentID": root["empty.txt"].ID},
+	}, CodeRefused)
 
 	// Content on a directory item: UpdateContent's "not a file" branch. Give it
 	// a real, openable file so the failure is UpdateContent's type check, not
@@ -575,16 +577,20 @@ func TestOpItemCreateAlreadyExistsCode(t *testing.T) {
 	}, CodeAlreadyExists)
 }
 
-// TestOpItemModifyRenameAlreadyExistsCode is the same regression for the
-// rename path (Store.Rename hits the identical ErrAlreadyExists).
-func TestOpItemModifyRenameAlreadyExistsCode(t *testing.T) {
+// TestOpItemModifyRenameOntoHeldNameParksTheHolder: the rename path no
+// longer answers CodeAlreadyExists. fileproviderd never resolved that
+// rejection for a coalesced swap and retried it forever (prompts/158), so,
+// per decision 23, the holder is parked under a hidden temporary name and the
+// rename succeeds.
+func TestOpItemModifyRenameOntoHeldNameParksTheHolder(t *testing.T) {
 	m := NewManager()
 	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
 
-	call(t, m, map[string]any{
+	taken := itemFrom(t, call(t, m, map[string]any{
 		"op": "item.create", "handle": handle,
 		"args": map[string]any{"parentID": "root", "name": "taken", "type": "d"},
-	})
+	}))
 
 	res := call(t, m, map[string]any{
 		"op": "item.create", "handle": handle,
@@ -599,10 +605,19 @@ func TestOpItemModifyRenameAlreadyExistsCode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	callExpectError(t, m, map[string]any{
+	moved := itemFrom(t, call(t, m, map[string]any{
 		"op": "item.modify", "handle": handle,
 		"args": map[string]any{"itemID": created.Item.ID, "newName": "taken"},
-	}, CodeAlreadyExists)
+	}))
+
+	if moved.Name != "taken" {
+		t.Errorf("renamed item is %q, want taken", moved.Name)
+	}
+
+	holder := itemFrom(t, call(t, m, map[string]any{"op": "item.get", "handle": handle, "args": map[string]any{"itemID": taken.ID}}))
+	if !strings.HasPrefix(holder.Name, store.ParkedNamePrefix) {
+		t.Errorf("former holder is %q, want a parked %q name", holder.Name, store.ParkedNamePrefix)
+	}
 }
 
 // TestOpItemDeleteRecursive is the op-level regression for the
@@ -694,13 +709,14 @@ func TestWriteOpEventsClassifyNewVsDuplicate(t *testing.T) {
 	}
 }
 
-// TestWriteOpEventModifyRenameCollisionIsDuplicate is
+// TestWriteOpEventModifyRenameOntoHeldNameIsNew is
 // TestWriteOpEventsClassifyNewVsDuplicate's counterpart for item.modify's
-// rename path (Store.Rename hits the identical ErrAlreadyExists as
-// Store.CreateDir — see TestOpItemModifyRenameAlreadyExistsCode).
-func TestWriteOpEventModifyRenameCollisionIsDuplicate(t *testing.T) {
+// rename path. A rename onto a held name now parks the holder and succeeds
+// (prompts/158), so it is a "new" write, not a "duplicate".
+func TestWriteOpEventModifyRenameOntoHeldNameIsNew(t *testing.T) {
 	m := NewManager()
 	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
 
 	call(t, m, map[string]any{
 		"op": "item.create", "handle": handle,
@@ -722,14 +738,14 @@ func TestWriteOpEventModifyRenameCollisionIsDuplicate(t *testing.T) {
 
 	buf := captureStatsLog(t)
 
-	callExpectError(t, m, map[string]any{
+	call(t, m, map[string]any{
 		"op": "item.modify", "handle": handle,
 		"args": map[string]any{"itemID": created.Item.ID, "newName": "taken"},
-	}, CodeAlreadyExists)
+	})
 
 	log := buf.Snapshot().String()
 
-	if got := strings.Count(log, `"op":"item.modify","outcome":"duplicate"`); got != 1 {
-		t.Errorf(`item.modify outcome:duplicate events = %d, want 1; log:%s`, got, log)
+	if got := strings.Count(log, `"op":"item.modify","outcome":"new"`); got != 1 {
+		t.Errorf(`item.modify outcome:new events = %d, want 1; log:%s`, got, log)
 	}
 }

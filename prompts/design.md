@@ -471,6 +471,20 @@ Transitions:
 - **`item.create`** → **Created**; **`item.modify`** with content → **Content-modified**;
   **`item.modify`** with a rename/reparent → **Moved/renamed** (and a **Tombstone**
   is planted at the old base placement if the record still occupied it).
+  A move must keep invariant I2: one under the item itself or a descendant,
+  under a file, or under a deleted directory is refused (`refused` →
+  `.cannotSynchronize`, prompts/153; deleting the root is `refused` →
+  `.deletionRejected`).
+- **Rename onto a held name** (prompts/158, decision 23): fileproviderd
+  coalesces a swap through a temporary name into "rename A onto B's name"
+  while B still holds it, and doesn't resolve a `.filenameCollision` itself
+  (it retried forever, guest macOS 27.2). So the rename succeeds and B is
+  **parked**: moved to a hidden `.kopiabrowser-parked-<id>-<name>` in the same
+  directory, `Record.ParkedFrom` set. A parked item is left out of snapshots
+  and of the working-set feed. Its own next rename ends the parking. At the
+  start of every commit, items still parked are released (`UnparkAll`): they
+  keep the temporary name, go into that commit, are reported through the
+  working set, and Swift logs `PARKED ITEM NEVER RENAMED` at `.error`.
 - **`item.delete`** → **Tombstone** for a base-backed record, or the record is
   removed outright for a local-only one. Deleting an item the store doesn't
   hold (never known, already removed, or a tombstone) succeeds, as the

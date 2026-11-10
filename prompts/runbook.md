@@ -666,6 +666,29 @@ extension should report a success". **Fixed**: `Store.Delete` wraps
 outcome `duplicate`). A recursive delete now also logs `purged=<n>`, the
 descendants it reports as deleted on the next `workingSet.changes`.
 
+**A fifth and sixth, 2026-11-10 (prompts/153, 158):**
+- A move that would make a cycle, or put the item under a file or a
+  deleted directory, wraps `store.ErrInvalidMove`; deleting the root wraps
+  `store.ErrDeleteRoot`. Both answer `refused` (Swift `.cannotSynchronize`,
+  or `.deletionRejected` on delete), never `op-failed`.
+- A rename onto a name another item still holds no longer answers
+  `already-exists` (it was retried forever: fileproviderd never sent the
+  holder's own rename). The holder is parked under
+  `.kopiabrowser-parked-<id>-<name>` until its rename arrives (design.md
+  §5.2). Lines:
+
+  ```
+  [session] item.modify rename: parked id="…" from=(…,"swapB.txt") as ".kopiabrowser-parked-i32-swapB.txt" until its own rename arrives
+  [snapshot] commit: parked item left out: id=… parkedFrom=…        # a commit raced the parking
+  [session] PARKED ITEM NEVER RENAMED: id=… left "…" and stays as "…"  # Go, at commit start
+  PARKED ITEM NEVER RENAMED: item=… left … and stays as …            # Swift, .error
+  ```
+
+  A `PARKED ITEM NEVER RENAMED` means fileproviderd never sent the
+  holder's rename (or delete): the file is committed and shown under its
+  temporary name, nothing is lost. Look up the swap around it with the
+  `item.modify` lines above.
+
 **Believed benign but unverified, flagged rather than changed**:
 `DirectoryEnumerator.enumerateChanges` (`Enumerator.swift`) is a hardcoded
 no-op ("no external-change detection yet (P6)") and has no
@@ -1494,7 +1517,8 @@ make clean
   symbols" ABI stance.
 - `kfp_call` error envelope: `{"error":{"code":…,"message":…}}` with codes
   `invalid-request`, `unknown-op`, `bad-handle`, `not-found`, `read-only`,
-  `unimplemented`, `op-failed`, `backing-gone` (prompts/075). `kfp_read`
+  `unimplemented`, `op-failed`, `backing-gone` (prompts/075), `not-empty`,
+  `already-exists`, `refused` (prompts/153). `kfp_read`
   negative returns: -1 internal, -2 bad handle, -3 unknown item, -4 not a
   file, -5 I/O, -6 content gone from the repository.
 - `repo.poll` and `changes.since` return `unimplemented` until P6.

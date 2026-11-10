@@ -391,6 +391,18 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 			continue
 		}
 
+		if rec.ParkedFrom != "" {
+			// Left out of the overlay on purpose (prompts/158): stays pending
+			// until its own rename or the next commit's UnparkAll. Not a
+			// commit skip: it mustn't count towards StuckRecordThreshold.
+			log.Printf("[snapshot] commit: parked item left out: id=%q parent=%q name=%q parkedFrom=%q",
+				rec.ID, rec.ParentID, rec.Name, rec.ParkedFrom)
+
+			skipped++
+
+			continue
+		}
+
 		siblings, err := listChildren(rec.ParentID)
 		if err != nil {
 			if errors.Is(err, errNotInUploadedTree) {

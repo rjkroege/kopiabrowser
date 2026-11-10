@@ -262,7 +262,9 @@ func (s *Session) importTree(parentID, srcDir string) error {
 // packageRootOf returns the ID of the package that itemID lies inside, if
 // any. Walks the parent chain; packages are rare and shallow so no cache.
 func (s *Session) packageRootOf(itemID string) (string, bool) {
-	for id := itemID; id != "" && id != store.RootID; {
+	// Bounded (prompts/153): Store.Rename refuses cycles, but a store written
+	// before it may hold one.
+	for id, depth := itemID, 0; id != "" && id != store.RootID && depth < store.MaxAncestorDepth; depth++ {
 		rec, ok := s.st.Get(id)
 		if !ok {
 			return "", false
