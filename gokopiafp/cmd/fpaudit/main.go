@@ -7,7 +7,7 @@
 // Usage:
 //
 //	fpaudit -expected <table.tsv> -subtree <path> [-audit audit-<ts>.json]
-//	        [-kopia-ls ls.txt [-kopia-links links.tsv]] [-json] [-v] <domain-id|display-name>
+//	        [-kopia-ls ls.txt [-kopia-links links.tsv]] [-json] [-all] <domain-id|display-name>
 //
 // It joins, by path under the subtree, eight legs (fpcheck.Index is the
 // join for the store and fileproviderd's tables, the one fpstate uses):
@@ -22,7 +22,7 @@
 //	kopia     kopia ls -l -r of the subtree in the newest snapshot
 //
 // and prints, per path and field, agree / known-limit (<reason>) / MISMATCH.
-// Only non-agreeing rows are printed unless -v. Then fpstate's four-way
+// Only non-agreeing rows are printed unless -all. Then fpstate's four-way
 // report for the whole domain, and anything pending anywhere in it.
 //
 // Exit status: 0 no MISMATCH, 1 error, 4 a MISMATCH (or a failed fpstate
@@ -67,19 +67,26 @@ type Report struct {
 	Taken   time.Time  `json:"taken"`
 }
 
+// registerFlags defines fpaudit's flags on fs. Imported packages register
+// flags of their own on flag.CommandLine (one already takes -v, found in
+// the 151 dry run), and a clash panics at start: TestFlagsRegister.
+func registerFlags(fs *flag.FlagSet, o *options) {
+	fs.StringVar(&o.expected, "expected", "", "the expected-state table (tab-separated, see tools/fp120-expected.tsv)")
+	fs.StringVar(&o.subtree, "subtree", "", "the scenario's directory, relative to the mount")
+	fs.StringVar(&o.audit, "audit", "", "an Audit Subtree report ($CONTAINER/logs/audit-<ts>.json)")
+	fs.StringVar(&o.kopiaLS, "kopia-ls", "", "output of TZ=UTC kopia ls -l -r <subtree object>")
+	fs.StringVar(&o.kopiaLinks, "kopia-links", "", "path<TAB>target per symlink in the kopia listing")
+	fs.StringVar(&o.mount, "mount", "", "the domain's mount (default: found by its xattr under ~/Library/CloudStorage)")
+	fs.StringVar(&o.tmp, "tmp", "", "directory for the clones")
+	fs.BoolVar(&o.jsonOut, "json", false, "print the report as JSON")
+	fs.BoolVar(&o.verbose, "all", false, "print agreeing rows too")
+	fs.DurationVar(&o.walkTimeout, "walk-timeout", 5*time.Minute, "give up on the walk after this long")
+}
+
 func main() {
 	var o options
 
-	flag.StringVar(&o.expected, "expected", "", "the expected-state table (tab-separated, see tools/fp120-expected.tsv)")
-	flag.StringVar(&o.subtree, "subtree", "", "the scenario's directory, relative to the mount")
-	flag.StringVar(&o.audit, "audit", "", "an Audit Subtree report ($CONTAINER/logs/audit-<ts>.json)")
-	flag.StringVar(&o.kopiaLS, "kopia-ls", "", "output of TZ=UTC kopia ls -l -r <subtree object>")
-	flag.StringVar(&o.kopiaLinks, "kopia-links", "", "path<TAB>target per symlink in the kopia listing")
-	flag.StringVar(&o.mount, "mount", "", "the domain's mount (default: found by its xattr under ~/Library/CloudStorage)")
-	flag.StringVar(&o.tmp, "tmp", "", "directory for the clones")
-	flag.BoolVar(&o.jsonOut, "json", false, "print the report as JSON")
-	flag.BoolVar(&o.verbose, "v", false, "print agreeing rows too")
-	flag.DurationVar(&o.walkTimeout, "walk-timeout", 5*time.Minute, "give up on the walk after this long")
+	registerFlags(flag.CommandLine, &o)
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: fpaudit -expected <tsv> -subtree <path> [flags] <domain-id|display-name>")
 		flag.PrintDefaults()

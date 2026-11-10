@@ -313,15 +313,15 @@ func auditLegs(s *Sources) (audit, enum Leg) {
 
 		e := Obs{}
 
+		// fileproviderd's set items carry no item version, and isUploaded is
+		// false for every one of them, clean or not (guest, macOS 27.2,
+		// prompts/151 dry run): only membership is compared.
 		if a.MaterializedError == "" && (t == "f" || t == "pkg") {
 			m, in := mat[it.ID]
 			e[fMaterialized] = yesNo(in)
 
-			if in {
+			if in && m.ContentVersion != "" {
 				e[fVersion] = m.ContentVersion
-				if m.IsUploaded != nil {
-					e[fUploaded] = yesNo(*m.IsUploaded)
-				}
 			}
 		}
 

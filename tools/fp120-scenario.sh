@@ -225,7 +225,12 @@ PLIST
   say "eviction"
   dataless "$T/evict.txt" && echo "evict.txt is already dataless"
   evict "$T/evict.txt" "$T/evicted.txt"
-  settle
+  # evictUbiquitousItem returns before the file is dataless (151 dry run).
+  local i
+  for i in $(seq 60); do
+    dataless "$T/evict.txt" && dataless "$T/evicted.txt" && break
+    sleep 1
+  done
   dataless "$T/evict.txt" && echo "evict.txt dataless after eviction: ok" || echo "evict.txt NOT dataless after eviction"
   alarm 60 cat "$T/evict.txt" >/dev/null
   dataless "$T/evict.txt" && echo "evict.txt still dataless after the read" || echo "evict.txt materialized again by the read: ok"

@@ -4,8 +4,47 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rjkroege/kopiabrowser/gokopiafp/fpdb"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/fswalk"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
+
+// TestPackageDescendantsSkipped (prompts/151 dry run): a package's
+// contents are in the store and, once materialized, on disk, but
+// fileproviderd never has rows for them. They are not store-not-fp or
+// walk-not-fs findings.
+func TestPackageDescendantsSkipped(t *testing.T) {
+	recs := map[string]store.Record{
+		"root": {ID: "root", Type: "d"},
+		"p":    {ID: "p", ParentID: "root", Name: "P.nib", Type: "d", PackageType: "com.apple.interfacebuilder.document"},
+		"c":    {ID: "c", ParentID: "p", Name: "classes.nib", Type: "f"},
+		"lost": {ID: "lost", ParentID: "root", Name: "lost.txt", Type: "f"},
+	}
+	tables := &fpdb.Tables{
+		FP: []fpdb.FPItem{{ID: fpdb.RootID}, {ID: "p", ParentID: fpdb.RootID, Filename: "P.nib"}},
+		FS: []fpdb.FSItem{{ID: 0, FileID: 1}, {ID: 1, ParentID: 0, Filename: "P.nib", FileID: 2}},
+	}
+	walk := []fswalk.Entry{
+		{Rel: ".", Ino: 1, Kind: 'd'},
+		{Rel: "P.nib", Ino: 2, Kind: 'd'},
+		{Rel: "P.nib/classes.nib", Ino: 3, Kind: 'f'},
+		{Rel: "stray", Ino: 4, Kind: 'f'},
+	}
+
+	byName := map[string]Check{}
+	for _, c := range Consistency(Inputs{Records: recs, Tables: tables, Walk: walk}) {
+		byName[c.Name] = c
+	}
+
+	if c := byName[CkStoreNotFP]; c.Count != 1 || c.Examples[0] != "lost.txt (lost)" {
+		t.Errorf("store-not-fp = %+v", c)
+	}
+
+	if c := byName[CkWalkNotFS]; c.Count != 1 || c.Examples[0] != "stray" {
+		t.Errorf("walk-not-fs = %+v", c)
+	}
+}
 
 func TestStructuralDiff(t *testing.T) {
 	mt := time.Unix(1794231416, 813428297)

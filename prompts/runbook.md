@@ -1143,7 +1143,7 @@ ssh goldenmac.local '~/Deploy/fp120-scenario.sh all'     # → /tmp/fp120/<name>
 
 # fpaudit alone (read-only; clones like fpstate)
 fpaudit -expected expected.tsv -subtree fp120-<date> [-audit audit.json] \
-    [-kopia-ls kopia-ls.txt -kopia-links kopia-links.tsv] [-json] [-v] <domain-id|display-name>
+    [-kopia-ls kopia-ls.txt -kopia-links kopia-links.tsv] [-json] [-all] <domain-id|display-name>
 ```
 
 fpaudit joins eight legs by path under the subtree: `expected` (the
@@ -1155,11 +1155,15 @@ targets; dataless-safe) and `kopia`. Per path and field (exists, type,
 size, owner bits, mtime, btime and gid where the table names them,
 xattrs, tag, symlink, materialized, version, uploaded, pending, error) it
 prints `agree`, `known-limit (<reason>)` or `MISMATCH`, only the
-non-agreeing rows unless `-v`, then fpstate's four-way report for the
+non-agreeing rows unless `-all`, then fpstate's four-way report for the
 whole domain and every pending item. A path no leg should have (a deleted
 one) or one the table doesn't list is a MISMATCH on `exists`. Directory
 versions are a built-in known limit (fpstate's `dir-version`). A
-package's descendants are not compared. Exit 4 on any MISMATCH, failed
+package's descendants are not compared (fpstate skips them too).
+fileproviderd's materialized and pending set items carry no item version
+and report `isUploaded` false for every item (macOS 27.2), so the `enum`
+leg compares only membership and errors. A run: prompts/151 "Guest dry
+run". Exit 4 on any MISMATCH, failed
 fpstate check or pending item.
 
 **Audit Subtree** (`org.liqui.kopiabrowser.action.AuditSubtree`, any item

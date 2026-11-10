@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -131,6 +132,14 @@ func TestShippedTable(t *testing.T) {
 	if r := byPath["chgrp.txt"]; r.Obs[fGid] != "12" {
 		t.Errorf("chgrp row %+v", r)
 	}
+}
+
+// TestFlagsRegister: fpaudit's flags don't clash with ones an imported
+// package put on flag.CommandLine (the dry run's -v panic).
+func TestFlagsRegister(t *testing.T) {
+	var o options
+
+	registerFlags(flag.CommandLine, &o)
 }
 
 func TestOwnerFromFlags(t *testing.T) {
@@ -353,7 +362,7 @@ func TestMismatchesAndLimits(t *testing.T) {
 		StructuralVersion: fmt.Sprintf("P.nib|0|%d.000|493|", mt.Unix()), Uploaded: 1})
 	f.audit.Items = append(f.audit.Items, AuditItem{Path: "P.nib", ID: "i5", Type: "d", PackageType: "com.apple.interfacebuilder.document",
 		ContentVersion: "pkg:0", IsUploaded: true})
-	f.audit.Materialized = append(f.audit.Materialized, EnumItem{ID: "i5", ContentVersion: "pkg:0"})
+	f.audit.Materialized = append(f.audit.Materialized, EnumItem{ID: "i5"}) // fileproviderd sends no version
 	f.tables.FS = append(f.tables.FS, fpdb.FSItem{ID: 5, ParentID: 1, Filename: "P.nib", FileID: 105, Permissions: 0o755})
 	f.kopia = append(f.kopia, KopiaEntry{Path: "P.nib", Kind: 'd', Mode: 0o755, Mtime: mt}, KopiaEntry{Path: "P.nib/inner.nib", Kind: '-', Mode: 0o644, Size: 3, Mtime: mt})
 

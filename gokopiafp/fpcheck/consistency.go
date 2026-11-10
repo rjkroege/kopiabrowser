@@ -198,6 +198,45 @@ func (x *Index) OfInode(ino int64) (fs fpdb.FSItem, fpID string, ok bool) {
 	return fs, x.FPOfFS[fs.ID], true
 }
 
+// InsidePackage is whether store record id lies under a package
+// (Record.PackageType on an ancestor). fileproviderd knows a package as one
+// item and never sees its descendants (prompts/074).
+func (x *Index) InsidePackage(id string) bool {
+	r, ok := x.in.Records[id]
+
+	for i := 0; ok && i < 256 && r.ParentID != ""; i++ {
+		if r, ok = x.in.Records[r.ParentID]; ok && r.PackageType != "" && !r.Tombstone {
+			return true
+		}
+	}
+
+	return false
+}
+
+// PackagePaths are the paths (from the domain root) of the live packages.
+func (x *Index) PackagePaths() []string {
+	var out []string
+
+	for id, r := range x.in.Records {
+		if r.PackageType != "" && !r.Tombstone {
+			out = append(out, x.StorePath(id))
+		}
+	}
+
+	return out
+}
+
+// UnderAny is whether p lies strictly below one of dirs.
+func UnderAny(p string, dirs []string) bool {
+	for _, d := range dirs {
+		if strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+
+	return false
+}
+
 func joinReversed(parts []string) string {
 	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
 		parts[i], parts[j] = parts[j], parts[i]
@@ -244,7 +283,7 @@ func Consistency(in Inputs) []Check {
 		}
 	} else {
 		for _, id := range sortedKeys(in.Records) {
-			if _, ok := x.Live(id); !ok {
+			if _, ok := x.Live(id); !ok || x.InsidePackage(id) {
 				continue
 			}
 
@@ -304,9 +343,18 @@ func Consistency(in Inputs) []Check {
 
 		seen := map[int64]bool{}
 
+		var pkgs []string
+		if in.Records != nil {
+			pkgs = x.PackagePaths()
+		}
+
 		for _, e := range in.Walk {
 			ino := int64(e.Ino) //nolint:gosec
 			seen[ino] = true
+
+			if UnderAny(e.Rel, pkgs) {
+				continue // a materialized package's contents: not items
+			}
 
 			fs, fpID, ok := x.OfInode(ino)
 			if !ok {
