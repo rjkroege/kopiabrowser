@@ -112,3 +112,28 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
   `KFP_PROP_SEEDS=300` (80 steps each, 526 s). `go test .` and
   `./store/` pass.
 - design.md §5.2 "Transitions" gains a **Rebase** bullet.
+- **Guest (build 7d911fd0, 155+157):** `make vm-deploy`, `vm-health`
+  healthy; `vm-test-swift ARGS=--fixture` ext 190 tests (1 skipped, 0
+  failures), app 91 (0 failures); `vm-e2e` PASS (accept, write-accept).
+  A write+rebase exercise with uncommitted moves (mount commit 4a0d459d →
+  `mv b155/f1 b155/sub/f1`, `mv b155/f2 b155/g2` → CLI snapshot 0e7a8e1a
+  adding `b155/sub/ext.txt` → `--poll-now`): the rebase kept both moves
+  (`stats rebase … updated 6, added 41, removed 0, conflicts 0`; no
+  forget), but the following commit failed, see New bugs. So `actionaudit`
+  over a landed move commit was not possible this round.
+
+## New bugs
+
+- **Any commit after a rebase onto another client's snapshot fails with
+  `uploading: object not found` and stays stuck** (pre-existing, not from
+  155). Control without moves on the guest: mount commit c3df8f32 → CLI
+  snapshot aba7ffa4 adds `c1/ext.txt` → rebase (ext.txt visible in the
+  mount) → local create `c1/new.txt` → every debounce and Snapshot Now
+  upload fails (`stats snapshot … "err":"uploading: object not found"`);
+  nothing commits until the session reopens. Likely cause (code reading):
+  `createsnapshot.go` refreshes the upload handle only on the subpath path
+  (prompts/092), so a long-lived KopiaWriter session's upload handle never
+  sees the index blobs another client wrote, and the overlay's clean,
+  rebased entries fail `VerifyObject`. vm-e2e misses it: write-accept
+  reattaches (`--reset`) before writing. Proposed fix: refresh `r.upload`
+  before every upload. Not fixed here.
