@@ -236,20 +236,221 @@ final class ExtensionTests: XCTestCase {
                         NSRange(location: 12345, length: 678))
     }
 
+    // MARK: fetch fidelity (prompts/149, invariant I8)
+
+    /// Creates a dirty file holding `content`, runs `body` with its item,
+    /// then deletes it again so the store ends clean.
+    private func withDirtyFile(_ ext: Extension, content: Data, _ body: (Item) throws -> Void) throws {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try content.write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let exp = expectation(description: "createItem")
+        var created: NSFileProviderItem?
+        _ = ext.createItem(basedOn: template(name: "swifttest-fetch-\(UUID().uuidString).bin"),
+                           fields: [], contents: scratch, request: NSFileProviderRequest()) { item, _, _, error in
+            XCTAssertNil(error)
+            created = item
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        let item = try XCTUnwrap(created as? Item)
+
+        defer {
+            let del = expectation(description: "deleteItem")
+            _ = ext.deleteItem(identifier: item.itemIdentifier, baseVersion: dummyVersion,
+                               request: NSFileProviderRequest()) { error in
+                XCTAssertNil(error)
+                del.fulfill()
+            }
+            wait(for: [del], timeout: 5)
+        }
+
+        try body(item)
+    }
+
+    /// Makes the next fetch's read see an edit that landed right after its
+    /// item.get: what fileproviderd's modifyItem racing a fetch does.
+    private func editOnceBeforeRead(_ ext: Extension, to content: Data) throws {
+        let edit = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try content.write(to: edit)
+        let session = try ext.session()
+
+        ext.fetchHookBeforeRead = { [weak ext] ffi in
+            ext?.fetchHookBeforeRead = nil
+            do {
+                _ = try session.modifyItem(.init(itemID: ffi.id, contentPath: edit.path))
+            } catch {
+                XCTFail("editing \(ffi.id) mid-fetch: \(error)")
+            }
+            try? FileManager.default.removeItem(at: edit)
+        }
+    }
+
+    func testFetchContentsReturnsTheItemOfTheBytesWhenEditedMidFetch() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let v1 = Data(repeating: 0x31, count: 1000)
+        let v2 = Data(repeating: 0x32, count: 5000)
+
+        try withDirtyFile(ext, content: v1) { item in
+            try editOnceBeforeRead(ext, to: v2)
+
+            let exp = expectation(description: "fetchContents")
+            var resultURL: URL?
+            var resultItem: Item?
+            _ = ext.fetchContents(for: item.itemIdentifier, version: nil, request: NSFileProviderRequest()) { url, item, error in
+                XCTAssertNil(error)
+                resultURL = url
+                resultItem = item as? Item
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+
+            let bytes = try Data(contentsOf: XCTUnwrap(resultURL))
+            let returned = try XCTUnwrap(resultItem)
+            let current = try ext.session().item(identifier: item.itemIdentifier)
+
+            XCTAssertEqual(bytes, v2, "the fetch read the edited content")
+            XCTAssertEqual(returned.documentSize?.int64Value, Int64(bytes.count), "documentSize must match the bytes")
+            XCTAssertEqual(returned.ffi.version, current.version, "contentVersion must be the version of the bytes")
+        }
+    }
+
+    func testFetchPartialContentsReturnsTheItemOfTheBytesWhenEditedMidFetch() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let v1 = Data(repeating: 0x31, count: 1000)
+        let v2 = Data(repeating: 0x32, count: 10000)
+
+        try withDirtyFile(ext, content: v1) { item in
+            try editOnceBeforeRead(ext, to: v2)
+
+            let exp = expectation(description: "fetchPartialContents")
+            var resultURL: URL?
+            var resultItem: Item?
+            var resultRange = NSRange(location: -1, length: -1)
+            _ = ext.fetchPartialContents(for: item.itemIdentifier, version: dummyVersion, request: NSFileProviderRequest(),
+                                         minimalRange: NSRange(location: 0, length: 4096),
+                                         aligningTo: 4096, options: []) { url, item, range, _, error in
+                XCTAssertNil(error)
+                resultURL = url
+                resultItem = item as? Item
+                resultRange = range
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+
+            let bytes = try Data(contentsOf: XCTUnwrap(resultURL))
+            let returned = try XCTUnwrap(resultItem)
+            let current = try ext.session().item(identifier: item.itemIdentifier)
+
+            XCTAssertEqual(returned.ffi.version, current.version, "contentVersion must be the version of the bytes")
+            XCTAssertEqual(returned.documentSize?.int64Value, Int64(v2.count))
+            XCTAssertEqual(resultRange, NSRange(location: 0, length: 4096))
+            XCTAssertGreaterThanOrEqual(bytes.count, 4096)
+            XCTAssertEqual(bytes.prefix(4096), v2.prefix(4096))
+        }
+    }
+
+    /// A request at or past EOF (fileproviderd holding an older, larger
+    /// size) must still get a legal range: aligned, within [0, size],
+    /// reaching EOF. The dirty path used to report a negative length.
+    func testFetchPartialContentsPastEOFReturnsALegalRange() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        func check(_ identifier: NSFileProviderItemIdentifier, size: Int, _ what: String) {
+            for (location, alignment) in [(size, 4096), (size + 10000, 4096), (size + 3, 1)] {
+                let exp = expectation(description: "fetchPartialContents \(what) at \(location)")
+                var got = NSRange(location: -1, length: -1)
+                _ = ext.fetchPartialContents(for: identifier, version: dummyVersion, request: NSFileProviderRequest(),
+                                             minimalRange: NSRange(location: location, length: 100),
+                                             aligningTo: alignment, options: []) { _, _, range, _, error in
+                    XCTAssertNil(error, "\(what) at \(location)")
+                    got = range
+                    exp.fulfill()
+                }
+                wait(for: [exp], timeout: 10)
+
+                XCTAssertGreaterThanOrEqual(got.length, 0, "\(what) at \(location)")
+                XCTAssertEqual(got.location % alignment, 0, "\(what) at \(location)")
+                XCTAssertEqual(got.location + got.length, size, "\(what) at \(location) must reach EOF")
+            }
+        }
+
+        let readme = NSFileProviderItemIdentifier(try TestDomainHarness.resolveItemID(session, path: "README.txt"))
+        check(readme, size: Int(try session.item(identifier: readme).size), "clean")
+
+        try withDirtyFile(ext, content: Data(repeating: 0x33, count: 1000)) { item in
+            check(item.itemIdentifier, size: 1000, "dirty")
+        }
+    }
+
     // MARK: makeItem
 
     func testMakeItemReflectsDomainReadOnlyFlag() throws {
         let rw = try TestDomainHarness.makeDomain(readOnly: false)
         defer { TestDomainHarness.teardown(rw) }
         let extRW = Extension(domain: rw)
-        let rootRW = try extRW.session().item(identifier: .rootContainer)
-        XCTAssertFalse(extRW.makeItem(rootRW).readOnlyDomain)
+        let sessionRW = try extRW.session()
+        let rootRW = try sessionRW.item(identifier: .rootContainer)
+        XCTAssertFalse(extRW.makeItem(rootRW, from: sessionRW).readOnlyDomain)
 
         let ro = try TestDomainHarness.makeDomain(readOnly: true)
         defer { TestDomainHarness.teardown(ro) }
         let extRO = Extension(domain: ro)
-        let rootRO = try extRO.session().item(identifier: .rootContainer)
-        XCTAssertTrue(extRO.makeItem(rootRO).readOnlyDomain)
+        let sessionRO = try extRO.session()
+        let rootRO = try sessionRO.item(identifier: .rootContainer)
+        XCTAssertTrue(extRO.makeItem(rootRO, from: sessionRO).readOnlyDomain)
+    }
+
+    /// prompts/121 item 12, 146: an item gets the capabilities of the session
+    /// it came from. makeItem used to call session() again and answer
+    /// read-only when that failed; since 135 that call can wait ~30 s for
+    /// the writer, and capsMode never records the fallback, so 135's
+    /// re-report never corrected it.
+    func testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen() throws {
+        let rw = try TestDomainHarness.makeDomain(readOnly: false)
+        defer { TestDomainHarness.teardown(rw) }
+        let ext = Extension(domain: rw)
+        let session = try ext.session()
+        XCTAssertFalse(session.isReadOnly)
+        let root = try session.item(identifier: .rootContainer)
+
+        // The next session() fails: nothing cached, and no DomainConfig.
+        ext.invalidate()
+        DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != rw.identifier.rawValue })
+        XCTAssertThrowsError(try ext.session())
+
+        XCTAssertFalse(ext.makeItem(root, from: session).readOnlyDomain)
+    }
+
+    /// The r/o refusal of a delete carries the item with the refusing
+    /// session's (r/o) capabilities, read from that session (prompts/146).
+    func testMapDeleteErrorUsesTheRefusingSession() throws {
+        let ro = try TestDomainHarness.makeDomain(readOnly: true)
+        defer { TestDomainHarness.teardown(ro) }
+        let ext = Extension(domain: ro)
+        let session = try ext.session()
+
+        let refusal = KopiaFFI.FFIError(code: "read-only", message: "domain is read-only")
+        let mapped = ext.mapDeleteError(refusal, itemIdentifier: .rootContainer, session: session) as NSError
+        XCTAssertEqual(mapped.domain, NSFileProviderErrorDomain)
+        XCTAssertEqual(mapped.code, NSFileProviderError.deletionRejected.rawValue)
+        // The header doesn't name the userInfo key the item rides under.
+        let item = try XCTUnwrap(mapped.userInfo.values.lazy.compactMap { $0 as? Item }.first)
+        XCTAssertTrue(item.readOnlyDomain)
+
+        // No session: no item to read, so the plain code.
+        let bare = ext.mapDeleteError(refusal, itemIdentifier: .rootContainer, session: nil) as NSError
+        XCTAssertEqual(bare.code, NSFileProviderError.deletionRejected.rawValue)
     }
 
     // MARK: createItem type detection (prompts/074)
@@ -372,6 +573,219 @@ final class ExtensionTests: XCTestCase {
             deleteDirExp.fulfill()
         }
         wait(for: [deleteDirExp], timeout: 5)
+    }
+
+    // MARK: mutation answers (prompts/148; 120 sub-prompts H, I, J)
+
+    private func delete(_ ext: Extension, _ id: NSFileProviderItemIdentifier, recursive: Bool = false) -> Error? {
+        let exp = expectation(description: "deleteItem \(id.rawValue)")
+        var result: Error?
+        _ = ext.deleteItem(identifier: id, baseVersion: dummyVersion,
+                           options: recursive ? [.recursive] : [],
+                           request: NSFileProviderRequest()) { error in
+            result = error
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return result
+    }
+
+    private func create(_ ext: Extension, _ template: Item, fields: NSFileProviderItemFields,
+                        contents: URL?) throws -> (Item, NSFileProviderItemFields) {
+        let exp = expectation(description: "createItem \(template.filename)")
+        var created: NSFileProviderItem?
+        var pending: NSFileProviderItemFields = []
+        _ = ext.createItem(basedOn: template, fields: fields, contents: contents,
+                           request: NSFileProviderRequest()) { item, stillPending, _, error in
+            XCTAssertNil(error)
+            created = item
+            pending = stillPending
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return (try XCTUnwrap(created as? Item), pending)
+    }
+
+    private func modify(_ ext: Extension, _ template: Item, changedFields: NSFileProviderItemFields,
+                        contents: URL? = nil) throws -> (Item, NSFileProviderItemFields) {
+        let exp = expectation(description: "modifyItem \(template.filename)")
+        var modified: NSFileProviderItem?
+        var pending: NSFileProviderItemFields = []
+        _ = ext.modifyItem(template, baseVersion: dummyVersion, changedFields: changedFields,
+                           contents: contents, request: NSFileProviderRequest()) { item, stillPending, _, error in
+            XCTAssertNil(error)
+            modified = item
+            pending = stillPending
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return (try XCTUnwrap(modified as? Item), pending)
+    }
+
+    /// Invariant I6 (prompts/120): every field fileproviderd sent that is not
+    /// in stillPendingFields comes back with the value it sent
+    /// (NSFileProviderReplicatedExtension.h: "If a field in the returned item
+    /// does not match the itemTemplate, and is not in the list of
+    /// stillPendingFields, the value from the item will be propagated to the
+    /// disk"). Covers the fields the extension stores.
+    private func assertI6(_ sent: Item, _ got: Item, fields: NSFileProviderItemFields,
+                          pending: NSFileProviderItemFields, file: StaticString = #filePath, line: UInt = #line) {
+        let checked = fields.subtracting(pending)
+        if checked.contains(.filename) {
+            XCTAssertEqual(got.filename, sent.filename, "filename", file: file, line: line)
+        }
+        if checked.contains(.parentItemIdentifier) {
+            XCTAssertEqual(got.parentItemIdentifier, sent.parentItemIdentifier, "parentItemIdentifier", file: file, line: line)
+        }
+        if checked.contains(.contentModificationDate) {
+            XCTAssertEqual(got.contentModificationDate?.timeIntervalSince1970 ?? -1,
+                           sent.contentModificationDate?.timeIntervalSince1970 ?? -2, accuracy: 0.001,
+                           "contentModificationDate", file: file, line: line)
+        }
+        if checked.contains(.fileSystemFlags) {
+            XCTAssertEqual(got.fileSystemFlags, sent.fileSystemFlags, "fileSystemFlags", file: file, line: line)
+        }
+        if checked.contains(.tagData) {
+            XCTAssertEqual(got.tagData, sent.tagData, "tagData", file: file, line: line)
+        }
+        if checked.contains(.extendedAttributes) {
+            XCTAssertEqual(got.extendedAttributes, sent.extendedAttributes, "extendedAttributes", file: file, line: line)
+        }
+    }
+
+    private func fileTemplate(id: String = "template", name: String, mode: UInt32, modTime: Date,
+                              xattrs: [String: Data]? = nil) -> Item {
+        Item(FFIItem(id: id, parent: "root", name: name, type: "f", size: 0,
+                     modTime: modTime, dirty: nil, uploading: nil, version: "", underGit: nil,
+                     symlinkTarget: nil, packageType: nil, mode: mode, xattrs: xattrs))
+    }
+
+    /// deleteItem, "Error cases": "If the deletion targets an item that is
+    /// unknown from the extension because that item may have already been
+    /// deleted remotely, then the extension should report a success."
+    /// Before 148 this was .serverUnreachable (retried forever, 121 item 1).
+    func testDeleteUnknownItemReportsSuccess() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        XCTAssertNil(delete(ext, NSFileProviderItemIdentifier("i-never-allocated-148")))
+        XCTAssertNil(delete(ext, NSFileProviderItemIdentifier("i-never-allocated-148"), recursive: true))
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("x".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let (created, _) = try create(ext, template(name: "swifttest-148-gone-\(UUID().uuidString).txt"),
+                                      fields: [], contents: scratch)
+        XCTAssertNil(delete(ext, created.itemIdentifier))
+        XCTAssertNil(delete(ext, created.itemIdentifier), "a second delete of the same item must also succeed")
+    }
+
+    /// I6 for createItem (120 sub-prompt H step 1): filename, parent,
+    /// contentModificationDate, the owner's permission bits and Finder tags
+    /// come back as sent, with nothing pending.
+    func testCreateItemAnswersTheTemplate() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("created by 148".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let when = Date(timeIntervalSince1970: 1_600_000_000)
+        let tags = Data("bplist00-tag-148".utf8)
+        let fields: NSFileProviderItemFields = [.filename, .parentItemIdentifier, .contents,
+                                                .contentModificationDate, .fileSystemFlags, .tagData]
+
+        for mode: UInt32 in [0o700, 0o600, 0o500, 0o400] {
+            let sent = fileTemplate(name: "swifttest-148-create-\(UUID().uuidString).sh", mode: mode, modTime: when,
+                                    xattrs: [Item.userTagsXattr: tags])
+            let (got, pending) = try create(ext, sent, fields: fields, contents: scratch)
+            XCTAssertEqual(pending, [], "createItem leaves nothing pending")
+            assertI6(sent, got, fields: fields, pending: pending)
+            XCTAssertEqual(got.documentSize?.intValue, "created by 148".utf8.count)
+            XCTAssertNil(delete(ext, got.itemIdentifier))
+        }
+    }
+
+    /// I6 for modifyItem (120 sub-prompt I steps 1, 2): a chmod comes back
+    /// with the owner bits it asked for (prompts/117), a tag change with the
+    /// tag, a content change with its date, a rename with the name.
+    func testModifyItemAnswersTheRequest() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        let scratch2 = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("version two".utf8).write(to: scratch2)
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            try? FileManager.default.removeItem(at: scratch2)
+        }
+
+        let name = "swifttest-148-modify-\(UUID().uuidString).sh"
+        let (created, _) = try create(ext, fileTemplate(name: name, mode: 0o600, modTime: Date(timeIntervalSince1970: 1_600_000_000)),
+                                      fields: [.filename, .parentItemIdentifier, .contents, .fileSystemFlags],
+                                      contents: scratch)
+        defer { XCTAssertNil(delete(ext, created.itemIdentifier)) }
+        let id = created.ffi.id
+
+        // chmod: owner rwx, r-x, r--, rw-.
+        for mode: UInt32 in [0o700, 0o500, 0o400, 0o600] {
+            let sent = fileTemplate(id: id, name: name, mode: mode, modTime: created.ffi.modTime)
+            let (got, pending) = try modify(ext, sent, changedFields: [.fileSystemFlags])
+            assertI6(sent, got, fields: [.fileSystemFlags], pending: pending)
+        }
+
+        // Finder tag.
+        let tags = Data("bplist00-tag-148".utf8)
+        let tagged = fileTemplate(id: id, name: name, mode: 0o600, modTime: created.ffi.modTime,
+                                  xattrs: [Item.userTagsXattr: tags])
+        let (gotTag, tagPending) = try modify(ext, tagged, changedFields: [.tagData])
+        assertI6(tagged, gotTag, fields: [.tagData], pending: tagPending)
+
+        // New contents with their date.
+        let when = Date(timeIntervalSince1970: 1_650_000_000)
+        let edited = fileTemplate(id: id, name: name, mode: 0o600, modTime: when, xattrs: [Item.userTagsXattr: tags])
+        let (gotEdit, editPending) = try modify(ext, edited, changedFields: [.contents, .contentModificationDate], contents: scratch2)
+        assertI6(edited, gotEdit, fields: [.contents, .contentModificationDate], pending: editPending)
+        XCTAssertEqual(gotEdit.documentSize?.intValue, "version two".utf8.count)
+
+        // Rename.
+        let newName = "swifttest-148-renamed-\(UUID().uuidString).sh"
+        let renamed = fileTemplate(id: id, name: newName, mode: 0o600, modTime: when, xattrs: [Item.userTagsXattr: tags])
+        let (gotName, namePending) = try modify(ext, renamed, changedFields: [.filename])
+        assertI6(renamed, gotName, fields: [.filename], pending: namePending)
+    }
+
+    /// prompts/143 (121 item 5): a modification date on its own (`touch -t`)
+    /// is not stored, yet answered with nothing pending, so fileproviderd
+    /// puts the old date back on disk. Expected to fail until 143 is fixed;
+    /// XCTExpectFailure is strict, so this test fails once it passes, as a
+    /// reminder to drop the wrapper.
+    func testModifyDateAloneIsAnsweredAsStoredKnownGap143() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let name = "swifttest-148-touch-\(UUID().uuidString).txt"
+        let (created, _) = try create(ext, fileTemplate(name: name, mode: 0o600, modTime: Date(timeIntervalSince1970: 1_600_000_000)),
+                                      fields: [.filename, .parentItemIdentifier, .contents], contents: scratch)
+        defer { XCTAssertNil(delete(ext, created.itemIdentifier)) }
+
+        let touched = fileTemplate(id: created.ffi.id, name: name, mode: 0o600,
+                                   modTime: Date(timeIntervalSince1970: 1_577_836_800))
+        let (got, pending) = try modify(ext, touched, changedFields: [.contentModificationDate])
+        XCTExpectFailure("prompts/143: a date-only modifyItem is not stored but answered with nothing pending")
+        assertI6(touched, got, fields: [.contentModificationDate], pending: pending)
     }
 
     // MARK: performAction

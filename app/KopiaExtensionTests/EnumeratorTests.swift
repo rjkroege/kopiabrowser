@@ -358,6 +358,152 @@ final class EnumeratorTests: XCTestCase {
         wait(for: [exp], timeout: 5)
 
         XCTAssertNotNil(spy.error)
+        // NSFileProviderReplicatedExtension.h, enumeratorForContainerItemIdentifier:
+        // "If the item requested containerItemIdentifier does not exist in the
+        // provider, the extension should fail with NSFileProviderErrorNoSuchItem."
+        let error = spy.error as NSError?
+        XCTAssertEqual(error?.domain, NSFileProviderErrorDomain)
+        XCTAssertEqual(error?.code, NSFileProviderError.noSuchItem.rawValue)
+    }
+
+    /// prompts/150 (120 B step 3). The same header: "This is also used to
+    /// subscribe to live updates for a single document." A file or symlink
+    /// container is a document, not an error: it lists no children. Before,
+    /// Go's invalid-request fell through mapError to .serverUnreachable, which
+    /// makes fileproviderd show an error and back off.
+    func testDirectoryEnumeratorNonDirectoryContainerListsNothing() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+
+        for path in ["README.txt", "link-to-readme"] {
+            let id = try TestDomainHarness.resolveItemID(session, path: path)
+            let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(id))
+
+            let exp = expectation(description: "enumerateItems \(path)")
+            let spy = EnumerationObserverSpy(exp)
+            enumerator.enumerateItems(for: spy, startingAt: NSFileProviderPage(Data()))
+            wait(for: [exp], timeout: 5)
+
+            XCTAssertNil(spy.error, "\(path): a document container must not fail")
+            XCTAssertTrue(spy.enumerated.isEmpty, "\(path): a document has no children")
+            XCTAssertEqual(spy.finishedPage, .some(.none), "\(path): one empty page")
+        }
+    }
+
+    // MARK: Paging guarantee (prompts/150, 120 B step 2)
+    //
+    // Pages are offsets into the child list, sorted by name, which a
+    // DirectoryEnumerator fetches once and keeps for its lifetime. So within one
+    // instance every child is listed exactly once, as of the first page, even
+    // if the directory changes between pages. A new instance resumed from a
+    // saved page fetches a fresh list: unchanged, it resumes exactly; after a
+    // create or delete sorting before the offset, one child is repeated or
+    // skipped. The tests below pin both. prompts/150 Findings has the decision
+    // proposal (a name-keyed page).
+
+    /// A directory with children d0…d5.
+    private func makeSixChildDir(_ session: DomainSession) throws -> FFIItem {
+        let dir = try session.createItem(.init(parentID: "root", name: "swifttest-page-\(UUID().uuidString)", type: "d"))
+        for i in 0..<6 {
+            _ = try session.createItem(.init(parentID: dir.id, name: "d\(i)", type: "d"))
+        }
+        return dir
+    }
+
+    private func childID(_ session: DomainSession, _ dir: FFIItem, _ name: String) throws -> String {
+        guard let kid = try session.enumerate(container: DomainSession.fpID(dir.id)).first(where: { $0.name == name }) else {
+            throw XCTSkip("\(name) missing from the test directory")
+        }
+        return kid.id
+    }
+
+    /// One page of three from `enumerator`.
+    private func pageOfThree(_ enumerator: DirectoryEnumerator, from page: NSFileProviderPage) -> (names: [String], next: NSFileProviderPage?) {
+        let exp = expectation(description: "enumerateItems")
+        let spy = PagedEnumerationObserverSpy(exp, suggestedPageSize: 3)
+        enumerator.enumerateItems(for: spy, startingAt: page)
+        wait(for: [exp], timeout: 10)
+        XCTAssertNil(spy.error)
+        guard case .some(let next) = spy.finishedPage else {
+            XCTFail("enumeration did not finish")
+            return (spy.enumerated.map(\.filename), nil)
+        }
+        return (spy.enumerated.map(\.filename), next)
+    }
+
+    func testDirectoryEnumeratorOneInstanceListsItsFirstSnapshotAcrossPages() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+        let first = pageOfThree(enumerator, from: NSFileProviderPage(Data()))
+        XCTAssertEqual(first.names, ["d0", "d1", "d2"])
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        // Deletes on both sides of the offset: the cached list still has them.
+        try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
+        try session.deleteItem(try childID(session, dir, "d4"), recursive: false)
+
+        let second = pageOfThree(enumerator, from: next)
+        XCTAssertEqual(second.names, ["d3", "d4", "d5"],
+                       "one instance pages its first list: no skip, no repeat, deleted children still listed")
+        XCTAssertNil(second.next)
+    }
+
+    func testDirectoryEnumeratorRecreatedResumesExactlyWhenUnchanged() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let first = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)),
+                                from: NSFileProviderPage(Data()))
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
+        XCTAssertEqual(first.names + second.names, ["d0", "d1", "d2", "d3", "d4", "d5"])
+        XCTAssertNil(second.next)
+    }
+
+    func testDirectoryEnumeratorRecreatedSkipsAChildAfterADeleteBeforeTheOffset() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let first = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)),
+                                from: NSFileProviderPage(Data()))
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
+
+        let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
+        XCTAssertEqual(second.names, ["d4", "d5"],
+                       "offset 3 into the fresh list [d1…d5] skips d3: the hazard prompts/150 proposes fixing")
+    }
+
+    func testDirectoryEnumeratorRecreatedRepeatsAChildAfterACreateBeforeTheOffset() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let first = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)),
+                                from: NSFileProviderPage(Data()))
+        guard let next = first.next else { return XCTFail("expected a second page") }
+
+        _ = try session.createItem(.init(parentID: dir.id, name: "a-early", type: "d"))
+
+        let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
+        XCTAssertEqual(second.names, ["d2", "d3", "d4"],
+                       "offset 3 into the fresh list [a-early, d0…d5] repeats d2")
     }
 
     func testDirectoryEnumeratorEnumerateChangesIsANoOpEchoingTheAnchor() throws {
@@ -475,11 +621,36 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertEqual(received, NSFileProviderSyncAnchor(Data(expected.utf8)))
     }
 
-    func testWorkingSetEnumeratorCurrentSyncAnchorFallsBackToZeroWhenSessionUnavailable() throws {
+    /// prompts/147 (121 item 3): no session and nothing handed out yet → nil,
+    /// never the old "0", which is behind any anchor fileproviderd holds.
+    func testWorkingSetEnumeratorCurrentSyncAnchorIsNilWhenSessionUnavailableAndNothingHandedOut() throws {
         let domain = try TestDomainHarness.makeDomain()
         TestDomainHarness.teardown(domain) // remove the DomainConfig before Extension ever opens a session
         let ext = Extension(domain: domain)
         let enumerator = WorkingSetEnumerator(ext: ext)
+
+        let exp = expectation(description: "currentSyncAnchor")
+        var received: NSFileProviderSyncAnchor?? = .none
+        enumerator.currentSyncAnchor { anchor in
+            received = .some(anchor)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+
+        XCTAssertNotNil(received, "completion handler not called")
+        XCTAssertNil(received ?? nil)
+    }
+
+    /// prompts/147 (121 item 3): no session, but this process already handed
+    /// out anchor 7 → answer 7, not something older.
+    func testWorkingSetEnumeratorCurrentSyncAnchorFallsBackToHighestHandedOut() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        TestDomainHarness.teardown(domain)
+        let ext = Extension(domain: domain)
+        let enumerator = WorkingSetEnumerator(ext: ext)
+        let id = domain.identifier.rawValue
+        WorkingSetAnchorWatermark.handOut("7", domain: id)
+        WorkingSetAnchorWatermark.handOut("3", domain: id) // lower: doesn't lower the watermark
 
         let exp = expectation(description: "currentSyncAnchor")
         var received: NSFileProviderSyncAnchor?
@@ -489,7 +660,135 @@ final class EnumeratorTests: XCTestCase {
         }
         wait(for: [exp], timeout: 5)
 
-        XCTAssertEqual(received, NSFileProviderSyncAnchor(Data("0".utf8)))
+        XCTAssertEqual(received, NSFileProviderSyncAnchor(Data("7".utf8)))
+    }
+
+    /// The anchor a change reply finishes with counts as handed out.
+    func testWorkingSetEnumeratorEnumerateChangesRecordsTheFinishedAnchor() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let enumerator = WorkingSetEnumerator(ext: ext)
+
+        let exp = expectation(description: "enumerateChanges")
+        let spy = ChangeObserverSpy(exp)
+        enumerator.enumerateChanges(for: spy, from: NSFileProviderSyncAnchor(Data()))
+        wait(for: [exp], timeout: 10)
+
+        XCTAssertNil(spy.error)
+        let finished = spy.finishedAnchor.map { String(decoding: $0.rawValue, as: UTF8.self) }
+        XCTAssertNotNil(finished)
+        XCTAssertEqual(WorkingSetAnchorWatermark.last(domain: ext.domain.identifier.rawValue), finished)
+    }
+
+    // MARK: I1: enumerateItems and item(for:) agree (prompts/120 A, 146)
+
+    /// Every NSFileProviderItem property we set, as text, so two items can be
+    /// compared field by field.
+    private static func properties(_ item: Item) -> [String: String] {
+        let xattrs = item.extendedAttributes.keys.sorted()
+            .map { "\($0)=\(item.extendedAttributes[$0]!.base64EncodedString())" }
+            .joined(separator: ",")
+        return [
+            "itemIdentifier": item.itemIdentifier.rawValue,
+            "parentItemIdentifier": item.parentItemIdentifier.rawValue,
+            "filename": item.filename,
+            "contentType": item.contentType.identifier,
+            "documentSize": item.documentSize.map { "\($0)" } ?? "nil",
+            "symlinkTargetPath": item.symlinkTargetPath ?? "nil",
+            "contentModificationDate": item.contentModificationDate.map { "\($0.timeIntervalSince1970)" } ?? "nil",
+            "isUploaded": "\(item.isUploaded)",
+            "isUploading": "\(item.isUploading)",
+            "contentVersion": item.itemVersion.contentVersion.base64EncodedString(),
+            "metadataVersion": item.itemVersion.metadataVersion.base64EncodedString(),
+            "capabilities": "\(item.capabilities.rawValue)",
+            "fileSystemFlags": "\(item.fileSystemFlags.rawValue)",
+            "extendedAttributes": xattrs,
+            "tagData": item.tagData?.base64EncodedString() ?? "nil",
+            "contentPolicy": "\(item.contentPolicy.rawValue)",
+        ]
+    }
+
+    private func enumerateAll(_ ext: Extension, _ container: NSFileProviderItemIdentifier) -> [Item] {
+        let enumerator = DirectoryEnumerator(ext: ext, container: container)
+        let exp = expectation(description: "enumerate \(container.rawValue)")
+        let spy = EnumerationObserverSpy(exp)
+        enumerator.enumerateItems(for: spy, startingAt: NSFileProviderPage(Data()))
+        wait(for: [exp], timeout: 30)
+        XCTAssertNil(spy.error, "enumerating \(container.rawValue)")
+        XCTAssertEqual(spy.finishedPage, .some(nil), "\(container.rawValue) needs more than one page")
+        return spy.enumerated.compactMap { $0 as? Item }
+    }
+
+    private func itemFor(_ ext: Extension, _ identifier: NSFileProviderItemIdentifier) -> Item? {
+        let exp = expectation(description: "item(for: \(identifier.rawValue))")
+        var got: Item?
+        _ = ext.item(for: identifier, request: NSFileProviderRequest()) { item, error in
+            XCTAssertNil(error, "item(for: \(identifier.rawValue))")
+            got = item as? Item
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 30)
+        return got
+    }
+
+    /// Walks the whole tree through DirectoryEnumerator, checks every listed
+    /// item against item(for:), and returns the listed items' properties by
+    /// path.
+    private func walkConsistent(_ ext: Extension, label: String) -> [String: [String: String]] {
+        var all: [String: [String: String]] = [:]
+
+        func walk(_ container: NSFileProviderItemIdentifier, _ dirPath: String) {
+            for listed in enumerateAll(ext, container) {
+                let path = dirPath.isEmpty ? listed.filename : dirPath + "/" + listed.filename
+                let props = Self.properties(listed)
+                XCTAssertEqual(listed.parentItemIdentifier, container, "\(label): \(path) parent")
+                if let got = itemFor(ext, listed.itemIdentifier) {
+                    let other = Self.properties(got)
+                    for key in props.keys.sorted() where props[key] != other[key] {
+                        XCTFail("\(label): \(path): \(key): enumerateItems \(props[key]!) ≠ item(for:) \(other[key] ?? "missing")")
+                    }
+                } else {
+                    XCTFail("\(label): \(path): item(for:) returned no Item")
+                }
+                all[path] = props
+                if listed.contentType == .folder {
+                    walk(listed.itemIdentifier, path)
+                }
+            }
+        }
+
+        walk(.rootContainer, "")
+        return all
+    }
+
+    /// prompts/120 I1 through Item: on a fresh store (base children answered
+    /// by Go's itemFromDirEntry) and after the session is reopened (records),
+    /// every property of every fixture item is the same from
+    /// DirectoryEnumerator and from item(for:), and the same in both passes.
+    func testEnumeratedItemsMatchItemForOnFreshAndReopenedStore() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+
+        let fresh = walkConsistent(ext, label: "fresh store")
+        XCTAssertNotNil(fresh["meta/xattr.txt"])
+        XCTAssertNotNil(fresh["link-to-readme"])
+        let readWrite: NSFileProviderItemCapabilities = [.allowsReading, .allowsWriting, .allowsRenaming,
+                                                         .allowsReparenting, .allowsDeleting]
+        XCTAssertEqual(fresh["README.txt"]?["capabilities"], "\(readWrite.rawValue)",
+                       "a r/w domain's file must have r/w capabilities")
+
+        ext.invalidate() // never mutated, so close()'s flush is a no-op
+        let reopened = walkConsistent(ext, label: "reopened")
+
+        for path in Set(fresh.keys).union(reopened.keys).sorted() {
+            guard let a = fresh[path], let b = reopened[path] else {
+                XCTFail("\(path) listed in only one pass")
+                continue
+            }
+            for key in a.keys.sorted() where a[key] != b[key] {
+                XCTFail("\(path): \(key) changed across reopen: \(a[key]!) → \(b[key] ?? "missing")")
+            }
+        }
     }
 
     // MARK: EmptyEnumerator

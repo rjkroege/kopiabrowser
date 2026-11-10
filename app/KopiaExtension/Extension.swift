@@ -33,6 +33,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     private let sessionLock = NSLock()
     private var cachedSession: DomainSession?
+
+    /// Tests only (prompts/149): runs in fetchContents/fetchPartialContents
+    /// after the item.get and before the bytes are read, with the item that
+    /// item.get returned. Lets a test edit the item in between.
+    var fetchHookBeforeRead: ((FFIItem) -> Void)?
     private var pollTimer: DispatchSourceTimer?
 
     // Cross-domain Put Back's process boundary (prompts/064 direction 7,
@@ -395,9 +400,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             }
 
             do {
-                let ffi = try self.session().item(identifier: identifier)
+                let session = try self.session()
+                let ffi = try session.item(identifier: identifier)
                 extLog.info("item(for:) done item=\(identifier.rawValue, privacy: .public) name=\(ffi.name, privacy: .public)")
-                completionHandler(self.makeItem(ffi), nil)
+                completionHandler(self.makeItem(ffi, from: session), nil)
             } catch {
                 extLog.error("item(for:) failed item=\(identifier.rawValue, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, Self.mapError(error))
@@ -410,6 +416,83 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     }
 
     // MARK: content
+
+    /// How many times a fetch reads before giving up on an item that keeps
+    /// changing under it (fetchConsistently).
+    static let fetchAttempts = 3
+
+    /// The bytes a fetch hands fileproviderd must match the item it hands
+    /// back (prompts/120 invariant I8; the header: "If some content is
+    /// returned, the item must have the corresponding version"). Reads are
+    /// not ordered against edits, commits or rebases, so the item can change
+    /// between the item.get and the read: an edit makes the read return the
+    /// new generation's bytes (or, between two kfp_read chunks, a mix of
+    /// two), a rebase the new Base's (prompts/149,
+    /// gokopiafp/session/fetch_fidelity_test.go).
+    ///
+    /// So: item.get, read, item.get again. If the content version or size
+    /// moved, the bytes may belong to either version, so they're dropped and
+    /// the fetch starts over. A read that fails while the item changed (a
+    /// replaced delta file, content.ensure refusing an item that just went
+    /// dirty) is retried the same way. A commit in between keeps the version
+    /// (prompts/050) and the bytes, so it costs no retry. Gives up after
+    /// fetchAttempts with `.serverUnreachable`, which fileproviderd retries.
+    func fetchConsistently<R>(_ op: String, session: DomainSession, identifier: NSFileProviderItemIdentifier,
+                              resultURL: (R) -> URL, read: (FFIItem) throws -> R) throws -> (R, FFIItem) {
+        func sameContent(_ a: FFIItem, _ b: FFIItem) -> Bool {
+            a.version == b.version && a.size == b.size && a.type == b.type
+        }
+
+        for attempt in 1...Self.fetchAttempts {
+            let before = try session.item(identifier: identifier)
+            fetchHookBeforeRead?(before)
+
+            let result: R
+            do {
+                result = try read(before)
+            } catch {
+                guard attempt < Self.fetchAttempts,
+                      let now = try? session.item(identifier: identifier), !sameContent(before, now) else {
+                    throw error
+                }
+
+                extLog.info("\(op, privacy: .public) item=\(identifier.rawValue, privacy: .public) changed during a failed read (version \(before.version, privacy: .public) size \(before.size) -> version \(now.version, privacy: .public) size \(now.size)), attempt \(attempt)/\(Self.fetchAttempts): \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+
+            let after = try session.item(identifier: identifier)
+            if sameContent(before, after) {
+                return (result, after)
+            }
+
+            try? FileManager.default.removeItem(at: resultURL(result))
+            extLog.info("\(op, privacy: .public) item=\(identifier.rawValue, privacy: .public) changed during the read (version \(before.version, privacy: .public) size \(before.size) -> version \(after.version, privacy: .public) size \(after.size)), attempt \(attempt)/\(Self.fetchAttempts)")
+        }
+
+        extLog.error("\(op, privacy: .public) item=\(identifier.rawValue, privacy: .public) kept changing during \(Self.fetchAttempts) reads; failing the fetch for fileproviderd to retry")
+        throw NSFileProviderError(.serverUnreachable)
+    }
+
+    /// fetchPartialContents' result: the file, the range to report, and the
+    /// aligned request (for the log).
+    struct PartialFetch {
+        let url: URL
+        let start: Int64
+        let length: Int64
+        let alignedStart: Int64
+        let alignedEnd: Int64
+    }
+
+    /// fileproviderd's minimal range rounded outward to `align` and clamped
+    /// to [0, size]. A request at or past EOF becomes the last aligned block
+    /// up to EOF, never a negative length. Same as Go's alignedRequest
+    /// (gokopiafp/session/partialrange.go), whose property test covers it.
+    static func alignedRequest(size: Int64, location: Int64, length: Int64, align: Int64) -> (start: Int64, end: Int64) {
+        let loc = max(location, 0)
+        let start = min(loc / align * align, size / align * align)
+        let end = max(min((loc + max(length, 0) + align - 1) / align * align, size), start)
+        return (start, end)
+    }
 
     public func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier,
                               version requestedVersion: NSFileProviderItemVersion?,
@@ -440,52 +523,51 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
-                let ffi = try session.item(identifier: itemIdentifier)
 
-                // Drive Finder's circular download indicator: totalUnitCount is
-                // the file size and session.read advances completedUnitCount per
-                // chunk (P1). Guarantee it reaches 100% on success so a byte
-                // count that falls short of the estimate never leaves Finder
-                // showing a perpetually-downloading pie. Empty files complete at
-                // once (total 1/1 rather than 0/0).
-                progress.totalUnitCount = max(ffi.size, 1)
+                // The item handed back is the one the bytes belong to
+                // (fetchConsistently, prompts/149).
+                let ((url, bytesReported), ffi) = try self.fetchConsistently(
+                    "fetchContents", session: session, identifier: itemIdentifier, resultURL: { $0.0 }
+                ) { ffi -> (URL, Int64) in
+                    // Drive Finder's circular download indicator: totalUnitCount is
+                    // the file size and session.read advances completedUnitCount per
+                    // chunk (P1). Guarantee it reaches 100% on success so a byte
+                    // count that falls short of the estimate never leaves Finder
+                    // showing a perpetually-downloading pie. Empty files complete at
+                    // once (total 1/1 rather than 0/0).
+                    progress.totalUnitCount = max(ffi.size, 1)
 
-                let url: URL
-                let bytesReported: Int64
-
-                // ffi.type is "f", "d" or "s". fileproviderd never fetches a
-                // plain folder (it enumerates it) nor a symlink (its target
-                // rides on the item, prompts/065), so only packages and files
-                // get here; a stray plain "d" would fail in content.ensure.
-                if ffi.type == "d" && ffi.packageType != nil {
-                    // A package is fetched whole, as a directory (prompts/074).
-                    url = try session.materializePackage(itemID: storeID, domain: self.domain)
-                    bytesReported = 0
-                } else if ffi.size == 0 {
-                    // An empty file has nothing to materialize — content.ensure
-                    // would reject [0,1) against a 0-byte file (there's no such
-                    // range to cover), so skip it entirely rather than padding
-                    // the request length the way totalUnitCount above does.
-                    url = try session.makeScratchFile(domain: self.domain)
-                    bytesReported = 0
-                } else if ffi.dirty == true {
-                    // Dirty content can change under us via a concurrent local
-                    // edit; it is never routed through the prefetch cache
-                    // (prompts/018-prefetch-cache.md scope) — read the delta area
-                    // directly, as before.
-                    url = try session.makeScratchFile(domain: self.domain)
-                    bytesReported = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
-                } else {
-                    // content.ensure(0, size) forces full materialization of a
-                    // clean item — the fetchContents contract — but now through
-                    // the shared sparse cache: a concurrent fetchPartialContents
-                    // on the same item reuses the same growth, and a clone
-                    // (not a fresh read) is what's handed to the completion
-                    // handler (prompts/018-prefetch-cache.md).
-                    let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size,
-                                                                         domain: self.domain)
-                    url = clone
-                    bytesReported = region.regionEnd - region.regionStart
+                    // ffi.type is "f", "d" or "s". fileproviderd never fetches a
+                    // plain folder (it enumerates it) nor a symlink (its target
+                    // rides on the item, prompts/065), so only packages and files
+                    // get here; a stray plain "d" would fail in content.ensure.
+                    if ffi.type == "d" && ffi.packageType != nil {
+                        // A package is fetched whole, as a directory (prompts/074).
+                        return (try session.materializePackage(itemID: storeID, domain: self.domain), 0)
+                    } else if ffi.size == 0 {
+                        // An empty file has nothing to materialize — content.ensure
+                        // would reject [0,1) against a 0-byte file (there's no such
+                        // range to cover), so skip it entirely rather than padding
+                        // the request length the way totalUnitCount above does.
+                        return (try session.makeScratchFile(domain: self.domain), 0)
+                    } else if ffi.dirty == true {
+                        // Dirty content can change under us via a concurrent local
+                        // edit; it is never routed through the prefetch cache
+                        // (prompts/018-prefetch-cache.md scope) — read the delta area
+                        // directly, as before.
+                        let url = try session.makeScratchFile(domain: self.domain)
+                        return (url, try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress))
+                    } else {
+                        // content.ensure(0, size) forces full materialization of a
+                        // clean item — the fetchContents contract — but now through
+                        // the shared sparse cache: a concurrent fetchPartialContents
+                        // on the same item reuses the same growth, and a clone
+                        // (not a fresh read) is what's handed to the completion
+                        // handler (prompts/018-prefetch-cache.md).
+                        let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size,
+                                                                             domain: self.domain)
+                        return (clone, region.regionEnd - region.regionStart)
+                    }
                 }
 
                 progress.completedUnitCount = progress.totalUnitCount
@@ -493,7 +575,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("fetchContents done item=\(itemIdentifier.rawValue, privacy: .public) bytes=\(bytesReported) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
-                completionHandler(url, self.makeItem(ffi), nil)
+                completionHandler(url, self.makeItem(ffi, from: session), nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("fetchContents failed item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
@@ -532,54 +614,60 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
-                let ffi = try session.item(identifier: itemIdentifier)
+                let align = max(Int64(alignment), 1)
 
-                // align the requested range outward, clamped to file size
-                let align = Int64(alignment)
-                let start = (Int64(requestedRange.location) / align) * align
-                let requestedEnd = Int64(requestedRange.location + requestedRange.length)
-                let end = min(((requestedEnd + align - 1) / align) * align, ffi.size)
-                let length = end - start
+                // The item handed back is the one the bytes belong to
+                // (fetchConsistently, prompts/149).
+                let (fetched, ffi) = try self.fetchConsistently(
+                    "fetchPartialContents", session: session, identifier: itemIdentifier, resultURL: { $0.url }
+                ) { ffi -> PartialFetch in
+                    // Align the requested range outward, clamped to the file;
+                    // a request at or past EOF becomes the last aligned block
+                    // up to EOF. Mirrors Go's alignedRequest (session/partialrange.go),
+                    // which does this for the clean path below.
+                    let (start, end) = Self.alignedRequest(size: ffi.size, location: Int64(requestedRange.location),
+                                                           length: Int64(requestedRange.length), align: align)
+                    let length = end - start
 
-                progress.totalUnitCount = max(length, 1)
+                    progress.totalUnitCount = max(length, 1)
 
-                let url: URL
-                let reportedStart: Int64
-                let reportedLength: Int64
+                    if ffi.size == 0 {
+                        // An empty file has nothing to fetch: hand back an empty
+                        // scratch file for [0,0), as fetchContents does. Going
+                        // through the prefetch cache here used to return a cache
+                        // path that was never created (prompts/136).
+                        return PartialFetch(url: try session.makeScratchFile(domain: self.domain),
+                                            start: 0, length: 0, alignedStart: start, alignedEnd: end)
+                    } else if ffi.dirty == true {
+                        // Dirty content: unchanged direct read from the delta area
+                        // (prompts/018-prefetch-cache.md scope — never cached).
+                        let url = try session.makeScratchFile(domain: self.domain)
+                        let fh = try FileHandle(forWritingTo: url)
+                        try fh.truncate(atOffset: UInt64(end))
+                        try fh.close()
 
-                if ffi.size == 0 {
-                    // An empty file has nothing to fetch: hand back an empty
-                    // scratch file for [0,0), as fetchContents does. Going
-                    // through the prefetch cache here used to return a cache
-                    // path that was never created (prompts/136).
-                    url = try session.makeScratchFile(domain: self.domain)
-                    reportedStart = 0
-                    reportedLength = 0
-                } else if ffi.dirty == true {
-                    // Dirty content: unchanged direct read from the delta area
-                    // (prompts/018-prefetch-cache.md scope — never cached).
-                    url = try session.makeScratchFile(domain: self.domain)
-                    let fh = try FileHandle(forWritingTo: url)
-                    try fh.truncate(atOffset: UInt64(end))
-                    try fh.close()
-
-                    _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
-                    reportedStart = start
-                    reportedLength = length
-                } else {
-                    // Materialize (or reuse an already-materialized) region
-                    // covering [start,end) and hand back a clone of it. The
-                    // completion handler reports the *whole* covering region,
-                    // not just [start,end) — deliberately larger when more is
-                    // already resident, per prompts/018-prefetch-cache.md: this is
-                    // what collapses a sequential reader's request count
-                    // instead of just answering each one a bit faster.
-                    let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: start, length: length,
-                                                                         domain: self.domain)
-                    url = clone
-                    reportedStart = region.regionStart
-                    reportedLength = region.regionEnd - region.regionStart
+                        _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
+                        return PartialFetch(url: url, start: start, length: length, alignedStart: start, alignedEnd: end)
+                    } else {
+                        // Materialize (or reuse an already-materialized) region
+                        // covering the request and hand back a clone of it. The
+                        // completion handler reports the *whole* covering region,
+                        // not just [start,end) — deliberately larger when more is
+                        // already resident, per prompts/018-prefetch-cache.md: this is
+                        // what collapses a sequential reader's request count
+                        // instead of just answering each one a bit faster. Go
+                        // aligns the request and trims the region to the
+                        // alignment (prompts/149), so it is passed as given.
+                        let (region, clone) = try session.ensureMaterialized(
+                            itemID: storeID, offset: Int64(requestedRange.location), length: Int64(requestedRange.length),
+                            alignment: align, domain: self.domain)
+                        return PartialFetch(url: clone, start: region.regionStart,
+                                            length: region.regionEnd - region.regionStart,
+                                            alignedStart: start, alignedEnd: end)
+                    }
                 }
+                let url = fetched.url, reportedStart = fetched.start, reportedLength = fetched.length
+                let start = fetched.alignedStart, end = fetched.alignedEnd
 
                 // guarantee the indicator completes for this range (P1)
                 progress.completedUnitCount = progress.totalUnitCount
@@ -587,7 +675,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("fetchPartialContents done item=\(ffi.name, privacy: .public) aligned=[\(start), \(end)) region=[\(reportedStart), \(reportedStart + reportedLength)) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
-                completionHandler(url, self.makeItem(ffi),
+                completionHandler(url, self.makeItem(ffi, from: session),
                                   NSRange(location: Int(reportedStart), length: Int(reportedLength)),
                                   [], nil)
             } catch {
@@ -602,8 +690,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     // MARK: item construction
 
-    func makeItem(_ ffi: FFIItem) -> Item {
-        Item(ffi, readOnlyDomain: (try? session().isReadOnly) ?? true)
+    /// The Item for ffi, with the capabilities of the session that answered
+    /// it. Never session() again: that can fail, or wait ~30 s for the
+    /// writer (prompts/135), and a read-only answer for a r/w item is never
+    /// corrected, since capsMode records only the session's own mode
+    /// (121 item 12, prompts/146).
+    func makeItem(_ ffi: FFIItem, from session: DomainSession) -> Item {
+        Item(ffi, readOnlyDomain: session.isReadOnly)
     }
 
     // MARK: mutations (design §7)
@@ -716,7 +809,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
-                completionHandler(self.makeItem(ffi), [], false, nil)
+                completionHandler(self.makeItem(ffi, from: session), [], false, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("createItem failed name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
@@ -776,7 +869,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let ffi = try session.modifyItem(args)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("modifyItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
-                completionHandler(self.makeItem(ffi), [], false, nil)
+                completionHandler(self.makeItem(ffi, from: session), [], false, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("modifyItem failed item=\(itemID, privacy: .public) rename=\(renaming) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
@@ -806,15 +899,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             let recursive = options.contains(.recursive)
             extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs)")
 
+            var session: DomainSession?
             do {
-                try self.session().deleteItem(itemID, recursive: recursive)
+                let s = try self.session()
+                session = s
+                try s.deleteItem(itemID, recursive: recursive)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("deleteItem done item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                 completionHandler(nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("deleteItem failed item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
-                completionHandler(self.mapDeleteError(error, itemIdentifier: itemIdentifier))
+                completionHandler(self.mapDeleteError(error, itemIdentifier: itemIdentifier, session: session))
             }
 
             progress.completedUnitCount = 1
@@ -896,6 +992,19 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     completionHandler(nil)
                 } catch {
                     extLog.error("performAction SnapshotNow failed: \(error.localizedDescription, privacy: .public)")
+                    completionHandler(Self.mapError(error))
+                }
+            }
+        case "org.liqui.kopiabrowser.action.AuditSubtree":
+            // prompts/151 (120 sub-prompt Z): read-only. Off `queue`: it
+            // waits on fileproviderd's materialized and pending enumerators.
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let url = try self.auditSubtree(itemIdentifiers.first ?? .rootContainer)
+                    extLog.info("performAction AuditSubtree done: \(url.path, privacy: .public)")
+                    completionHandler(nil)
+                } catch {
+                    extLog.error("performAction AuditSubtree failed: \(error.localizedDescription, privacy: .public)")
                     completionHandler(Self.mapError(error))
                 }
             }
@@ -1137,10 +1246,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     /// deleteItem's error. A refusal on a r/o mount is .deletionRejected,
     /// carrying the item when it can be read: fileproviderd then puts the
     /// item back on disk (NSFileProviderReplicatedExtension.h, deleteItem).
-    func mapDeleteError(_ error: Error, itemIdentifier: NSFileProviderItemIdentifier) -> Error {
+    /// session is the one that refused (nil if none opened), so the item is
+    /// read from it and carries its capabilities.
+    func mapDeleteError(_ error: Error, itemIdentifier: NSFileProviderItemIdentifier,
+                        session: DomainSession?) -> Error {
         guard Self.isReadOnlyRefusal(error) else { return Self.mapError(error) }
-        if let ffi = try? session().item(identifier: itemIdentifier) {
-            return NSError.fileProviderErrorForRejectedDeletion(of: makeItem(ffi))
+        if let session, let ffi = try? session.item(identifier: itemIdentifier) {
+            return NSError.fileProviderErrorForRejectedDeletion(of: makeItem(ffi, from: session))
         }
         return Self.mapError(error, deleting: true)
     }
@@ -1267,5 +1379,204 @@ enum Faults {
         }
         extLog.error("FAULT \(what, privacy: .public) item=\(id, privacy: .public)")
         return true
+    }
+}
+
+// MARK: Audit Subtree (prompts/151, 120 sub-prompt Z steps 2 and 3a)
+
+/// The report the "Audit Subtree" custom action writes to
+/// `<App Group>/logs/audit-<ts>.json`; `gokopiafp/cmd/fpaudit` reads it
+/// (its `AuditReport` mirrors this, field for field). `items` are what this
+/// extension tells fileproviderd (`makeItem` of every `debug.subtree` item);
+/// `materialized` and `pending` are fileproviderd's own view, read through
+/// its materialized and pending set enumerators.
+struct AuditReport: Encodable {
+    struct ItemRecord: Encodable {
+        let path: String
+        let id: String
+        let parent: String
+        let filename: String
+        let type: String
+        let packageType: String?
+        let contentType: String
+        let documentSize: Int64?
+        let symlinkTargetPath: String?
+        let contentModificationDate: Double?
+        let isUploaded: Bool
+        let isUploading: Bool
+        let contentVersion: String
+        let metadataVersion: String
+        let capabilities: UInt
+        let fileSystemFlags: UInt
+        let contentPolicy: Int
+        let extendedAttributes: [String: Data]
+        let tagData: Data?
+    }
+
+    struct SystemItem: Encodable {
+        let id: String
+        let parent: String
+        let filename: String
+        let contentVersion: String
+        let isUploaded: Bool?
+        let isDownloaded: Bool?
+        let documentSize: Int64?
+        let uploadingError: String?
+        let downloadingError: String?
+    }
+
+    let version = 1
+    let taken: String
+    let domain: String
+    let displayName: String
+    let readOnly: Bool
+    let rootID: String
+    let rootPath: String
+    let truncated: Bool
+    let items: [ItemRecord]
+    let materialized: [SystemItem]
+    let materializedError: String?
+    let pending: [SystemItem]
+    let pendingError: String?
+}
+
+/// Collects every page of an enumerator fileproviderd hands us (the
+/// materialized or pending set), synchronously, bounded by a timeout.
+private final class CollectingObserver: NSObject, NSFileProviderEnumerationObserver {
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private(set) var items: [NSFileProviderItem] = []
+    private(set) var next: NSFileProviderPage?
+    private(set) var error: Error?
+
+    func didEnumerate(_ updatedItems: [NSFileProviderItem]) {
+        lock.lock()
+        items.append(contentsOf: updatedItems)
+        lock.unlock()
+    }
+
+    func finishEnumerating(upTo nextPage: NSFileProviderPage?) {
+        next = nextPage
+        done.signal()
+    }
+
+    func finishEnumeratingWithError(_ error: Error) {
+        self.error = error
+        done.signal()
+    }
+
+    /// Every item of enumerator, page by page; nil plus a message on failure.
+    static func collect(_ enumerator: NSFileProviderEnumerator, timeout: TimeInterval = 60) -> ([NSFileProviderItem], String?) {
+        defer { enumerator.invalidate() }
+
+        var all: [NSFileProviderItem] = []
+        var page = NSFileProviderPage(rawValue: Data())
+
+        for _ in 0..<10_000 {
+            let o = CollectingObserver()
+            enumerator.enumerateItems(for: o, startingAt: page)
+            if o.done.wait(timeout: .now() + timeout) == .timedOut {
+                return (all, "timed out after \(Int(timeout)) s")
+            }
+            if let error = o.error {
+                return (all, error.localizedDescription)
+            }
+            all.append(contentsOf: o.items)
+            guard let next = o.next else {
+                return (all, nil)
+            }
+            page = next
+        }
+
+        return (all, "more than 10000 pages")
+    }
+}
+
+extension Extension {
+    /// Writes the Audit Subtree report for the subtree at identifier and
+    /// returns its URL. Read-only: `debug.subtree` walks the store without
+    /// faulting anything in, and the two enumerators only read
+    /// fileproviderd's sets.
+    func auditSubtree(_ identifier: NSFileProviderItemIdentifier) throws -> URL {
+        let session = try session()
+        let tree = try session.subtree(of: identifier)
+
+        let items: [AuditReport.ItemRecord] = tree.items.map { entry in
+            let item = makeItem(entry.item, from: session)
+            return AuditReport.ItemRecord(
+                path: entry.path,
+                id: item.itemIdentifier.rawValue,
+                parent: item.parentItemIdentifier.rawValue,
+                filename: item.filename,
+                type: entry.item.type,
+                packageType: entry.item.packageType,
+                contentType: item.contentType.identifier,
+                documentSize: item.documentSize?.int64Value,
+                symlinkTargetPath: item.symlinkTargetPath,
+                contentModificationDate: item.contentModificationDate?.timeIntervalSince1970,
+                isUploaded: item.isUploaded,
+                isUploading: item.isUploading,
+                contentVersion: String(decoding: item.itemVersion.contentVersion, as: UTF8.self),
+                metadataVersion: String(decoding: item.itemVersion.metadataVersion, as: UTF8.self),
+                capabilities: item.capabilities.rawValue,
+                fileSystemFlags: item.fileSystemFlags.rawValue,
+                contentPolicy: item.contentPolicy.rawValue,
+                extendedAttributes: item.extendedAttributes,
+                tagData: item.tagData)
+        }
+
+        let manager = NSFileProviderManager(for: domain)
+        var materialized: [NSFileProviderItem] = [], materializedError: String?
+        var pending: [NSFileProviderItem] = [], pendingError: String?
+        if let manager {
+            (materialized, materializedError) = CollectingObserver.collect(manager.enumeratorForMaterializedItems())
+            (pending, pendingError) = CollectingObserver.collect(manager.enumeratorForPendingItems())
+        } else {
+            materializedError = "no NSFileProviderManager for the domain"
+            pendingError = materializedError
+        }
+
+        let report = AuditReport(
+            taken: ISO8601DateFormatter().string(from: Date()),
+            domain: domain.identifier.rawValue,
+            displayName: domain.displayName,
+            readOnly: session.isReadOnly,
+            rootID: identifier.rawValue,
+            rootPath: tree.rootPath,
+            truncated: tree.truncated,
+            items: items,
+            materialized: materialized.map(Self.systemItem),
+            materializedError: materializedError,
+            pending: pending.map(Self.systemItem),
+            pendingError: pendingError)
+
+        guard let dir = Shared.logDir else {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError,
+                          userInfo: [NSLocalizedDescriptionKey: "no App Group container"])
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: TimeZone(identifier: "UTC")!,
+                                                formatOptions: [.withYear, .withMonth, .withDay, .withTime, .withTimeZone])
+        let url = dir.appendingPathComponent("audit-\(stamp).json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(report).write(to: url, options: .atomic)
+
+        extLog.info("AuditSubtree \(tree.rootPath, privacy: .public): \(items.count) item(s), \(materialized.count) materialized, \(pending.count) pending")
+        return url
+    }
+
+    private static func systemItem(_ item: NSFileProviderItem) -> AuditReport.SystemItem {
+        AuditReport.SystemItem(
+            id: item.itemIdentifier.rawValue,
+            parent: item.parentItemIdentifier.rawValue,
+            filename: item.filename,
+            contentVersion: item.itemVersion.map { String(decoding: $0.contentVersion, as: UTF8.self) } ?? "",
+            isUploaded: item.isUploaded,
+            isDownloaded: item.isDownloaded,
+            documentSize: item.documentSize??.int64Value,
+            uploadingError: item.uploadingError??.localizedDescription,
+            downloadingError: item.downloadingError??.localizedDescription)
     }
 }

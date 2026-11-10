@@ -34,6 +34,10 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
+// afterPackageClearedHook, if non-nil, runs in replacePackageContents after
+// the old children are gone and before the bundle is imported. Tests only.
+var afterPackageClearedHook func()
+
 // defaultPackageType is used when the caller did not say which UTType the
 // package has.
 const defaultPackageType = "com.apple.package"
@@ -70,6 +74,9 @@ func (s *Session) createPackage(parentID, name, packageType, srcDir string, mode
 // the bundle re-imported. kopia deduplicates unchanged content at the next
 // snapshot, so wholesale replacement costs no re-upload of unchanged bytes.
 func (s *Session) replacePackageContents(ctx context.Context, itemID, packageType, srcDir string, modTime time.Time) error {
+	s.muPackage.Lock()
+	defer s.muPackage.Unlock()
+
 	rec, ok := s.st.Get(itemID)
 	if !ok || rec.Tombstone {
 		return errors.Errorf("unknown item %q", itemID)
@@ -83,6 +90,10 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 		if err := s.st.Delete(kid.ID, true); err != nil {
 			return errors.Wrapf(err, "clearing %q", kid.Name)
 		}
+	}
+
+	if afterPackageClearedHook != nil {
+		afterPackageClearedHook()
 	}
 
 	if err := s.importTree(itemID, srcDir); err != nil {
@@ -276,6 +287,11 @@ func (s *Session) opPackageMaterialize(ctx context.Context, args json.RawMessage
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" || a.DestPath == "" {
 		return errResponse(CodeInvalidRequest, "package.materialize needs itemID, destPath")
 	}
+
+	// The tree written and the item returned are one generation's
+	// (Session.muPackage).
+	s.muPackage.RLock()
+	defer s.muPackage.RUnlock()
 
 	rec, ok := s.st.Get(a.ItemID)
 	if !ok || rec.Tombstone || rec.Type != string(snapshot.EntryTypeDirectory) {

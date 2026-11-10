@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: bug
 created: 2026-11-03
-updated: 2026-11-03
+updated: 2026-11-09
 tags: [fileprovider, contract, error-mapping, working-set, sync-anchor, item-version, modifyItem, deleteItem]
 ---
 
@@ -151,3 +151,23 @@ non-bugs get a one-line refutation with the evidence.
 - 9: fixed in [[135-rw-capabilities-cached-after-domain-turns-ro]]
   (branch `135-rw-capabilities-after-ro`, VM-verified 2026-11-07 for create/modify): r/o
   create/modify → `.cannotSynchronize`, delete → `.deletionRejected`.
+- 6: fixed by 050 (`76ad85de`, `commit_refetch_test.go`), found by 120's
+  drift check 2026-11-09.
+- 7: refuted, the state can't be reached. Pinned by
+  `TestDirtySymlinkWithBaseIsUnreachable` (146, b2083d92).
+- 8: fixed in [[146-fp120-item-builders-item-for]] (b2083d92): `itemFromDirEntry`
+  sets `UnderGit`.
+- 12: fixed in 146 (fca0588b): `makeItem(_:from:)` takes the answering
+  session; VM test red then green.
+- 1: fixed in [[148-fp120-mutation-answers-create-modify-delete]] (4998f974):
+  `store.ErrUnknownItem` → success.
+- 10: fixed in 148 (4998f974): the header requires it; purged descendants go
+  to `markItemsRemoved`.
+- 5, 11: decision proposals in 148, waiting on the user (5's mtime half is
+  143).
+- 3: fixed in [[147-fp120-working-set-feed-anchors-lifecycle]] (9e2391c5,
+  44d03433).
+- 4: dead signalling removed in 147 (70489009); 044 worked through the feed.
+- 2: mostly fixed by the writer move; residual windows W1-W4 in 147, the
+  graceful-exit case filed as [[156-invalidate-closes-writer-session]];
+  stage 1 is [[160-persist-pending-working-set-changes-on-close]], batching is [[161-page-working-set-feed-by-suggested-batch-size]], W2/W3 measurement (journal decision after it) is [[162-measure-working-set-loss-windows-w2-w3]].

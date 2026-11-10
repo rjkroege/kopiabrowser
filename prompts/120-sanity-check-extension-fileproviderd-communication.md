@@ -1,13 +1,116 @@
 ---
 id: 120
 title: "Sanity-check every fileproviderd↔extension interaction: inventory each payload, then prove we never hand fileproviderd inconsistent answers"
-status: backlog
+status: in-progress
 priority: high
 type: research
 created: 2026-11-03
-updated: 2026-11-08
+updated: 2026-11-09
 tags: [fileprovider, consistency, invariants, enumeration, working-set, sync-anchor, item-version, testing, debugexercise, audit]
 ---
+
+## Restart notes (2026-11-09)
+
+**Branch:** `120-fp-consistency`, cut from main at 296f3389 (145 merged,
+not pushed). Nothing on it yet but these notes.
+
+**State:** not started. Nothing of the Task below has been done. "Findings"
+is empty, and neither `tools/fp120-scenario.sh` nor `gokopiafp/cmd/fpaudit`
+exists. Between 11-03 and now the issue only had doc edits.
+
+**What changed since this was written (read before trusting the text below):**
+- **The live store is readable.** [[122-kvdump-against-live-store-empirical-check]]:
+  `cp -c` clone, then a bolt read-only open with `Options.Timeout`. Z step 2
+  is unblocked without the "Audit Subtree" action, though the action is still
+  the preferred source because it uses the extension's own `makeItem`.
+- **Z step 3(d) is solved, and more.** [[145-fpstate-reconciliation-backlog-tool]]
+  built `gokopiafp/fpdb`. `fpdb.Locate` finds the domain's database by the
+  xattr `com.apple.file-provider-domain-id`, so the "which `<uuid>`" problem
+  is gone. `fpdb.Clone` copies wal then db, so we never open fileproviderd's
+  own files. `cmd/fpstate <domain>` already runs a four-way comparison:
+  store ↔ `FP_snapshot` (versions parsed field by field) ↔ `FS_snapshot` ↔
+  the disk walk (`gokopiafp/fswalk`, dataless-safe). It exits 4 on a
+  mismatch. **Build `fpaudit` on fpdb/fpstate's `consistency.go`**, adding
+  the expected-state table and the kopia snapshot leg. Don't write a
+  parallel joiner.
+- **Known fpstate findings that Z will hit:**
+  - `FP_snapshot` keeps directories' old version, size and mtime after every
+    commit and every external poll. fpstate reports this as info-only
+    `dir-version`. Decide under F/E whether it's a contract problem: we
+    don't signal parents, or fileproviderd doesn't refetch them.
+  - `.DS_Store` has no `FS_snapshot` row.
+- **Candidates already fixed or filed:**
+  - 121 item 9 (r/o mutations → `noSuchItem`) was fixed by 135.
+  - [[143-touch-t-mtime-reverted-on-mount]] is the confirmed form of
+    candidate 3 (`touch -m` not stored but answered as accepted, I).
+  - [[144-sync-anchor-expired-tight-loop]] is relevant to C/E: what
+    `.syncAnchorExpired` does to fileproviderd.
+  - Record all three under Findings.
+- **The inventory has drifted.** 130–145 merged since 11-03. In particular,
+  KopiaWriter now holds the store (sessions run there whenever the writer
+  is reachable), 135 changed the r/o capability handling, and 137/139
+  changed caching and package materialization. Re-check the inventory
+  against the code first; the acceptance criteria require it.
+- **The host and guest are both macOS 27** (guest 27.2). The Notes below
+  say guest 26.6.2, which is stale. Re-verify older fileproviderd claims.
+
+**Where to start:**
+1. Re-check the payload inventory against the current `Item.swift`,
+   `Extension.swift`, enumerators and `gokopiafp/session`.
+2. A, then E: Go tests in `gokopiafp/session`, which already has
+   `ops_test.go`, `coldstart_test.go`, `metadata_test.go` and so on to
+   extend. One issue per confirmed bug, linked from 121 if it's one of
+   121's items.
+3. Z only with the user's go-ahead. Guest-first, with faults and
+   destructive work on a `KopiaTest` domain or the VM (`runbook.md` §10,
+   `tools/vm/README.md`). Never `--add-test-domain` on the host.
+
+**Rules:** the full runbook §10 gate on this branch's build before merging.
+Commit or push only when asked. Never `find`/`ls` on a mount. Never open
+fileproviderd's database files directly; use `fpdb.Clone`.
+
+## Drift check (2026-11-09, HEAD a621272a)
+
+The inventory below was re-checked against the code. Rows that changed are
+marked **(drift 11-09)** in place. Summary:
+
+- **The change feed moved to KopiaWriter.** r/w domains run their Go session
+  in KopiaWriter (`app/Writer/main.swift`, reached through
+  `WriterClient.swift`). `itemUpd`/`itemDel`/`containersTouched`
+  (`session.go`:196-314) are still memory-only, but now in the writer, and a
+  reopening appex adopts the existing session (`session.go`:796-813). So an
+  appex recycle no longer loses the feed for r/w domains. It is still lost on:
+  - a writer crash, SIGTERM or redeploy (`main.swift`:212-221 closes every
+    session);
+  - `invalidate()` → `repo.close` (`Extension.swift`:334-343);
+  - the appex dying between the drain in `workingset.changes`
+    (`snapshots.go`:422-443) and `finishEnumeratingChanges`;
+  - any r/o or forced-r/o domain, whose session still lives in the appex.
+
+  **New gap:** the writer drops events for a Provider that has gone away
+  (`main.swift`:68-79). On reopen the appex only signals the working set
+  when `capsResync` is set (`Extension.swift`:301), so the clean transition
+  can wait until fileproviderd asks on its own.
+- **Fixed since 11-03:** 121 item 6 (version churn, fixed by 050 `76ad85de`:
+  `rec.CommittedContentVersion()`, `ops.go`:148-153); item 9 (r/o mutations,
+  fixed by 135); size-0 partial fetch (fixed by 136).
+- **Can't happen:** 121 item 7. A record only goes dirty through reconcile,
+  `createEntry` (no Base) or `UpdateContent` (files only, `store.go`:1452).
+  So no symlink is ever dirty with a Base.
+- **Worse since 135:** 121 item 12. `session()` can now wait about 30 s for the
+  writer, and the read-only fallback item is not recorded in capsMode
+  (`capsresync.go`:58-72), so the 135 re-report never corrects it.
+- **Caution:** [[144-sync-anchor-expired-tight-loop]]: `.syncAnchorExpired`
+  from the working set makes fileproviderd loop at about 240 calls/s. Any
+  design that answers it (E, C) must deal with that.
+- **Work split** (2026-11-09) into stream sub-issues, each worked in its own
+  worktree: [[146-fp120-item-builders-item-for]] (A),
+  [[147-fp120-working-set-feed-anchors-lifecycle]] (E, L),
+  [[148-fp120-mutation-answers-create-modify-delete]] (H, I, J),
+  [[149-fp120-fetch-fidelity]] (F, G),
+  [[150-fp120-enumeration-and-actions]] (B, C, D, K),
+  [[151-fp120-z-audit-tooling]] (Z tooling, guest dry run only). M comes
+  after these.
 
 ## Goal
 
@@ -146,12 +249,12 @@ synthetic `.metadata_never_index`.
 | `tagData` | the `_kMDItemUserTags` xattr | |
 | `extendedAttributes` | xattrs that pass `fileProviderSyncs` | |
 | `fileSystemFlags` | owner rwx from the mode; dirs always rwx | `.hidden` / `.pathExtensionHidden` never set, though `UF_HIDDEN` is stored for package files (113). |
-| `itemVersion.contentVersion` | clean: ObjectID; dirty: `local:<gen>`; package: `pkg:<gen>`; sentinel: `neverindex-2` | Changes from `local:N` to the ObjectID on every commit with **unchanged bytes**. The header says a contentVersion change makes fileproviderd assume new content and re-download if needed. 116 saw this transition trigger the hard-link split. |
+| `itemVersion.contentVersion` **(drift 11-09)** | clean: ObjectID, or the kept `local:<gen>` after our own commit (050, `CommittedContentVersion`); Debug `fault-stale` injection; dirty: `local:<gen>`; package: `pkg:<gen>`; sentinel: `neverindex-2` | Changes from `local:N` to the ObjectID on every commit with **unchanged bytes**. The header says a contentVersion change makes fileproviderd assume new content and re-download if needed. 116 saw this transition trigger the hard-link split. |
 | `itemVersion.metadataVersion` | name, size, modTime (float), mode, xattr digest, joined by a bar | No parent ID; float formatting of the mtime. Fine per the header (fileproviderd only stores it), but unprincipled. |
 | `isUploaded` / `isUploading` | `!dirty` / `uploading` | Eviction safety depends on this (runbook §3). |
 | `uploadingError` | **not returned** | Could surface a failed snapshot, a conflict (Q8), or a permanently skipped commit straggler (§7). |
 | `downloadingError` | not returned | |
-| `capabilities` | read-only or read-write sets (`Item.capabilities`) | `makeItem` uses `(try? session().isReadOnly) ?? true`: if the session can't open, items flip to read-only capabilities (candidate inconsistency). |
+| `capabilities` **(drift 11-09)** | read-only or read-write sets (`Item.capabilities`); `readOnlyDomain` = configured r/o, pinned, or forced r/o (writer down); a mode change re-reports every item (135, `capsresync.go`) | `makeItem` uses `(try? session().isReadOnly) ?? true`: if the session can't open, items flip to read-only capabilities (candidate inconsistency). |
 | `contentPolicy` | `.downloadLazily` for files and packages, else `.inherited` | |
 | `childItemCount` | not returned | Cheap for a fully registered dir (`enumeratedAt` == Base ObjectID). |
 | `typeAndCreator` | not returned | Carried as FinderInfo (`Item.xattrsCarriedElsewhere`). |
@@ -191,6 +294,7 @@ synthetic `.metadata_never_index`.
 ### `WorkingSetEnumerator.enumerateChanges(for:from:)`
 
 - **Given:** observer (`suggestedBatchSize` used); `from` anchor **ignored**
+- **(drift 11-09)** `moreComing` now passes `changes.more` (135 re-report); Swift sends `batchSize` to Go. Session lives in KopiaWriter for r/w.
 - **Returned:** Runs `rebaseToLatest`, then **drains** the in-memory sets: `didUpdate` (chunks), `didDeleteItems` (chunks), one `finishEnumeratingChanges(upTo: changeGen, moreComing: false)`. Then `signalEnumerator` for each touched container.
 - **Could return, don't:** **The SDK says** (`NSFileProviderManager.h`, `signalEnumerator`): "When using NSFileProviderReplicatedExtension, only call this method with NSFileProviderWorkingSetContainerItemIdentifier. Other container identifiers are ignored." So the touched-container signals from 044 should be no-ops (check what made 044's live check pass). `.syncAnchorExpired` when `from` is unknown. `moreComing: true` between batches. A persisted change journal keyed by anchor (see E).
 
@@ -209,6 +313,7 @@ synthetic `.metadata_never_index`.
 ### `fetchPartialContents(for:version:request:minimalRange:aligningTo:options:)`
 
 - **Given:** identifier; `version` (ignored); `minimalRange`; `alignment`; `options` (**`.strictVersioning` ignored**)
+- **(drift 11-09)** size-0 → empty scratch file and `[0,0)` (136).
 - **Returned:** URL (clone of the sparse cache or a delta read); `Item`; the **covering region** (may be larger than asked, prompts/018); flags `[]`
 - **Could return, don't:** `.knownSparseRanges` when the region is `[0, EOF]`. Honour `.strictVersioning` (the header says fail with `NSFileProviderErrorVersionNoLongerAvailable`). Edge case: size-0 file → `length = 0`.
 
@@ -227,7 +332,7 @@ synthetic `.metadata_never_index`.
 ### `deleteItem(identifier:baseVersion:options:request:)`
 
 - **Given:** identifier; `baseVersion` (**ignored**); `options` (`.recursive` used)
-- **Returned:** success, or an error via `mapError`
+- **Returned:** success, or an error via `mapError`. **(drift 11-09)** r/o → `.deletionRejected` (135); packages forced recursive.
 - **Could return, don't:** **The header**: "If the deletion targets an item that is unknown from the extension … the extension should report a success." `opItemDelete` returns `op-failed` for an unknown item → default → `.serverUnreachable` (retry with backoff). Candidate bug. **The header**: on a recursive delete "the provider should take care of reporting the deletion of all the deleted items through the working set". `Store.Delete(recursive)` purges descendants without `markItemsRemoved`. `.deletionRejected` for a stale `baseVersion` or a read-only domain (today read-only → `noSuchItem`).
 
 ### `performAction` / `supportedServiceSources` (custom actions, `Info.plist`)
@@ -253,12 +358,13 @@ They are the in-process oracle the sub-prompts below lean on.
 
 ### Extension → fileproviderd calls
 
+**(drift 11-09)** also `signalEnumerator(.workingSet)` from `reopenThroughWriter`, `writerLost`, `noteModeChanged`; `signalErrorResolved(.cannotSynchronize)` (135).
 `signalEnumerator(.workingSet)` (Go `snapshot.started`/`completed` events,
 15-min poll, FetchNow, SnapshotNow, PutBack receiver);
 `signalEnumerator(<container>)` (touched containers, ignored per the SDK);
 `evictItem`; `getUserVisibleURL`; app side `add`/`remove`/
 `disconnect`/`reconnect`. Never used: `waitForStabilization`,
-`waitForChanges(below:)`, `signalErrorResolved`, `reimportItems(below:)`,
+`waitForChanges(below:)`, `reimportItems(below:)`,
 `requestModification(of:)`, `requestDownload`.
 
 ## Global invariants
@@ -778,5 +884,159 @@ entitlement is available to this team (L3UL39T9CD).
 
 ### Findings
 
-_(empty: append one line per confirmed or refuted candidate, with a link to
-its issue or test)_
+_(one line per confirmed or refuted candidate, with a link to its issue or test)_
+
+- 121 item 6 / candidate 4 (contentVersion churn on commit): **fixed** by
+  050 (`76ad85de`, `commit_refetch_test.go`). Limits: only bytes this
+  session uploaded, only while the Base ObjectID is unchanged.
+- 121 item 7 (dirty symlink with Base, no target): **refuted**. Unreachable
+  state: only `UpdateContent` dirties a Based record and it rejects non-files
+  (`store.go`:1452). Code reading 2026-11-09.
+- 121 item 9 / candidate 7 (r/o mutations → `noSuchItem`): **fixed** by 135.
+- Candidate 3 (`touch -m` not stored, `[]` pending): **confirmed** live as
+  [[143-touch-t-mtime-reverted-on-mount]]; fix owned by
+  [[148-fp120-mutation-answers-create-modify-delete]].
+- [[144-sync-anchor-expired-tight-loop]]: **confirmed**, relevant to C/E.
+- `FP_snapshot` dir-version staleness and `.DS_Store` missing `FS_snapshot`
+  row (145 fpstate): open, owned by [[149-fp120-fetch-fidelity]] /
+  [[147-fp120-working-set-feed-anchors-lifecycle]].
+- **146 merged (50c316de), sub-prompt A:**
+  - 121 item 8 (UnderGit): **confirmed and fixed** (b2083d92,
+    `TestConsistencyRecordStatesEnumerateMatchesItemGet`).
+  - 121 item 12 (`makeItem` r/o fallback): **confirmed and fixed**
+    (fca0588b, `testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`,
+    red then green on the VM).
+  - I1 holds for all three builders (`session/consistency_test.go`; Swift
+    `testEnumeratedItemsMatchItemForOnFreshAndReopenedStore`).
+  - Item 7: refuted and pinned (`TestDirtySymlinkWithBaseIsUnreachable`).
+  - Not-found audit: a closing session answers `not-found`, filed as
+    [[152-item-get-on-closing-session-answers-not-found]]. The sentinel
+    answers for any parent (decision D1, open).
+  - Symlink target read failure answers with no target (decision D2, open).
+- **148 merged (eb901be8), sub-prompts H/I/J:**
+  - 121 item 1 / candidate 1 (unknown-item delete): **confirmed and fixed**
+    (4998f974, `store.ErrUnknownItem` → success "duplicate";
+    `TestDeleteUnknownItemReportsSuccess`, Swift
+    `testDeleteUnknownItemReportsSuccess`).
+  - 121 item 10 (recursive delete): **confirmed and fixed**. The header
+    requires it. `Store.DeletePurged` → `markItemsRemoved`
+    (`TestRecursiveDeleteReportsPurgedDescendants`).
+  - I6 field table in 148. Known I6 breaks: a date-only modify (143);
+    no-read-bit files and directories always come back rwx; `chmod 000`
+    keeps the old mode; `.hidden` and `.pathExtensionHidden` dropped;
+    `creationDate`, `lastUsedDate`, `favoriteRank` and `typeAndCreator`
+    unstored. chmod (117) and packageType-on-file pinned.
+  - New bugs: [[153-store-rename-accepts-cycle-and-bad-parent]],
+    [[154-create-mayalreadyexist-without-contents-retries-forever]].
+  - Decisions open: stillPendingFields (store mtime on its own per 143;
+    no partial pending set, because the header says it re-calls modify),
+    `.mayAlreadyExist` matching, `.deletionConflicted` (new ID),
+    baseVersion (LWW for modify; maybe `.deletionRejected` for stale
+    deletes).
+- **150 merged (9e1b506b), sub-prompts B/C/D/K:**
+  - B3: **confirmed and fixed** (d7f06648). `dir.enumerate` of a document,
+    package or package-inner directory lists nothing; before, a file was
+    invalid-request → `.serverUnreachable`, and a package listed its
+    descendants (I2).
+  - B1 property test `TestDirEnumerateProperty` found a data-loss bug:
+    [[155-rebase-forgets-uncommitted-moves]]. Rename has no cycle guard;
+    added to [[153-store-rename-accepts-cycle-and-bad-parent]].
+  - B2: within one enumerator instance there are no skips or duplicates;
+    a recreated instance resuming from an offset can skip or repeat one
+    child (pinned; decision: page by last name).
+  - C: no `dir.enumerateChanges` call in the persisted host log (weak
+    evidence: `.info` survives less than a day), so it now logs at `.error`.
+    Decision: keep "no changes".
+  - D: no `workingSet.enumerateItems` evidence. Decision: keep the baseline
+    empty pending D step 2 on the VM.
+  - K: all four actions consistent store-side (`session/actions_test.go`).
+  - Decision, low: the trash enumerator vs the header's
+    `NSFeatureUnsupportedError`.
+- **147 merged (cf242dcd), sub-prompts E/L:**
+  - 121 item 3 (anchor fallback "0"): **confirmed and fixed**. The anchor is
+    flushed before it is returned (`TestWorkingSetAnchorIsDurableBeforeItIsReturned`,
+    red 3/3 before); Swift answers the highest anchor handed out, else nil.
+  - 121 item 4 / candidate 5 (container signals): **confirmed dead and
+    removed**. 044 passed because of the working-set feed (`+3 -0`
+    didUpdates). `TestRebaseFeedCarriesAChangedChildOfEveryChangedContainer`.
+  - Loss windows confirmed, one test each (`feed_loss_test.go`): W1
+    `repo.close` (writer SIGTERM, invalidate), W1b close-time flush not
+    reported, W2 drain-before-finish, W3 r/o appex crash, W4 adopted session
+    never signalled. The capsresync cursor has the W2 shape.
+    → [[156-invalidate-closes-writer-session]].
+  - L: `item.get`/anchor identical across adopt, writer restart, r/o
+    invalidate and r/o crash (except W1b).
+  - Guest: `suggestedBatchSize` = 200; vm-e2e accept passes without
+    container signals.
+  - Decisions open: batching (≤ suggestedBatchSize per reply with
+    `moreComing`, after a 20k-file cap experiment); change journal, staged
+    (stage 1 persists pending sets on close and has open/adopt carry
+    `pendingChanges`; stage 2 is a gen-keyed journal, with a full paged
+    re-report instead of `.syncAnchorExpired`).
+- **149 merged, sub-prompts F/G:**
+  - F1 (item-before-bytes race): **confirmed and fixed**. Three shapes:
+    an edit before the read, an edit between chunks, a rebase before
+    `content.ensure`. `Extension.fetchConsistently` re-reads the item after
+    the bytes and retries up to 3 times. Swift tests were red (9 failures),
+    then green on the VM.
+  - F2: a package fetch during a modify returned a partial tree under the
+    old generation; **fixed** (`Session.muPackage`). A rebase keeps
+    `pkg:<gen>`: [[157-package-rebase-keeps-pkg-generation]].
+  - F4: after 050, only local dirs and symlinks change `local:0` → ObjectID
+    across a commit (minor, never fetched).
+  - G1: **two bugs fixed**. Prefetch growth claimed unread bytes (zeros
+    handed to fileproviderd); requests past EOF failed and cached regions
+    came back misaligned. `content.ensure` now aligns, clamps and trims
+    (`session/partialrange.go`).
+  - Live: no `fetchPartialContents` in 14 days of host log, 9
+    `fetchContents`.
+  - Decisions open: no `.versionNoLongerAvailable` in fetchContents (the
+    item now matches); honour `.strictVersioning`; `.knownSparseRanges`
+    for `[0, size)`; `dir-version` info-only except for packages.
+- **151 merged, Z tooling:** `fpcheck` (the shared join used by fpstate
+  and fpaudit), `debug.subtree`, the Audit Subtree action and the
+  `--audit-subtree`/`--snapshot-now` hooks, `cmd/fpaudit`,
+  `tools/fp120-scenario.sh`, `tools/fp120-expected.tsv`.
+  - **Guest KopiaTest dry run** (`fp120-dry1`, macOS 27.2): 316 agree,
+    7 known-limit (116, 117, 112, 113, 143, 145 ×2, as documented),
+    7 MISMATCH from three causes:
+    - name swap through a temp name deadlocks:
+      [[158-name-swap-via-temp-deadlocks-renames]];
+    - tags stored in the tagData archive encoding:
+      [[159-tagdata-stored-in-archive-encoding]];
+    - a syncable xattr (`kMDItemWhereFroms`) set after create produced no
+      `modifyItem` (proposal: widen the Q5 limit; design.md unchanged,
+      awaiting the user).
+  - Everything else agreed on every leg. `dump`: no stream reset, 0
+    errors.
+  - **Host debugexercise run (2026-11-10, user's go-ahead, Release
+    000f948e):** `fp120-20261110-170923`, output in
+    `build/fp120/fp120-20261110-170923/`. fpaudit: **316 agree, 7
+    known-limit, 7 MISMATCH**, the same as the guest dry run and with the
+    same causes: swapA/swapB size, pending and error (158; i54 throttled
+    with `filenameCollision`, -1001), tagged.txt tag (159), xattr.txt
+    `kMDItemWhereFroms` (the Q5 proposal). fpstate whole-domain check:
+    store/FP/FS/disk all 0, apart from 3 `dir-version` (info). `dump`:
+    stream reset no, errors 0. FPCK found only the guest's kinds:
+    `different_creation_date` ×14 (across both fp120 folders),
+    symlink `different_document_size` ×2, hard link ×2, throttled i54.
+    `evict.txt` was not yet dataless right after `evictUbiquitousItem`
+    (asynchronous, as on the guest).
+    - The first attempt, `fp120-20261110-170810`, stopped after its first
+      Snapshot Now: the Release app writes no hook result file, and the
+      script's fallback to the app log needed `--info`. That's fixed in
+      `tools/fp120-scenario.sh`. The partial folder is left in place.
+    - Snapshots this run created in `rjkroege@adaskin:/a`, for the user to
+      clean up along with both `debugexercise/fp120-*` folders:
+      `faacc5af36b63e17a67064de029bb093`, `1d5f723bc7eb8627f12f9ecd1ac3114d`,
+      `bb6a50d72bf85c3f7cce007030cb1edb`, `af746d6b842920f856fa5f460a06733c`
+      (a debounced commit), `1dbf85afdba117d1247ded07e2624348`.
+- **§10 gate on the merged branch (673f28b4 build, 2026-11-09):**
+  `make test` PASS; vm-deploy and vm-health healthy; `vm-test-swift
+  ARGS=--fixture` PASS (ext 190 tests with 1 skipped and 0 failures, app 91
+  with 0 failures); `vm-package-roundtrip` PASS; `vm-e2e` PASS (accept,
+  write-accept); `vm-fixture` run. `vm-ui-smoke` PASS on 2026-11-10 (rerun
+  once the guest screen was unlocked), followed by `vm-fixture`.
+  **Pending:** `actionaudit` for the write-path changes.
+- Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
+  by the writer move; residual cases in the drift check, owned by 147.

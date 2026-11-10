@@ -7,7 +7,7 @@
 #                 add, edit and delete files in the fixture source on disk,
 #                 `kopia snapshot create` it, trigger a poll (--poll-now),
 #                 and wait for all three in the mount (rebaseToLatest +
-#                 the touched-container signal). Then delete that manifest,
+#                 the working-set feed). Then delete that manifest,
 #                 poll again, and check the writer saw the shrunken list and
 #                 left the mount alone (rebase never goes backwards,
 #                 prompts/034). Before prompts/054 this counted .snapshots

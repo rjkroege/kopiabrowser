@@ -244,6 +244,10 @@ Go structs), so the fine-grained ABI was rejected.
 - **Sync anchor** for the working-set enumerator = latest snapshot manifest ID
   (+ a local delta-generation counter). A new snapshot (made by us or by another
   kopia client) ⇒ new anchor ⇒ system re-enumerates changes.
+  In code it is the store's `changeGen` counter alone. It never goes
+  backwards: Go persists each new value before returning it, and when the
+  session won't open, `currentSyncAnchor` answers the highest anchor this
+  process handed out for the domain, else nil (prompts/147, 121 item 3).
 
 ### Q3 — Which snapshot does a subdomain show? *(resolved)*
 
@@ -468,7 +472,13 @@ Transitions:
   **`item.modify`** with a rename/reparent → **Moved/renamed** (and a **Tombstone**
   is planted at the old base placement if the record still occupied it).
 - **`item.delete`** → **Tombstone** for a base-backed record, or the record is
-  removed outright for a local-only one.
+  removed outright for a local-only one. Deleting an item the store doesn't
+  hold (never known, already removed, or a tombstone) succeeds, as the
+  `deleteItem` header asks (`store.ErrUnknownItem`, prompts/148). A recursive
+  delete purges registered descendants and reports them as `didDeleteItems`
+  on the next working-set feed (the header: "the provider should take care
+  of reporting the deletion of all the deleted items through the working
+  set"); a package's descendants are never reported.
 - **Snapshot commit** (`CommitSnapshot`, after a successful upload): every
   Created / Content-modified / Moved record gets a fresh `Base` at its current
   placement, `Dirty` clears, and its delta content is released → back to
@@ -491,6 +501,9 @@ store keeps it as an ordinary directory tree (snapshots stay browsable),
 with `Record.PackageType` (a UTType identifier) on the root. The item reports
 that type as its contentType with file-like capabilities; answering with
 `.folder` is an `itemKindMismatch`. The content version is `pkg:<generation>`.
+A contents modify and `package.materialize` are ordered by one session lock
+(`Session.muPackage`), so a fetch returns one generation's tree with that
+generation's version (prompts/149).
 Descendants never reach the working-set change feed; a change inside is
 reported as the package. Records faulted in from a snapshot stay plain
 directories.
@@ -525,8 +538,16 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
 - `enumerator(for: containerID)` → Go: walk that directory's DirEntry via
   `snapshotfs.EntryFromDirEntry(repo, de)`, return children as DirEntry JSON;
   Swift maps to `Item`s and records them in the metadata store.
+  - A container that doesn't exist (or is deleted) fails with `noSuchItem`.
+    A file, symlink or package lists nothing, without an error:
+    fileproviderd also opens enumerators on documents, and a package is one
+    (prompts/150).
 - Pagination: kopia directories are read whole per directory (kopia has
   `fs.Directory.IterateEntries`); page in the Swift layer if a directory is huge.
+  Pages are offsets into the name-sorted list one `DirectoryEnumerator`
+  fetched, so one instance lists each child once. A new instance resumed from
+  a saved page repeats or skips one child per create or delete that sorts
+  before the offset (pinned in `EnumeratorTests`, prompts/150).
 - `item(for:)` → metadata store lookup (fault from repo if missing).
 - `fetchContents(for:)` → Go opens the file object (`repo.OpenObject`) and
   streams to the destination file.
@@ -929,7 +950,9 @@ Common preamble to prepend to every prompt:
   answers, the forced sessions close and reopen r/w through it. Each
   session keeps the transport it was opened with, so configured-r/o and
   pinned sessions stay in-process until they close (prompts/135 "Review
-  fixes").
+  fixes"). Every item gets the capabilities of the session that answered
+  it (`Extension.makeItem(_:from:)`), never of a second `session()` call,
+  so items always match the mode `capsMode` records (prompts/146).
 - **Conflict detection** (Q8, LWW): before a snapshot, if the kTLD's latest
   manifest advanced past the store's base, emit `conflict.detected` (→ os_log
   now, app-UI notice later) + a stats `conflict` event; snapshot proceeds

@@ -149,13 +149,6 @@ type Session struct {
 	// forgot them because another client's snapshot removed them); the change
 	// feed reports these as didDeleteItems.
 	itemDel map[string]bool
-	// containersTouched holds IDs of directories whose own listing changed
-	// during a rebase (child added/removed/updated), drained by the working-set
-	// change feed and reported to Swift so it can signalEnumerator each one —
-	// without this, store.bbolt updates correctly but FileProvider's live
-	// per-container enumerator is never told to re-list, so externally added
-	// content stays invisible in Finder (prompts/044-rebase-does-not-signal-live-enumerator.md).
-	containersTouched map[string]bool
 
 	// snapCtx scopes every snapshot upload to the session lifetime. A snapshot
 	// can block on a stalled repo backend; cancelling this on close (after a
@@ -179,6 +172,15 @@ type Session struct {
 	// correctness-sensitive value.
 	muGitCache       sync.Mutex
 	gitAncestorCache map[string]bool
+
+	// muPackage orders a package's tree replacement (item.modify with
+	// contents, replacePackageContents: write) against its materialization
+	// (package.materialize: read). Replacement clears the children, imports
+	// the bundle, and bumps the generation last, so a materialize running in
+	// between returned a partial tree under the old pkg:<generation>
+	// (prompts/149). One lock for every package of the session: packages are
+	// rare and replacing one is quick.
+	muPackage sync.RWMutex
 }
 
 // snapshotContext returns the session-scoped snapshot context, falling back to
@@ -266,47 +268,6 @@ func (s *Session) drainItemRemovals() []string {
 	}
 
 	s.itemDel = map[string]bool{}
-
-	sort.Strings(ids)
-
-	return ids
-}
-
-// markContainersTouched records directory IDs whose listing changed during a
-// rebase, to be signalEnumerator'd by the working-set change feed.
-func (s *Session) markContainersTouched(ids ...string) {
-	if len(ids) == 0 {
-		return
-	}
-
-	s.muUpd.Lock()
-	defer s.muUpd.Unlock()
-
-	if s.containersTouched == nil {
-		s.containersTouched = map[string]bool{}
-	}
-
-	for _, id := range ids {
-		s.containersTouched[id] = true
-	}
-}
-
-// drainContainersTouched returns and clears the pending touched-container set
-// (sorted).
-func (s *Session) drainContainersTouched() []string {
-	s.muUpd.Lock()
-	defer s.muUpd.Unlock()
-
-	if len(s.containersTouched) == 0 {
-		return nil
-	}
-
-	ids := make([]string, 0, len(s.containersTouched))
-	for id := range s.containersTouched {
-		ids = append(ids, id)
-	}
-
-	s.containersTouched = map[string]bool{}
 
 	sort.Strings(ids)
 
@@ -571,6 +532,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDirEnumerate(ctx, req.Args) })
 	case "hierarchy.evictable":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opHierarchyEvictable(req.Args) })
+	case "debug.subtree":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opDebugSubtree(ctx, req.Args) })
 	case "prefetch.evict":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opPrefetchEvict(req.Args) })
 	case "package.materialize":

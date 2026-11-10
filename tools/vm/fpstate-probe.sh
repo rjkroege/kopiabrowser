@@ -7,7 +7,7 @@
 #   tools/vm/fpstate-probe.sh diff <label-a> <label-b>  per-table diff of two captures
 #   tools/vm/fpstate-probe.sh sql <label> '<sql>'     query a capture's database copy
 #   tools/vm/fpstate-probe.sh rows <label>            one line per item, key columns
-#   tools/vm/fpstate-probe.sh install                 build + copy fswalk, kvdump and fpstate
+#   tools/vm/fpstate-probe.sh install                 build + copy fswalk, kvdump, fpstate, fpaudit (+ fp120-scenario.sh)
 #
 # domain defaults to KopiaTest. $OUT defaults to build/fpstate on the host.
 #
@@ -32,12 +32,14 @@ GTMP=/tmp/fpstate
 
 install() {
   local t
-  for t in fswalk kvdump fpstate; do
+  for t in fswalk kvdump fpstate fpaudit; do
     (cd gokopiafp && go build -o "../$VM_BUILD/$t" "./cmd/$t")
   done
   guest "mkdir -p $GBIN"
-  scp -q "$VM_BUILD/fswalk" "$VM_BUILD/kvdump" "$VM_BUILD/fpstate" "$SSH_HOST:Deploy/bin/"
-  echo "installed fswalk, kvdump, fpstate in ~/Deploy/bin on the guest"
+  scp -q "$VM_BUILD/fswalk" "$VM_BUILD/kvdump" "$VM_BUILD/fpstate" "$VM_BUILD/fpaudit" "$SSH_HOST:Deploy/bin/"
+  # prompts/151: the scenario and its table, run on the guest.
+  scp -q tools/fp120-scenario.sh tools/fp120-expected.tsv "$SSH_HOST:Deploy/"
+  echo "installed fswalk, kvdump, fpstate, fpaudit in ~/Deploy/bin and fp120-scenario.sh in ~/Deploy on the guest"
 }
 
 snap() {

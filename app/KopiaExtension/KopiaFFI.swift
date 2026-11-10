@@ -376,16 +376,23 @@ public struct RepoValidateArgs: Encodable {
 /// usually is, larger than what was asked for. With destPath, Go also clones
 /// the cache file there before returning (prompts/132): the byte cap can then
 /// evict the cache entry right away without racing the caller.
+///
+/// With alignment (fetchPartialContents, prompts/149), offset/length are
+/// fileproviderd's minimal range as given: Go rounds it to the alignment,
+/// clamps it to the file and trims the region it returns to the alignment,
+/// so the region can be reported as the fetched range as is.
 public struct ContentEnsureArgs: Encodable {
     public var itemID: String
     public var offset: Int64
     public var length: Int64
+    public var alignment: Int64?
     public var destPath: String?
 
-    public init(itemID: String, offset: Int64, length: Int64, destPath: String? = nil) {
+    public init(itemID: String, offset: Int64, length: Int64, alignment: Int64? = nil, destPath: String? = nil) {
         self.itemID = itemID
         self.offset = offset
         self.length = length
+        self.alignment = alignment
         self.destPath = destPath
     }
 }

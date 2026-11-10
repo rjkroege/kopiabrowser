@@ -203,6 +203,26 @@ final class DomainSession {
             args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
     }
 
+    /// `debug.subtree`'s response (prompts/151): every registered item under
+    /// a root, with its path relative to the root, built as `item.get` builds
+    /// it. Read-only; backs the "Audit Subtree" custom action.
+    struct SubtreeResult: Decodable {
+        struct Entry: Decodable {
+            let path: String
+            let item: FFIItem
+        }
+
+        let rootPath: String
+        let items: [Entry]
+        let truncated: Bool
+    }
+
+    func subtree(of identifier: NSFileProviderItemIdentifier) throws -> SubtreeResult {
+        try KopiaFFI.call(
+            op: "debug.subtree", handle: handle, via: transport,
+            args: DirEnumerateArgs(itemID: Self.storeID(identifier)))
+    }
+
     struct PrefetchEvictArgs: Encodable {
         let itemIDs: [String]
     }
@@ -350,10 +370,6 @@ final class DomainSession {
         let added: [FFIItem]?
         let removed: [String]?
         let anchor: String
-        /// Directory IDs whose live-tree listing changed via rebaseToLatest
-        /// since the last feed — signalEnumerator each one so FileProvider
-        /// re-lists it (prompts/044-rebase-does-not-signal-live-enumerator.md).
-        let touchedContainers: [String]?
         /// More batches of a capability re-report follow (prompts/135):
         /// finish with moreComing so fileproviderd asks again right away.
         let more: Bool?
@@ -361,7 +377,7 @@ final class DomainSession {
 
     /// Working-set sync anchor: a generation counter that only advances when
     /// there is pending item churn to report (upload-state transitions,
-    /// rebase-driven adds/removes/touched containers — prompts/054 dropped the
+    /// rebase-driven adds/removes — prompts/054 dropped the
     /// `.snapshots` manifest-set anchor this used to be).
     func workingSetAnchor() throws -> String {
         let r: WorkingSetAnchor = try KopiaFFI.call(op: "workingset.anchor", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
@@ -383,7 +399,7 @@ final class DomainSession {
     }
 
     /// Working-set change feed: pending upload-state transitions and
-    /// rebase-driven additions/removals/touched containers.
+    /// rebase-driven additions/removals.
     func workingSetChanges(batchSize: Int) throws -> WorkingSetChanges {
         try KopiaFFI.call(op: "workingset.changes", handle: handle, via: transport,
                           args: WorkingSetChangesArgs(batchSize: batchSize))
@@ -457,12 +473,15 @@ final class DomainSession {
     /// The sandboxed writer can't create files in FileProvider's temp dir, so
     /// with the writer Go clones into the App Group container and this moves
     /// the clone over (a rename: both are on the Data volume).
-    func ensureMaterialized(itemID: String, offset: Int64, length: Int64,
+    ///
+    /// `alignment`: see ContentEnsureArgs (fetchPartialContents passes it).
+    func ensureMaterialized(itemID: String, offset: Int64, length: Int64, alignment: Int64? = nil,
                             domain: NSFileProviderDomain) throws -> (region: ContentEnsureResult, url: URL) {
         let dest = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         let region: ContentEnsureResult = try writeForProvider(at: dest) { target in
             try KopiaFFI.call(op: "content.ensure", handle: handle, via: transport,
-                              args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length, destPath: target))
+                              args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length,
+                                                      alignment: alignment, destPath: target))
         }
         return (region, dest)
     }

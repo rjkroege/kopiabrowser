@@ -228,16 +228,19 @@ func (s *Session) underGitLive(parentID string) bool {
 
 // itemFromDirEntry shapes a freshly registered base child. dirEntryJSON is
 // the raw encoding of de, needed alongside it to read a symlink's target
-// (prompts/065) — not present in de's own metadata fields.
+// (prompts/065) — not present in de's own metadata fields. It must give the
+// same item as itemFromRecordLive on the new record, which item.get and
+// later listings return (prompts/120 I1, consistency_test.go).
 func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de *snapshot.DirEntry, dirEntryJSON []byte) Item {
 	it := Item{
-		ID:      id,
-		Parent:  parentID,
-		Name:    de.Name,
-		Type:    string(de.Type),
-		Size:    de.FileSize,
-		ModTime: de.ModTime.ToTime(),
-		Version: de.ObjectID.String(),
+		ID:       id,
+		Parent:   parentID,
+		Name:     de.Name,
+		Type:     string(de.Type),
+		Size:     de.FileSize,
+		ModTime:  de.ModTime.ToTime(),
+		Version:  de.ObjectID.String(),
+		UnderGit: s.underGitLive(parentID),
 	}
 
 	it.metadataFromDirEntry(de)
@@ -659,12 +662,20 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 // to the completion handler. Cloning Go-side, while the entry is held, lets
 // the byte cap evict the entry right after without racing the caller.
 // cachePath is still returned, but with destPath it may already be gone.
+//
+// alignment (optional, prompts/149): fetchPartialContents' alignment. With
+// it, [offset, offset+length) is fileproviderd's minimal range as given: it
+// is rounded outward and clamped to the file (alignedRequest), and the
+// region returned is trimmed to the alignment (alignedRegion), so it can be
+// reported as the fetched range as is. Without it (fetchContents), the
+// range is used as given and the region returned whole.
 func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ItemID   string `json:"itemID"`
-		Offset   int64  `json:"offset"`
-		Length   int64  `json:"length"`
-		DestPath string `json:"destPath"`
+		ItemID    string `json:"itemID"`
+		Offset    int64  `json:"offset"`
+		Length    int64  `json:"length"`
+		Alignment int64  `json:"alignment,omitempty"`
+		DestPath  string `json:"destPath"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -687,6 +698,15 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 	de, err := gokopiafp.DecodeDirEntry(rec.Base)
 	if err != nil {
 		return errResponse(CodeOpFailed, "decoding base DirEntry for %q: %v", a.ItemID, err)
+	}
+
+	if a.Alignment < 0 {
+		return errResponse(CodeInvalidRequest, "content.ensure alignment %d", a.Alignment)
+	}
+
+	if a.Alignment > 0 {
+		start, end := alignedRequest(de.FileSize, a.Offset, a.Length, a.Alignment)
+		a.Offset, a.Length = start, end-start
 	}
 
 	var (
@@ -716,6 +736,10 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
 	}
 
+	if a.Alignment > 0 {
+		region = alignedRegion(region, de.FileSize, a.Alignment)
+	}
+
 	return okResponse(map[string]any{
 		"cachePath":   path,
 		"regionStart": region.Start,
@@ -737,8 +761,21 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
 	}
 
-	if rec.Type != string(snapshot.EntryTypeDirectory) {
-		return errResponse(CodeInvalidRequest, "item %q is not a directory", a.ItemID)
+	// A document has no children (prompts/150, 120 B step 3). fileproviderd
+	// opens enumerators on documents too: "This is also used to subscribe to
+	// live updates for a single document" (NSFileProviderReplicatedExtension.h,
+	// enumeratorForContainerItemIdentifier). A package is one document to it
+	// (design.md §5.2), so it and anything inside it list nothing as well. The
+	// header has no error for this case: noSuchItem deletes the item from
+	// disk, notAuthenticated/serverUnreachable show an error and back off, and
+	// any other error is retried. The old invalid-request became
+	// .serverUnreachable in Swift.
+	if rec.Type != string(snapshot.EntryTypeDirectory) || rec.PackageType != "" {
+		return okResponse(map[string]any{"items": []Item{}})
+	}
+
+	if _, inside := s.packageRootOf(a.ItemID); inside {
+		return okResponse(map[string]any{"items": []Item{}})
 	}
 
 	byName := map[string]Item{}
@@ -1413,11 +1450,9 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 
 	if _, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// See opItemGet/opItemModify's identical check (prompts/053/085): the
-		// sentinel has no store record, so Store.Delete would otherwise fail
-		// with a generic "unknown item" error that opItemDelete's own error
-		// handling doesn't classify as permanent (only ErrHasChildren is),
-		// which would feed the same unthrottled-retry-storm misclassification
-		// prompts/074/085 fixed for other triggers. Nothing to actually
+		// sentinel has no store record. Store.Delete would now answer
+		// ErrUnknownItem, also a success below (prompts/148), but this check
+		// keeps the sentinel from ever reaching the store. Nothing to actually
 		// delete — it's synthesized fresh on every item.get/dir.enumerate —
 		// so report success. Not a genuine write; "duplicate" per
 		// opItemModify's identical sentinel case.
@@ -1431,15 +1466,25 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		a.Recursive = true
 	}
 
-	if err := s.st.Delete(a.ItemID, a.Recursive); err != nil {
+	purged, err := s.st.DeletePurged(a.ItemID, a.Recursive)
+	if err != nil {
+		if errors.Is(err, store.ErrUnknownItem) {
+			// NSFileProviderReplicatedExtension.h, deleteItem: "If the
+			// deletion targets an item that is unknown from the extension
+			// because that item may have already been deleted remotely, then
+			// the extension should report a success." As op-failed this was
+			// .serverUnreachable in Swift: retried forever, the 2026-08-11
+			// storm shape (prompts/148, 121 item 1). "duplicate": the store
+			// already reflects what was asked, like the sentinel case above.
+			log.Printf("[%s] item.delete: id=%q already gone; reporting success", tag, a.ItemID)
+
+			outcome = "duplicate"
+
+			return okResponse(map[string]any{})
+		}
+
 		log.Printf("[%s] item.delete failed: id=%q recursive=%v: %v", tag, a.ItemID, a.Recursive, err)
 
-		// Not writeOutcome(err): store.Delete's "unknown item" case (already
-		// gone) isn't a sentinel-wrapped error like the create/rename
-		// AlreadyExists collisions, so it would fall through writeOutcome's
-		// default to "error" anyway — correct here, since "duplicate" is
-		// reserved for an AlreadyExists-style "store already has this",
-		// not delete's inverse "store already lacks this."
 		if errors.Is(err, store.ErrHasChildren) {
 			return errResponse(CodeNotEmpty, "deleting: %v", err)
 		}
@@ -1447,7 +1492,13 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "deleting: %v", err)
 	}
 
-	log.Printf("[%s] item.delete ok: id=%q recursive=%v", tag, a.ItemID, a.Recursive)
+	// deleteItem: "If the deletion is recursive the provider should take
+	// care of reporting the deletion of all the deleted items through the
+	// working set." The purged descendants (none inside a package) go out as
+	// didDeleteItems on the next feed (prompts/148, 121 item 10).
+	s.markItemsRemoved(purged...)
+
+	log.Printf("[%s] item.delete ok: id=%q recursive=%v purged=%d", tag, a.ItemID, a.Recursive, len(purged))
 
 	outcome = "new"
 
