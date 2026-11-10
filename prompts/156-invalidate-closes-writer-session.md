@@ -33,7 +33,7 @@ designed.
 
 ## Task
 
-1. Decide together with 147 proposal 2, stage 1. The candidate minimal fix:
+1. Land together with [[160-persist-pending-working-set-changes-on-close]] (147 stage 1, approved 2026-11-10). The candidate minimal fix:
    for writer-hosted sessions, `invalidate` drops the handle without
    `repo.close`. The writer keeps the session, and the next Provider adopts
    it (the existing adopt path).

@@ -209,6 +209,8 @@ Notes on the windows:
   cover them, and watch the Provider log for an assertion or crash at the
   finish.
 
+yes. do that.
+
 **5. Persisted change journal: decision proposal (not implemented).**
 
 The header's guarantee makes the journal small: fileproviderd only asks from
@@ -254,6 +256,8 @@ only needs the changes after the last *requested* anchor.
      live count shows how often those happen.
 - Recommendation: stage 1 now, the journal after measuring. The user decides.
 
+stage 1 is good.
+
 **6. L (cold start): confirmed consistent for quiescent state**
 (`session/lifecycle_coldstart_test.go`, 445ca657; the batching test is in the same commit). `item.get` for root,
 its children and a committed file, plus `workingset.anchor`, are identical
@@ -274,6 +278,8 @@ edit, `make vm-health` healthy):
 - The W1b log check is above. `make vm-fixture` ran afterwards.
 
 ### Open
+
+- Filed 2026-11-10: stage 1 → [[160-persist-pending-working-set-changes-on-close]] (W1, W1b, W4); batching experiment → [[161-page-working-set-feed-by-suggested-batch-size]]; stage 2 and W2/W3 measurement → [[162-persisted-working-set-change-journal]].
 
 - When does fileproviderd invalidate an idle Provider on macOS 27? This
   decides how often W1/W1b happen. Count `invalidate for` lines in the
