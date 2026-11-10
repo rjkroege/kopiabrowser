@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/prefetch"
 )
@@ -235,5 +236,45 @@ func TestFetchCommitBetweenItemGetAndReadKeepsVersionAndBytes(t *testing.T) {
 	if after.Version != before.Version || after.Size != before.Size {
 		t.Fatalf("commit changed the item fileproviderd would check: %s/%d -> %s/%d",
 			before.Version, before.Size, after.Version, after.Size)
+	}
+}
+
+// 120 sub-prompt F step 4 (prompts/149): what a commit still does to the
+// content versions fileproviderd holds, now that prompts/050 keeps a
+// committed file's local:<gen>. Against the real repository; logs each
+// kind's version before and after one commit.
+func TestCommitResidualVersionChurn(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "seed", s.rec); err != nil {
+		t.Fatalf("seed snapshot: %v", err)
+	}
+
+	file := createItemForTest(t, m, handle, "root", "churn.txt", "f", writeTemp(t, "bytes"))
+	dir := createItemForTest(t, m, handle, "root", "churn-dir", "d", "")
+
+	link := decodeItem(t, call(t, m, map[string]any{"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "churn-link", "type": "s", "symlinkTarget": "churn.txt"}})).ID
+
+	pkg := createPackageItem(t, m, handle, writeBundle(t, nibFiles)).ID
+
+	before := map[string]Item{}
+	for name, id := range map[string]string{"file": file, "dir": dir, "symlink": link, "package": pkg} {
+		before[name] = getItem(t, m, handle, id)
+	}
+
+	s.doSnapshot("manual")
+
+	for _, name := range []string{"file", "dir", "symlink", "package"} {
+		b := before[name]
+		a := getItem(t, m, handle, b.ID)
+		t.Logf("%-8s %-36s -> %s", name, b.Version, a.Version)
+
+		if name == "file" && a.Version != b.Version {
+			t.Errorf("committed file changed version %q -> %q (prompts/050 regression)", b.Version, a.Version)
+		}
 	}
 }
