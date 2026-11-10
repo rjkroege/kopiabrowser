@@ -100,6 +100,10 @@ type Session struct {
 	// the same store.bbolt twice (prompts/124 writer).
 	stateDir string
 	openKey  string
+	// detachedAt is when the session's Provider let go of it (repo.detach,
+	// prompts/156); zero while a Provider holds it. Guarded by Manager.mu.
+	// reapIdle closes a session detached for idleCloseAfter.
+	detachedAt time.Time
 	// handle is set once the Manager registers the session; events carry it
 	// so the writer routes each one to the Provider that owns the session.
 	handle atomic.Uint64
@@ -312,6 +316,11 @@ type Manager struct {
 	requests   map[string]context.CancelFunc
 	sink     func(eventJSON string)
 
+	// The idle-close reaper (lifecycle.go), started by the first repo.detach.
+	reaperOnce sync.Once
+	stopOnce   sync.Once
+	reaperStop chan struct{}
+
 	dispatchRec  *stats.Recorder
 	dispatchMu   sync.Mutex
 	dispatchLast map[string]time.Time
@@ -329,6 +338,7 @@ func NewManager() *Manager {
 		sessions:     map[uint64]*Session{},
 		byStateDir:   map[string]uint64{},
 		requests:     map[string]context.CancelFunc{},
+		reaperStop:   make(chan struct{}),
 		dispatchRec:  stats.New(),
 		dispatchLast: map[string]time.Time{},
 		dispatchGaps: map[string][]float64{},
@@ -518,6 +528,10 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.opRepoOpen(ctx, req.Args)
 	case "repo.close":
 		return m.opRepoClose(ctx, req.Handle)
+	case "repo.detach":
+		return m.opRepoDetach(req.Handle)
+	case "repo.closeDomain":
+		return m.opRepoCloseDomain(ctx, req.Args)
 	case "snapshot.list":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotList(ctx, req.Args) })
 	case "snapshot.latest":
@@ -703,8 +717,11 @@ func (s *Session) readContent(rec *store.Record, offset int64, buf []byte) int64
 	return int64(n)
 }
 
-// Close closes every open session (process shutdown).
+// Close closes every open session (process shutdown). Each close persists
+// the session's pending working-set changes (prompts/160).
 func (m *Manager) Close() {
+	m.stopOnce.Do(func() { close(m.reaperStop) })
+
 	m.mu.Lock()
 	handles := make([]uint64, 0, len(m.sessions))
 
@@ -758,11 +775,18 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	m.mu.Lock()
 	prevHandle, havePrev := m.byStateDir[a.StateDir]
 	prev := m.sessions[prevHandle]
+
+	// Attach under m.mu, so the idle close (reapIdle) can't take a session
+	// a Provider is adopting (prompts/156).
+	if havePrev && prev != nil && prev.openKey == openKey {
+		prev.detachedAt = time.Time{}
+	}
 	m.mu.Unlock()
 
 	if havePrev && prev != nil {
 		if prev.openKey == openKey {
-			log.Printf("[%s] repo.open: adopting open session %d for %s", tag, prevHandle, a.StateDir)
+			pending := prev.hasPendingChanges()
+			log.Printf("[%s] repo.open: adopting open session %d for %s (pendingChanges=%v)", tag, prevHandle, a.StateDir, pending)
 
 			root, _ := prev.st.Get(store.RootID)
 
@@ -772,6 +796,10 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 				"baseManifest": prev.st.GetMeta("baseManifest"),
 				"readOnly":     prev.readOnly,
 				"capsResync":   prev.capsResyncPending(),
+				// prompts/160: changes the feed still owes fileproviderd,
+				// whose events went to a Provider that has gone. Swift
+				// signals the working set.
+				"pendingChanges": pending,
 			})
 		}
 
@@ -893,6 +921,10 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		s.checkPinnedBacking(ctx)
 	}
 
+	// prompts/160: the working-set changes the previous session owed
+	// fileproviderd when it closed.
+	s.loadPendingChanges()
+
 	// Recover a debounce lost to an earlier shutdown: if the store still holds
 	// un-snapshotted edits, arm the timer so they get captured (design Q7).
 	// Excludes records that have been failing commit ("not found among
@@ -924,6 +956,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		// prompts/135: fileproviderd may hold the other mode's capabilities;
 		// Swift signals the working set, whose feed re-reports every item.
 		"capsResync": s.capsResyncPending(),
+		// prompts/160: Swift signals the working set to deliver them.
+		"pendingChanges": s.hasPendingChanges(),
 	})
 }
 
@@ -1048,7 +1082,13 @@ func (s *Session) close(ctx context.Context) {
 	// Mark this as a graceful close before st.Close() releases the bbolt file
 	// lock, so the next opRepoOpen against this same store can tell a normal
 	// shutdown apart from a crash (metaLastGracefulCloseAt's doc comment).
-	s.st.SetMeta(metaLastGracefulCloseAt, time.Now().UTC().Format(time.RFC3339Nano))
+	// In the same drain batch: the working-set changes still owed to
+	// fileproviderd, including the clean transitions the flush above just
+	// marked (prompts/160). The next open reloads them.
+	s.st.SetMetas(map[string]string{
+		metaLastGracefulCloseAt: time.Now().UTC().Format(time.RFC3339Nano),
+		metaPendingWorkingSet:   s.pendingChangesToPersist(),
+	})
 
 	s.st.Close()      //nolint:errcheck
 	s.repo.Close(ctx) //nolint:errcheck

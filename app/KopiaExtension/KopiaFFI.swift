@@ -349,6 +349,11 @@ public struct RepoOpenResult: Decodable {
     /// fileproviderd may hold the other mode's capabilities for some items
     /// (prompts/135): the working-set feed will re-report them all.
     public let capsResync: Bool?
+    /// The working-set feed owes fileproviderd changes: reloaded from the
+    /// previous session's close, or held by an adopted session whose events
+    /// went to a Provider that has gone (prompts/160). The opener signals
+    /// the working set.
+    public let pendingChanges: Bool?
 }
 
 public struct RepoValidateArgs: Encodable {

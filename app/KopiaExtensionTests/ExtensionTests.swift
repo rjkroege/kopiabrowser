@@ -62,6 +62,90 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNotEqual(first.handle, second.handle)
     }
 
+    /// A KopiaWriter stand-in: runs every call in this process, filling in
+    /// repo.open's connection as KopiaWriter's injectConnection does, and
+    /// records the ops it was sent.
+    private final class InProcessWriter: KopiaTransport {
+        private let lock = NSLock()
+        private var sent: [String] = []
+        var ops: [String] { lock.lock(); defer { lock.unlock() }; return sent }
+
+        func call(_ requestJSON: String) throws -> String {
+            guard var req = try JSONSerialization.jsonObject(with: Data(requestJSON.utf8)) as? [String: Any] else {
+                throw KopiaFFI.FFIError(code: "test", message: "bad request")
+            }
+            let op = req["op"] as? String ?? ""
+            lock.lock(); sent.append(op); lock.unlock()
+
+            if op == "repo.open" {
+                let spec = try XCTUnwrap(RepositoryStore.openSpec())
+                var args = req["args"] as? [String: Any] ?? [:]
+                args["config"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spec.config))
+                args["password"] = spec.password
+                req["args"] = args
+                let d = try JSONSerialization.data(withJSONObject: req)
+                return KopiaFFI.callInProcess(String(decoding: d, as: UTF8.self))
+            }
+            return KopiaFFI.callInProcess(requestJSON)
+        }
+
+        func read(handle: UInt64, itemID: String, offset: Int64, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+            Int(KopiaFFI.readInProcess(handle: handle, itemID: itemID, offset: offset, into: buffer))
+        }
+    }
+
+    /// prompts/156: invalidate() lets go of a KopiaWriter session without
+    /// closing it (repo.detach, no repo.close), and the next Provider adopts
+    /// the still-open session.
+    func testInvalidateDetachesAWriterSessionAndTheNextProviderAdoptsIt() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        let writer = InProcessWriter()
+        KopiaFFI.transport = writer
+        defer { KopiaFFI.transport = nil }
+
+        let ext = Extension(domain: domain)
+        let first = try ext.session()
+        XCTAssertTrue(first.viaWriter)
+
+        ext.invalidate()
+        XCTAssertTrue(writer.ops.contains("repo.detach"), "ops: \(writer.ops)")
+        XCTAssertFalse(writer.ops.contains("repo.close"), "invalidate closed the writer session; ops: \(writer.ops)")
+
+        let next = Extension(domain: domain)
+        let second = try next.session()
+        XCTAssertEqual(second.handle, first.handle, "the next Provider should adopt the open session")
+
+        second.close() // as domain removal does (repo.closeDomain)
+    }
+
+    /// prompts/160: an edit committed by the close-time flush is reported
+    /// after the reopen. The open reply says pendingChanges, and the first
+    /// working-set feed carries the item, now clean.
+    func testCloseFlushCommitIsReportedAfterReopen() throws {
+        let domain = try TestDomainHarness.makePrivateSourceDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("v1".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let s1 = try DomainSession.open(domain: domain)
+        let created = try s1.createItem(.init(parentID: "root", name: "swifttest-160-\(UUID().uuidString).txt",
+                                              type: "f", contentPath: scratch.path, modTime: Date()))
+        XCTAssertEqual(created.dirty, true)
+        s1.close() // the close-time flush commits it
+
+        let s2 = try DomainSession.open(domain: domain)
+        defer { s2.close() }
+        XCTAssertTrue(s2.pendingChanges, "reopen after a close with a pending clean transition")
+
+        let ch = try s2.workingSetChanges(batchSize: 200)
+        let item = try XCTUnwrap(ch.added?.first { $0.id == created.id }, "feed after reopen lacks \(created.id)")
+        XCTAssertEqual(item.dirty ?? false, false)
+    }
+
     // MARK: item(for:)
 
     func testItemForTrashContainerReturnsNoSuchItemWithoutTouchingFFI() throws {

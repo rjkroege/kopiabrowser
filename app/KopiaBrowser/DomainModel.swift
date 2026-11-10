@@ -528,9 +528,11 @@ final class DomainModel: ObservableObject {
         statusMessage = "switch cancelled — current repository unchanged"
     }
 
-    /// Remove `configs` one at a time, then run `completion`. Removal triggers
-    /// the extension's `invalidate → session.close → debounce flushAndClose`,
-    /// which snapshots pending edits before the domain disappears.
+    /// Remove `configs` one at a time, then run `completion`. After each
+    /// removal the writer closes the domain's session (`repo.closeDomain` →
+    /// `debounce flushAndClose`), which snapshots pending edits into the
+    /// outgoing repository before the next domain goes (prompts/156: the
+    /// extension's invalidate no longer closes a writer session).
     private func removeDomains(_ configs: [DomainConfig], completion: @escaping () -> Void) {
         var remaining = configs
 
@@ -556,8 +558,7 @@ final class DomainModel: ObservableObject {
                     }
                     self.domains.removeAll { $0.id == cfg.id }
                     DomainConfig.saveAll(self.domains)
-                    Shared.removeStateDir(for: cfg.id)
-                    step()
+                    WriterAgent.closeSessionThenRemoveState(for: [cfg.id]) { step() }
                 }
             }
         }
@@ -762,7 +763,9 @@ final class DomainModel: ObservableObject {
 
                 self.domains.removeAll { $0.id == config.id }
                 DomainConfig.saveAll(self.domains)
-                Shared.removeStateDir(for: config.id)
+                // prompts/156: the writer's session outlives the Provider;
+                // close it (flushing pending edits) before the state goes.
+                WriterAgent.closeSessionThenRemoveState(for: [config.id])
                 self.statusMessage = "domain \(config.displayName) removed"
             }
         }

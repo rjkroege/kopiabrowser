@@ -303,7 +303,17 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         extLog.info("session opened, handle \(s.handle) via \(s.viaWriter ? "KopiaWriter" : (s.isReadOnly ? "in-process (read-only)" : "in-process"), privacy: .public)\(s.isForcedReadOnly ? "; retrying the writer every \(Int(Self.writerRetryInterval)) s" : "", privacy: .public)")
         cachedSession = s
         Self.noteSession(s, opened: true)
-        if s.capsResync { noteModeChanged(s) }
+        if s.capsResync {
+            noteModeChanged(s)
+        } else if s.pendingChanges {
+            // prompts/160: changes from before this Provider (persisted at the
+            // last close, or held by the adopted writer session). The feed
+            // delivers them once fileproviderd asks.
+            extLog.info("session has pending working-set changes for \(self.domain.identifier.rawValue, privacy: .public); signalling the working set")
+            NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { error in
+                if let error { extLog.error("signal working set: \(error.localizedDescription, privacy: .public)") }
+            }
+        }
 
         // A pinned-manifest domain's view never changes (prompts/054), so the
         // external-change poll timer has nothing to ever detect — skip it
@@ -342,8 +352,15 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         extLog.info("invalidate for \(self.domain.identifier.rawValue, privacy: .public)")
         pollTimer?.cancel()
         pollTimer = nil
-        if let s = cachedSession { Self.noteSession(s, opened: false) }
-        cachedSession?.close()
+        if let s = cachedSession {
+            Self.noteSession(s, opened: false)
+            // prompts/156: a KopiaWriter session outlives this Provider. Detach
+            // it (no flush, no upload wait under sessionLock); the next
+            // Provider adopts it. An in-process session closes, which persists
+            // its pending working-set changes for the next open (prompts/160).
+            extLog.info("invalidate: \(s.viaWriter ? "detaching" : "closing", privacy: .public) session \(s.handle)")
+            s.release()
+        }
         cachedSession = nil
     }
 

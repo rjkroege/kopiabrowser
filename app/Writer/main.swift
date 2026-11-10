@@ -10,10 +10,16 @@
 // repository record from the Keychain itself and injects it into repo.open,
 // so the secret never crosses XPC.
 //
-// Sessions outlive their Provider: when a Provider exits, its sessions stay
-// open (uploads keep going) and the next repo.open of the same domain adopts
-// them (gokopiafp/session Manager.byStateDir). On SIGTERM (unregister,
-// logout) every session is closed, which flushes pending edits.
+// Sessions outlive their Provider (prompts/156): a Provider's invalidate()
+// sends repo.detach, and a Provider that dies without one is detached when
+// its connection goes. The session stays open (uploads keep going) and the
+// next repo.open of the same domain adopts it (gokopiafp/session
+// Manager.byStateDir). A session closes on domain removal (the app sends
+// repo.closeDomain), on a reconfigured open, after 30 min with no Provider
+// and nothing to commit (Go's idle close), and on SIGTERM (unregister,
+// logout), which flushes pending edits. Every close persists the
+// working-set changes still owed to fileproviderd; the next open reloads
+// them (prompts/160).
 
 import Foundation
 import KopiaExtension
@@ -45,11 +51,20 @@ final class Peers {
         lock.lock(); conns[ObjectIdentifier(c)] = c; lock.unlock()
     }
 
-    func remove(_ c: xpc_connection_t) {
+    /// Forget a gone peer; returns the open sessions it held, which the
+    /// caller detaches.
+    func remove(_ c: xpc_connection_t) -> [UInt64] {
         lock.lock()
+        defer { lock.unlock() }
         conns[ObjectIdentifier(c)] = nil
+        let held = owner.filter { $0.value === c }.map(\.key)
         owner = owner.filter { $0.value !== c }
-        lock.unlock()
+        return held
+    }
+
+    /// The Provider let go of the session; it stays open.
+    func detached(_ handle: UInt64) {
+        lock.lock(); owner[handle] = nil; lock.unlock()
     }
 
     func own(_ handle: UInt64, by c: xpc_connection_t) {
@@ -133,6 +148,18 @@ func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
         peers.closed(h.uint64Value)
     }
 
+    if req?["op"] as? String == "repo.detach", let h = req?["handle"] as? NSNumber {
+        peers.detached(h.uint64Value)
+        wlog.info("repo.detach handle \(h.uint64Value) from pid \(xpc_connection_get_pid(peer)); session stays open")
+    }
+
+    if req?["op"] as? String == "repo.closeDomain",
+       let r = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
+       let h = (r["result"] as? [String: Any])?["handle"] as? NSNumber {
+        peers.closed(h.uint64Value)
+        wlog.info("repo.closeDomain closed handle \(h.uint64Value) for pid \(xpc_connection_get_pid(peer))")
+    }
+
     if req?["op"] as? String == "repo.open",
        let r = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
        let h = (r["result"] as? [String: Any])?["handle"] as? NSNumber {
@@ -196,7 +223,15 @@ xpc_connection_set_event_handler(listener) { peer in
     xpc_connection_set_event_handler(peer) { msg in
         if xpc_get_type(msg) == XPC_TYPE_ERROR {
             wlog.info("peer pid \(pid): \(String(cString: xpc_copy_description(msg)), privacy: .public)")
-            if msg === XPC_ERROR_CONNECTION_INVALID { peers.remove(peer) }
+            if msg === XPC_ERROR_CONNECTION_INVALID {
+                // A Provider that exited without invalidate (or whose
+                // repo.detach didn't arrive): detach its sessions so the
+                // idle close applies to them (prompts/156).
+                for h in peers.remove(peer) {
+                    _ = KopiaFFI.callInProcess(#"{"op":"repo.detach","handle":\#(h)}"#)
+                    wlog.info("peer pid \(pid) gone: detached handle \(h)")
+                }
+            }
             return
         }
         guard xpc_get_type(msg) == XPC_TYPE_DICTIONARY else { return }

@@ -2,12 +2,13 @@ package session
 
 // prompts/147 (120 sub-prompt E, invariant I5): every change the session
 // marks for the working-set feed must reach fileproviderd exactly once. The
-// pending sets (itemUpd, itemDel) live only in the Session's memory and are
+// pending sets (itemUpd, itemDel) live in the Session's memory and are
 // cleared when workingset.changes reads them, so each TestFeedLoss test below
-// names one window where a marked change is never delivered. Each asserts
-// the gap as it is today (marked ≠ delivered) and logs the lost IDs. A
-// persisted change journal (147 Findings, decision proposal) would flip each
-// assertion to marked == delivered.
+// names one window where a marked change could be lost. Windows 1, 1b and 4
+// are closed by prompts/160 (a graceful close persists the pending sets, the
+// next open reloads them and says so in its reply) and assert delivery.
+// Windows 2 and 3 (a lost reply, a crash) still assert the gap and log the
+// lost IDs; prompts/162 measures them.
 //
 // The tests run on the in-memory fakeRepo, with the session's store in a
 // fixed directory so it can be closed and reopened the way a stateDir is
@@ -72,6 +73,7 @@ func fakeSessionAt(t *testing.T, m *Manager, fake *fakeRepo, source, dir string,
 	s.emit = m.emit
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+	s.loadPendingChanges() // as opRepoOpen does (prompts/160)
 
 	m.mu.Lock()
 	m.next++
@@ -156,11 +158,12 @@ func missing(marked []string, got map[string]bool) []string {
 	return out
 }
 
-// Window 1: KopiaWriter restart or redeploy, and Extension.invalidate().
-// Both end in repo.close (main.swift's SIGTERM handler closes every session;
-// invalidate closes the Provider's own, in the writer too). A commit's clean
-// transition marked before the close is gone after the reopen: fileproviderd
-// keeps the "waiting to upload" state it was last told.
+// Window 1: KopiaWriter restart or redeploy (main.swift's SIGTERM handler
+// closes every session), a domain reload, or the writer's idle close. A
+// commit's clean transition marked before the close must reach the next
+// session's feed, or fileproviderd keeps the "waiting to upload" state it was
+// last told. Closed by prompts/160. Extension.invalidate() no longer closes
+// a writer session at all (prompts/156).
 func TestFeedLossRepoCloseDropsMarkedCleanTransition(t *testing.T) {
 	m := NewManager()
 	fake, source := seedFake(t)
@@ -181,17 +184,14 @@ func TestFeedLossRepoCloseDropsMarkedCleanTransition(t *testing.T) {
 		t.Fatalf("setup: %s still dirty after the commit", id)
 	}
 
-	gap := missing(marked, got)
-	if len(gap) == 0 {
-		t.Fatal("the clean transition survived repo.close; the gap is closed, flip this test to marked == delivered")
+	if gap := missing(marked, got); len(gap) != 0 {
+		t.Fatalf("lost across repo.close: %v (fileproviderd keeps isUploaded=false)", gap)
 	}
-
-	t.Logf("lost across repo.close: %v (fileproviderd keeps isUploaded=false)", gap)
 }
 
 // Window 1b: the close-time flush. Session.close commits pending edits
 // (flushAndClose), which marks their clean transition, and then the session
-// is gone. No reply can ever carry it.
+// is gone. The next session's feed must carry it (prompts/160).
 func TestFeedLossCloseFlushCommitIsNeverReported(t *testing.T) {
 	m := NewManager()
 	fake, source := seedFake(t)
@@ -208,12 +208,9 @@ func TestFeedLossCloseFlushCommitIsNeverReported(t *testing.T) {
 		t.Fatalf("setup: the close-time flush didn't commit %s", id)
 	}
 
-	gap := missing([]string{id}, delivered(feed(t, s2)))
-	if len(gap) == 0 {
-		t.Fatal("the close-time flush's clean transition was reported; flip this test")
+	if gap := missing([]string{id}, delivered(feed(t, s2))); len(gap) != 0 {
+		t.Fatalf("committed by the close-time flush, never reported: %v", gap)
 	}
-
-	t.Logf("committed by the close-time flush, never reported: %v", gap)
 }
 
 // Window 2: drain before finish. workingset.changes clears the sets when it
@@ -298,10 +295,10 @@ func TestFeedLossReadOnlyAppexRebaseDeletionAcrossCrash(t *testing.T) {
 
 // Window 4: KopiaWriter drops events for a Provider that has gone away
 // (main.swift Peers.deliver), and the Provider that comes back adopts the
-// session without signalling the working set unless capsResync is set
-// (Extension.swift session()). The marks are still in the writer's memory,
-// but nothing tells fileproviderd to ask: the adopt reply carries no hint.
-// This needs the real fixture: adoption is keyed by stateDir in repo.open.
+// session. The marks are still in the writer's memory; the adopt reply must
+// say so (pendingChanges, prompts/160) so the Provider signals the working
+// set. This needs the real fixture: adoption is keyed by stateDir in
+// repo.open.
 func TestFeedLossAdoptGivesNoSignalForPendingChanges(t *testing.T) {
 	m := NewManager()
 	t.Cleanup(m.Close)
@@ -327,8 +324,8 @@ func TestFeedLossAdoptGivesNoSignalForPendingChanges(t *testing.T) {
 	})
 
 	var adopted struct {
-		Handle     uint64 `json:"handle"`
-		CapsResync bool   `json:"capsResync"`
+		Handle         uint64 `json:"handle"`
+		PendingChanges bool   `json:"pendingChanges"`
 	}
 	if err := json.Unmarshal(res, &adopted); err != nil {
 		t.Fatal(err)
@@ -346,9 +343,7 @@ func TestFeedLossAdoptGivesNoSignalForPendingChanges(t *testing.T) {
 		t.Fatalf("setup: %s not pending in the writer", id)
 	}
 
-	if adopted.CapsResync {
-		t.Fatal("capsResync set: the Provider would signal; flip this test")
+	if !adopted.PendingChanges {
+		t.Fatalf("adopted session %d holds pending %s, and the reply gives the Provider no reason to signal the working set", h, id)
 	}
-
-	t.Logf("adopted session %d holds pending %s, and the reply gives the Provider no reason to signal the working set", h, id)
 }
