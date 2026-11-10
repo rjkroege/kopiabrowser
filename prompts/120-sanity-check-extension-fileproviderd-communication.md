@@ -1009,8 +1009,28 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
       awaiting the user).
   - Everything else agreed on every leg. `dump`: no stream reset, 0
     errors.
-  - **The host debugexercise run has not been done** and needs the user's
-    go-ahead.
+  - **Host debugexercise run (2026-11-10, user's go-ahead, Release
+    000f948e):** `fp120-20261110-170923`, output in
+    `build/fp120/fp120-20261110-170923/`. fpaudit: **316 agree, 7
+    known-limit, 7 MISMATCH**, the same as the guest dry run and with the
+    same causes: swapA/swapB size, pending and error (158; i54 throttled
+    with `filenameCollision`, -1001), tagged.txt tag (159), xattr.txt
+    `kMDItemWhereFroms` (the Q5 proposal). fpstate whole-domain check:
+    store/FP/FS/disk all 0, apart from 3 `dir-version` (info). `dump`:
+    stream reset no, errors 0. FPCK found only the guest's kinds:
+    `different_creation_date` ×14 (across both fp120 folders),
+    symlink `different_document_size` ×2, hard link ×2, throttled i54.
+    `evict.txt` was not yet dataless right after `evictUbiquitousItem`
+    (asynchronous, as on the guest).
+    - The first attempt, `fp120-20261110-170810`, stopped after its first
+      Snapshot Now: the Release app writes no hook result file, and the
+      script's fallback to the app log needed `--info`. That's fixed in
+      `tools/fp120-scenario.sh`. The partial folder is left in place.
+    - Snapshots this run created in `rjkroege@adaskin:/a`, for the user to
+      clean up along with both `debugexercise/fp120-*` folders:
+      `faacc5af36b63e17a67064de029bb093`, `1d5f723bc7eb8627f12f9ecd1ac3114d`,
+      `bb6a50d72bf85c3f7cce007030cb1edb`, `af746d6b842920f856fa5f460a06733c`
+      (a debounced commit), `1dbf85afdba117d1247ded07e2624348`.
 - **§10 gate on the merged branch (673f28b4 build, 2026-11-09):**
   `make test` PASS; vm-deploy and vm-health healthy; `vm-test-swift
   ARGS=--fixture` PASS (ext 190 tests with 1 skipped and 0 failures, app 91

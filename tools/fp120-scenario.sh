@@ -87,6 +87,8 @@ hook() {
   rm -f "$res"
   pkill -TERM -f 'KopiaBrowser\.app/Contents/MacOS/KopiaBrowser' 2>/dev/null || true
   for i in $(seq 20); do pgrep -f 'KopiaBrowser\.app/Contents/MacOS/KopiaBrowser' >/dev/null || break; sleep 0.5; done
+  local start line
+  start=$(date '+%Y-%m-%d %H:%M:%S')
   open -n "$APP" --args "--$name" "$target"
   for i in $(seq 240); do
     if [ -s "$res" ]; then
@@ -94,9 +96,26 @@ hook() {
       grep -q '^ok' "$res"
       return
     fi
+    # A Release app writes no result file; its result line ("<name>: ok …")
+    # is in the unified log (public, info level: needs --info), so read it
+    # from there every 5 s. The last ndjson line is a {"count":…} summary.
+    if [ $((i % 5)) -eq 0 ]; then
+      line=$(/usr/bin/log show --info --start "$start" --style ndjson \
+        --predicate "subsystem == \"org.liqui.kopiabrowser\" AND category == \"app\" AND eventMessage BEGINSWITH \"$name: \"" 2>/dev/null |
+        /usr/bin/python3 -c 'import json,sys
+p=sys.argv[1]+": "
+for l in sys.stdin:
+    try: m=json.loads(l).get("eventMessage","")
+    except Exception: continue
+    if m.startswith(p): print(m[len(p):]); break' "$name" 2>/dev/null) || line=
+      if [ -n "$line" ]; then
+        echo "$line"
+        case $line in ok*) return 0 ;; *) return 1 ;; esac
+      fi
+    fi
     sleep 1
   done
-  echo "error: no $res after 240 s (a Release build writes no result file; see the app log)"
+  echo "error: no result for $name after 240 s (no $res, nothing in the app log)"
   return 1
 }
 
