@@ -143,6 +143,36 @@ func createPackageItem(t *testing.T, m *Manager, handle uint64, bundle string) I
 	}))
 }
 
+// TestPackageEnumerateListsNothing: fileproviderd knows a package as one item
+// and may open an enumerator on it as a document (prompts/150). Listing it,
+// or a directory inside it, must not hand fileproviderd the package's
+// descendants (120 I2).
+func TestPackageEnumerateListsNothing(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s, _ := m.session(handle)
+
+	pkg := createPackageItem(t, m, handle, writeBundle(t, nibFiles))
+
+	var inner string
+
+	for _, kid := range s.st.ChildrenOf(pkg.ID) {
+		if kid.Name == "Resources" {
+			inner = kid.ID
+		}
+	}
+
+	if inner == "" {
+		t.Fatal("package has no Resources directory — fixture assumption broken")
+	}
+
+	for _, id := range []string{pkg.ID, inner} {
+		if items := enumerateList(t, m, handle, id); items == nil || len(items) != 0 {
+			t.Errorf("dir.enumerate %s = %+v, want an empty items list", id, items)
+		}
+	}
+}
+
 func materialize(t *testing.T, m *Manager, handle uint64, itemID string) map[string]string {
 	t.Helper()
 

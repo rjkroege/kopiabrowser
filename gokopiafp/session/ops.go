@@ -740,8 +740,21 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 		return errResponse(CodeNotFound, "no item %q", a.ItemID)
 	}
 
-	if rec.Type != string(snapshot.EntryTypeDirectory) {
-		return errResponse(CodeInvalidRequest, "item %q is not a directory", a.ItemID)
+	// A document has no children (prompts/150, 120 B step 3). fileproviderd
+	// opens enumerators on documents too: "This is also used to subscribe to
+	// live updates for a single document" (NSFileProviderReplicatedExtension.h,
+	// enumeratorForContainerItemIdentifier). A package is one document to it
+	// (design.md §5.2), so it and anything inside it list nothing as well. The
+	// header has no error for this case: noSuchItem deletes the item from
+	// disk, notAuthenticated/serverUnreachable show an error and back off, and
+	// any other error is retried. The old invalid-request became
+	// .serverUnreachable in Swift.
+	if rec.Type != string(snapshot.EntryTypeDirectory) || rec.PackageType != "" {
+		return okResponse(map[string]any{"items": []Item{}})
+	}
+
+	if _, inside := s.packageRootOf(a.ItemID); inside {
+		return okResponse(map[string]any{"items": []Item{}})
 	}
 
 	byName := map[string]Item{}

@@ -323,11 +323,22 @@ func TestOpDirEnumerateErrors(t *testing.T) {
 		"args": map[string]any{"itemID": "no-such-item"},
 	}, CodeNotFound)
 
-	// A file is not a directory.
-	callExpectError(t, m, map[string]any{
-		"op": "dir.enumerate", "handle": handle,
-		"args": map[string]any{"itemID": root["README.txt"].ID},
-	}, CodeInvalidRequest)
+	// A file or a symlink is a document, which fileproviderd may also open an
+	// enumerator on (prompts/150): it lists nothing, and is no error.
+	for _, name := range []string{"README.txt", "link-to-readme"} {
+		var out struct {
+			Items []Item `json:"items"`
+		}
+
+		mustUnmarshal(t, call(t, m, map[string]any{
+			"op": "dir.enumerate", "handle": handle,
+			"args": map[string]any{"itemID": root[name].ID},
+		}), &out)
+
+		if out.Items == nil || len(out.Items) != 0 {
+			t.Errorf("dir.enumerate %s = %+v, want an empty items list", name, out.Items)
+		}
+	}
 
 	// A tombstoned item is gone as far as dir.enumerate is concerned.
 	call(t, m, map[string]any{
