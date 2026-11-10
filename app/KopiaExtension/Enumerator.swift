@@ -140,7 +140,7 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
         // it's logged at .error, which the log store keeps longer than .info
         // (.info lines survived less than a day there), to notice one. The answer stays "no changes". Don't answer .syncAnchorExpired
         // here without a backoff: fileproviderd retries it at once (prompts/144).
-        extLog.error("dir.enumerateChanges called container=\(self.container.rawValue, privacy: .public) anchorBytes=\(anchor.count) (unexpected; answering no changes, prompts/150)")
+        extLog.error("dir.enumerateChanges called container=\(self.container.rawValue, privacy: .public) anchorBytes=\(anchor.rawValue.count) (unexpected; answering no changes, prompts/150)")
         observer.finishEnumeratingChanges(upTo: anchor, moreComing: false)
     }
 }
