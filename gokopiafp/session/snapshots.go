@@ -308,7 +308,6 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 
 	s.markItemsChanged(append(append([]string(nil), res.Updated...), res.Added...)...)
 	s.markItemsRemoved(res.Removed...)
-	s.markContainersTouched(res.TouchedContainers...)
 
 	for _, id := range res.Conflicts {
 		s.emit("conflict.detected", map[string]any{
@@ -334,7 +333,7 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 
 // The working-set change feed carries mutable-top item churn to Finder:
 // upload-state transitions (dirty→uploading→clean, clearing the "waiting to
-// upload" badge) and rebaseToLatest's additions/removals/touched containers
+// upload" badge) and rebaseToLatest's additions and removals
 // (design Q3's external-change fast-forward, prompts/044). It used to also
 // carry `.snapshots` folder adds/removes; that half is gone with `.snapshots`
 // itself (prompts/054). The anchor is a session-local generation counter,
@@ -381,12 +380,6 @@ type WorkingSetChanges struct {
 	Added   []Item   `json:"added"`
 	Removed []string `json:"removed"`
 	Anchor  string   `json:"anchor"`
-	// TouchedContainers holds IDs of live-tree directories whose listing
-	// changed via rebaseToLatest since the last feed (child added, removed, or
-	// updated by another kopia client). Swift signalEnumerator's each one so
-	// FileProvider re-lists it — the fix for
-	// prompts/044-rebase-does-not-signal-live-enumerator.md.
-	TouchedContainers []string `json:"touchedContainers"`
 	// More asks Swift to pass moreComing: a capability re-report
 	// (prompts/135, capsresync.go) has more batches.
 	More bool `json:"more,omitempty"`
@@ -395,7 +388,8 @@ type WorkingSetChanges struct {
 // workingSetChanges fast-forwards the mutable top onto the source's latest
 // snapshot (a no-op for a pinned session), then drains and reports whatever
 // item churn accumulated: upload-state transitions and rebase-driven
-// additions/removals/touched containers.
+// additions and removals. Each change is reported as its item, with its
+// parent; fileproviderd updates the parent from that (prompts/147).
 func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, error) {
 	return s.workingSetChangesBatch(ctx, 0)
 }
@@ -443,25 +437,13 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 
 	out.Removed = s.drainItemRemovals()
 
-	for _, id := range s.drainContainersTouched() {
-		if rec, ok := s.st.Get(id); ok && rec.PackageType != "" {
-			continue
-		}
-
-		if _, ok := s.packageRootOf(id); ok {
-			continue
-		}
-
-		out.TouchedContainers = append(out.TouchedContainers, id)
-	}
-
 	// prompts/135: after a mode change, re-report every item so
 	// fileproviderd drops the old mode's capabilities.
 	resync, more := s.capsResyncNext(ctx, reported, batch)
 	out.Added = append(out.Added, resync...)
 	out.More = more
 
-	if len(out.Added) > 0 || len(out.Removed) > 0 || len(out.TouchedContainers) > 0 {
+	if len(out.Added) > 0 || len(out.Removed) > 0 {
 		out.Anchor = s.bumpChangeAnchor()
 	} else {
 		out.Anchor = s.currentChangeAnchor()

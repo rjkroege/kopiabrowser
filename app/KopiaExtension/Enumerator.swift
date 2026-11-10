@@ -143,8 +143,8 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
 
 /// The working set is the push channel for mutable-top item churn: upload-state
 /// transitions (dirty→uploading→clean, clearing the "waiting to upload" badge)
-/// and rebaseToLatest's external-change fast-forward (design Q3, adds/removes/
-/// touched containers). Before prompts/054 it also carried the `.snapshots`
+/// and rebaseToLatest's external-change fast-forward (design Q3, adds and
+/// removes). Before prompts/054 it also carried the `.snapshots`
 /// manifest-set folder listing; that half is gone along with `.snapshots`
 /// itself. Signaling this enumerator (app Refresh, custom action, 15-min
 /// timer) is what drives Finder to pick up externally-made changes.
@@ -205,23 +205,13 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 WorkingSetAnchorWatermark.handOut(changes.anchor, domain: self.ext.domain.identifier.rawValue)
                 observer.finishEnumeratingChanges(
                     upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: changes.more ?? false)
-
-                // Externally-added/removed/updated content lands in store.bbolt via
-                // rebaseToLatest above, but FileProvider only re-lists a container
-                // once told to: signal each directory whose listing changed so it
-                // actually shows up live, not just after a restart
-                // (prompts/044-rebase-does-not-signal-live-enumerator.md).
-                if let touched = changes.touchedContainers, !touched.isEmpty {
-                    extLog.info("workingSet.changes: signaling \(touched.count) touched container(s)")
-                    for id in touched {
-                        NSFileProviderManager(for: self.ext.domain)?
-                            .signalEnumerator(for: DomainSession.fpID(id)) { error in
-                                if let error {
-                                    extLog.error("signal container \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                                }
-                            }
-                    }
-                }
+                // No per-container signalEnumerator for rebase changes (044
+                // had one): NSFileProviderManager.h, "When using
+                // NSFileProviderReplicatedExtension, only call this method with
+                // NSFileProviderWorkingSetContainerItemIdentifier. Other
+                // container identifiers are ignored." The didUpdate above
+                // carries each changed item with its parent, which is what
+                // made 044's live check pass (prompts/147).
             } catch {
                 extLog.error("workingSet.enumerateChanges failed: \(error.localizedDescription, privacy: .public)")
                 observer.finishEnumeratingWithError(Extension.mapError(error))

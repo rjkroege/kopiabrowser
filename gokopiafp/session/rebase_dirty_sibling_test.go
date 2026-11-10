@@ -84,9 +84,11 @@ func TestExternalAdditionSurvivesLocalDirtySiblingInSameDirectory(t *testing.T) 
 	createItemForTest(t, m, handleB, bPeople.ID, "alice.txt", "f", writeTemp(t, "external"))
 	call(t, m, map[string]any{"op": "snapshot.create", "handle": handleB, "args": map[string]any{"trigger": "external"}})
 
-	// A polls/rebases while mynote.txt is still dirty and unsnapshotted.
-	if err := sA.rebaseToLatest(ctx); err != nil {
-		t.Fatalf("rebaseToLatest: %v", err)
+	// A's working-set feed rebases while mynote.txt is still dirty and
+	// unsnapshotted.
+	ch, err := sA.workingSetChanges(ctx)
+	if err != nil {
+		t.Fatalf("workingSetChanges: %v", err)
 	}
 
 	// The external addition must still be picked up despite the dirty sibling.
@@ -103,16 +105,19 @@ func TestExternalAdditionSurvivesLocalDirtySiblingInSameDirectory(t *testing.T) 
 		t.Error("local dirty edit (mynote.txt) should still be dirty/unsnapshotted after rebase")
 	}
 
-	// And the container-signal fix (issue 044) must have fired for _people
-	// too, not just for directories with no dirty children — otherwise
-	// store.bbolt would be correct but Finder would never be told to re-list.
+	// And the feed must carry the addition, with _people as its parent
+	// (prompts/147: fileproviderd updates _people from it; 044's container
+	// signal is gone) — otherwise store.bbolt would be correct but Finder
+	// would never see alice.txt.
+	aliceID, _ := sA.st.ChildID(peopleID, "alice.txt")
+
 	found := false
-	for _, id := range sA.drainContainersTouched() {
-		if id == peopleID {
+	for _, it := range ch.Added {
+		if it.ID == aliceID && it.Parent == peopleID {
 			found = true
 		}
 	}
 	if !found {
-		t.Error("_people missing from TouchedContainers despite a genuine external addition, merely because a sibling was locally dirty")
+		t.Errorf("alice.txt (%s) under _people missing from the feed despite a genuine external addition, merely because a sibling was locally dirty; added = %+v", aliceID, ch.Added)
 	}
 }

@@ -13,7 +13,6 @@ package gokopiafp
 
 import (
 	"context"
-	"sort"
 	"time"
 
 	"github.com/pkg/errors"
@@ -107,13 +106,6 @@ type RebaseResult struct {
 	Added     []string // newly registered external items (→ didUpdate)
 	Removed   []string // items that vanished upstream (→ didDeleteItems)
 	Conflicts []string // dirty items whose path also changed upstream (LWW: kept local)
-	// TouchedContainers holds the IDs of directories whose own listing changed
-	// (a child was added, removed, or updated) — the set FileProvider's
-	// per-container enumerator must be signalEnumerator'd for, or externally
-	// added content stays invisible in the live Finder view even though
-	// store.bbolt is correct (prompts/044-rebase-does-not-signal-live-enumerator.md).
-	// Deduplicated and sorted.
-	TouchedContainers []string
 }
 
 // Rebase advances st's mutable top onto newRoot (the source's latest snapshot
@@ -163,30 +155,7 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 	st.SetMeta("baseManifest", newManifestID)
 	st.SetBaseManifestTime(newManifestTime)
 
-	res.TouchedContainers = dedupeSorted(res.TouchedContainers)
-
 	return res, nil
-}
-
-// dedupeSorted returns ids deduplicated and sorted; nil if empty.
-func dedupeSorted(ids []string) []string {
-	if len(ids) == 0 {
-		return nil
-	}
-
-	seen := make(map[string]bool, len(ids))
-
-	out := ids[:0]
-	for _, id := range ids {
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-
-	sort.Strings(out)
-
-	return out
 }
 
 // rebaseDir reconciles the registered children of dirID against the new
@@ -227,7 +196,6 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 					res.Conflicts = append(res.Conflicts, rec.ID)
 				} else {
 					forgetSubtree(st, rec.ID, res)
-					res.TouchedContainers = append(res.TouchedContainers, dirID)
 				}
 			}
 
@@ -259,7 +227,6 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 			}
 
 			res.Added = append(res.Added, id)
-			res.TouchedContainers = append(res.TouchedContainers, dirID)
 
 			continue
 		}
@@ -321,7 +288,6 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		}
 
 		res.Updated = append(res.Updated, rec.ID)
-		res.TouchedContainers = append(res.TouchedContainers, dirID)
 	}
 
 	// New external children not registered — unless a locally-deleted-and-
@@ -358,7 +324,6 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		}
 
 		res.Added = append(res.Added, id)
-		res.TouchedContainers = append(res.TouchedContainers, dirID)
 		// Do not recurse: an unregistered subtree faults fresh from its parent's
 		// (now-updated) base when the user first enumerates it.
 	}
