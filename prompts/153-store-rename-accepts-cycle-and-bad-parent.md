@@ -1,11 +1,11 @@
 ---
 id: 153
 title: "Store.Rename accepts a move under the item's own descendant, a tombstone or a file as the new parent, and the subtree drops out of the tree and the next snapshot"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, modifyItem, store, rename, tree-shape, 120]
 ---
 

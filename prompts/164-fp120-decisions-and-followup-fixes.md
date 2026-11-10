@@ -376,6 +376,19 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   taken: "nothing pending" for the 30-min idle close = no uncommitted edits and
   no upload; unreported working-set changes don't block it (160 saves them).
   Note for E: a request racing `repo.closeDomain` still gets `bad-handle`.
+- **Group C (153+158)** merged **4d537cd7** (branch 0d3ab43b, b8bdb555).
+  Guest: vm-test-swift ext 193/1/0, app 91/0; fp120: swap rows gone, 2
+  MISMATCH left (159 tag, xattr Q5), nothing pending; actionaudit 0
+  unexplained/0 mismatch, 16 known MISSING + 1 → new bug **166**. `make test`
+  on main PASS. Accepted interpretations: a move into a deleted directory
+  answers `refused` (not `not-found`, which would delete the disk copy, cf.
+  152); a parked item whose rename never comes goes into that same commit.
+- **New bug 165** (found by group B, pre-existing): commit after a rebase
+  onto another client's snapshot fails "object not found" (upload handle not
+  refreshed for a whole-kTLD domain). Fix on group B's branch (0b48623d).
+- **New bug 166** (found by group C): a content edit racing BuildOverlay's
+  freeze puts an error entry in that snapshot. Backlog; not in a group yet.
+- **Group E (152)** started from 2862742f.
 
 ## Notes
 

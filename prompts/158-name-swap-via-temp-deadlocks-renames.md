@@ -1,11 +1,11 @@
 ---
 id: 158
 title: "Swapping two names through a temp name deadlocks: fileproviderd coalesces it into a rename onto a name still held, we answer filenameCollision, and it retries forever while the store keeps the old names"
-status: backlog
+status: done
 priority: high
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, modifyItem, rename, filenameCollision, error-mapping, 120]
 ---
 
