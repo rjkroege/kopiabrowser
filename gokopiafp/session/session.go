@@ -179,6 +179,15 @@ type Session struct {
 	// correctness-sensitive value.
 	muGitCache       sync.Mutex
 	gitAncestorCache map[string]bool
+
+	// muPackage orders a package's tree replacement (item.modify with
+	// contents, replacePackageContents: write) against its materialization
+	// (package.materialize: read). Replacement clears the children, imports
+	// the bundle, and bumps the generation last, so a materialize running in
+	// between returned a partial tree under the old pkg:<generation>
+	// (prompts/149). One lock for every package of the session: packages are
+	// rare and replacing one is quick.
+	muPackage sync.RWMutex
 }
 
 // snapshotContext returns the session-scoped snapshot context, falling back to
