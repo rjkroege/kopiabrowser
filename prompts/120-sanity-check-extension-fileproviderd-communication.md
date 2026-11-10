@@ -973,5 +973,25 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
     (stage 1 persists pending sets on close and has open/adopt carry
     `pendingChanges`; stage 2 is a gen-keyed journal, with a full paged
     re-report instead of `.syncAnchorExpired`).
+- **149 merged, sub-prompts F/G:**
+  - F1 (item-before-bytes race): **confirmed and fixed**. Three shapes:
+    an edit before the read, an edit between chunks, a rebase before
+    `content.ensure`. `Extension.fetchConsistently` re-reads the item after
+    the bytes and retries up to 3 times. Swift tests were red (9 failures),
+    then green on the VM.
+  - F2: a package fetch during a modify returned a partial tree under the
+    old generation; **fixed** (`Session.muPackage`). A rebase keeps
+    `pkg:<gen>`: [[157-package-rebase-keeps-pkg-generation]].
+  - F4: after 050, only local dirs and symlinks change `local:0` → ObjectID
+    across a commit (minor, never fetched).
+  - G1: **two bugs fixed**. Prefetch growth claimed unread bytes (zeros
+    handed to fileproviderd); requests past EOF failed and cached regions
+    came back misaligned. `content.ensure` now aligns, clamps and trims
+    (`session/partialrange.go`).
+  - Live: no `fetchPartialContents` in 14 days of host log, 9
+    `fetchContents`.
+  - Decisions open: no `.versionNoLongerAvailable` in fetchContents (the
+    item now matches); honour `.strictVersioning`; `.knownSparseRanges`
+    for `[0, size)`; `dir-version` info-only except for packages.
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.

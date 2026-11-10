@@ -1,7 +1,7 @@
 ---
 id: 149
 title: "120 sub-prompts F and G: prove fetchContents and fetchPartialContents return bytes, item and range that agree with each other"
-status: in-progress
+status: done
 priority: high
 type: research
 created: 2026-11-09
