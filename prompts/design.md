@@ -484,6 +484,21 @@ Transitions:
   placement, `Dirty` clears, and its delta content is released → back to
   **Clean**; **Tombstones** are deleted. This clean transition is what the
   working-set change feed re-reports so the "waiting to upload" badge clears.
+- **Rebase** (`gokopiafp.Rebase`, Q3) onto another writer's snapshot: a
+  **Clean** record advances to the new base, or is forgotten when it
+  vanished upstream; **Created**, **Content-modified** and **Moved/renamed**
+  records are local edits and are kept (LWW, Q8). A **Moved/renamed** record
+  is paired with the upstream entry at its *base* placement, never by its
+  current name (prompts/155): gone upstream → kept, `conflict.detected`;
+  changed upstream → `conflict.detected`, and if its content is clean its
+  `Base` advances in place (a directory is reconciled first), so it stays
+  Moved and the next commit keeps the other writer's edit at the new place.
+  The upstream entry at the name it now occupies isn't its own. Likewise a
+  local-only record on a name whose base entry was deleted or moved away
+  locally (a tombstone) never takes that entry's `Base` or children. A
+  clean directory that vanished upstream is kept, with a conflict, while
+  anything registered under it is modified (`Store.SubtreeModified`), so a
+  record moved into it isn't lost.
 - **Crash reconcile** (open): delta content newer than the KV state re-marks the
   record **Content-modified**; content with no known record is left as an
   `orphan` for manual recovery; content whose record is already clean at that

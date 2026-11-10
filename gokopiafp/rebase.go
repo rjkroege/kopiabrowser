@@ -132,9 +132,10 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 	}
 
 	if oldRootDE.ObjectID != newRootDE.ObjectID {
-		lc := newLineageChecker(ctx, r)
+		w := &rebaseWalk{r: r, st: st, newManifestID: newManifestID,
+			lc: newLineageChecker(ctx, r), moved: movedByBaseParent(st), res: &res}
 
-		if err := rebaseDir(ctx, r, st, store.RootID, newRootJSON, newManifestID, lc, &res); err != nil {
+		if err := w.rebaseDir(ctx, store.RootID, newRootJSON); err != nil {
 			return res, err
 		}
 
@@ -158,9 +159,45 @@ func Rebase(ctx context.Context, r DirReader, st *store.Store, newRootJSON []byt
 	return res, nil
 }
 
+// rebaseWalk is one Rebase's state, shared by every directory it visits.
+type rebaseWalk struct {
+	r             DirReader
+	st            *store.Store
+	newManifestID string
+	lc            *lineageChecker
+	// moved indexes the Moved records (uncommitted renames and reparents) by
+	// their base parent: a Moved record is paired with the upstream entry at
+	// its base placement, never by its current name (prompts/155).
+	moved map[string][]store.Record
+	res   *RebaseResult
+}
+
+// movedByBaseParent collects the store's Moved records, keyed by
+// BaseParentID. O(delta): they are all in the modified set.
+func movedByBaseParent(st *store.Store) map[string][]store.Record {
+	out := map[string][]store.Record{}
+
+	for _, rec := range st.ModifiedRecords() {
+		if rec.Moved() {
+			out[rec.BaseParentID] = append(out[rec.BaseParentID], rec)
+		}
+	}
+
+	return out
+}
+
 // rebaseDir reconciles the registered children of dirID against the new
 // snapshot's listing of that directory (newDirJSON).
-func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, newDirJSON []byte, newManifestID string, lc *lineageChecker, res *RebaseResult) error {
+//
+// A Moved record (design.md §5.2) is a local edit, like a Dirty one. Its
+// current name says nothing about upstream, so it is skipped where it sits
+// now, and its base placement's upstream entry is handled by movedHere when
+// the walk reaches its base parent (prompts/155: matching it by its current
+// name forgot it when the destination changed upstream, or gave it another
+// item's Base when it was renamed onto a deleted base name).
+func (w *rebaseWalk) rebaseDir(ctx context.Context, dirID string, newDirJSON []byte) error {
+	r, st, res := w.r, w.st, w.res
+
 	newChildren, err := r.ReadDir(ctx, newDirJSON) // kopia read, outside any store lock
 	if err != nil {
 		return err
@@ -179,20 +216,49 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 
 	seen := map[string]bool{}
 
+	// Base names in this directory that belong to a Moved record: the
+	// upstream entry there is that record's, handled by movedHere.
+	movedBaseNames := map[string]bool{}
+	for _, rec := range w.moved[dirID] {
+		movedBaseNames[rec.BaseName()] = true
+	}
+
 	for _, rec := range st.ChildrenOf(dirID) {
 		seen[rec.Name] = true
+
+		// The upstream entry at rec's name isn't rec's own base when rec was
+		// moved here, or when rec is local-only (no Base) and sits on a name
+		// whose base entry was deleted or moved away locally: a tombstone or
+		// a Moved record's base placement. Pairing them by name would give rec
+		// that entry's Base and, for a directory, its children (a deleted
+		// directory's contents reappearing under a new one of the same name).
+		occupant := rec.Moved() ||
+			(rec.Base == nil && (movedBaseNames[rec.Name] || w.tombstoned(dirID, rec.Name)))
+
+		if occupant {
+			// Kept where it is (LWW). If upstream also has an entry at the
+			// name it now occupies, and that entry isn't some Moved record's
+			// base, both sides put something here: flag it, unless it's the
+			// entry this record replaced locally (delete X, rename Y to X),
+			// unchanged upstream.
+			if nc, present := newByName[rec.Name]; present && !movedBaseNames[rec.Name] && !w.replacedUnchanged(dirID, rec.Name, nc) {
+				res.Conflicts = append(res.Conflicts, rec.ID)
+			}
+
+			continue
+		}
 
 		nc, present := newByName[rec.Name]
 		if !present {
 			// Vanished upstream. Keep local-only or locally-modified items (LWW);
-			// forget a clean base-backed subtree — unless it shelters local content
-			// underneath (e.g. a file created inside an otherwise-unmodified
-			// directory that another client just deleted): forgetSubtree recurses
-			// unconditionally, so forgetting here would destroy that content with
-			// no copy left anywhere. Flag a conflict and keep the whole subtree
-			// instead.
+			// forget a clean base-backed subtree — unless it shelters a local
+			// edit underneath (e.g. a file created inside, or moved into, an
+			// otherwise-unmodified directory that another client just
+			// deleted): forgetSubtree recurses unconditionally, so forgetting
+			// here would destroy that edit with no copy left anywhere. Flag a
+			// conflict and keep the whole subtree instead.
 			if !rec.Dirty && rec.Base != nil {
-				if subtreeHasDirtyContent(st, rec.ID) {
+				if subtreeHasLocalEdits(st, rec.ID) {
 					res.Conflicts = append(res.Conflicts, rec.ID)
 				} else {
 					forgetSubtree(st, rec.ID, res)
@@ -213,7 +279,7 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		// would discard that content outright, so treat it as a conflict and
 		// keep the local record instead (LWW).
 		if string(ncDE.Type) != rec.Type {
-			if subtreeHasDirtyContent(st, rec.ID) {
+			if subtreeHasLocalEdits(st, rec.ID) {
 				res.Conflicts = append(res.Conflicts, rec.ID)
 
 				continue
@@ -267,7 +333,7 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		// whatever children happened to be registered at interruption time silently
 		// stuck incomplete.
 		if ncDE.Type == snapshot.EntryTypeDirectory {
-			if err := rebaseDir(ctx, r, st, rec.ID, nc, newManifestID, lc, res); err != nil {
+			if err := w.rebaseDir(ctx, rec.ID, nc); err != nil {
 				return err
 			}
 
@@ -290,6 +356,10 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		res.Updated = append(res.Updated, rec.ID)
 	}
 
+	if err := w.movedHere(ctx, dirID, newByName, seen); err != nil {
+		return err
+	}
+
 	// New external children not registered — unless a locally-deleted-and-
 	// committed name is reappearing (prompts/047's lineage descent check,
 	// closing the gap [[046-second-writer-resurrects-committed-delete]] found
@@ -308,7 +378,7 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 		}
 
 		if capturedManifest, itemID, tombstoned := st.TombstoneManifestFor(dirID, name); tombstoned {
-			if !lc.descendsFrom(newManifestID, capturedManifest) {
+			if !w.lc.descendsFrom(w.newManifestID, capturedManifest) {
 				res.Conflicts = append(res.Conflicts, itemID)
 				continue
 			}
@@ -331,18 +401,119 @@ func rebaseDir(ctx context.Context, r DirReader, st *store.Store, dirID string, 
 	return nil
 }
 
-// subtreeHasDirtyContent reports whether id, or anything registered under it,
-// is a Created or Content-modified record — local bytes that exist only in
-// the delta area and have never reached the repository. forgetSubtree deletes
-// unconditionally (including delta content), so callers must check this first
-// wherever a forget is triggered by an upstream change rather than a local
-// delete/rename: forgetting such a subtree would lose the edit permanently.
-func subtreeHasDirtyContent(st *store.Store, id string) bool {
-	return st.SubtreeDirty(id)
+// movedHere handles the Moved records whose base placement is in dirID: the
+// upstream entry at that placement is theirs (marked seen, so it isn't
+// registered as a new external child, nor flagged through the tombstone the
+// move left behind). The record stays where it was moved (LWW):
+//   - gone upstream: kept, conflict;
+//   - unchanged upstream: nothing to do;
+//   - changed upstream: conflict. If its content is clean and its kind
+//     unchanged, its Base advances in place (AdvanceMovedBase) so the next
+//     commit doesn't revert the other client's edit; a directory is
+//     reconciled first, like any changed directory.
+func (w *rebaseWalk) movedHere(ctx context.Context, dirID string, newByName map[string][]byte, seen map[string]bool) error {
+	st, res := w.st, w.res
+
+	for _, rec := range w.moved[dirID] {
+		name := rec.BaseName()
+		seen[name] = true
+
+		nc, present := newByName[name]
+		if !present {
+			res.Conflicts = append(res.Conflicts, rec.ID)
+			continue
+		}
+
+		ncDE, err := DecodeDirEntry(nc)
+		if err != nil {
+			return err
+		}
+
+		oldDE, err := DecodeDirEntry(rec.Base)
+		if err != nil {
+			return err
+		}
+
+		if oldDE.ObjectID == ncDE.ObjectID {
+			continue
+		}
+
+		res.Conflicts = append(res.Conflicts, rec.ID)
+
+		if rec.Dirty || string(ncDE.Type) != rec.Type {
+			continue // local content wins, or the kind changed: keep local
+		}
+
+		if ncDE.Type == snapshot.EntryTypeDirectory {
+			if err := w.rebaseDir(ctx, rec.ID, nc); err != nil {
+				return err
+			}
+
+			if err := st.AdvanceMovedBase(rec.ID, nc); err != nil {
+				return err
+			}
+
+			if err := st.MarkEnumerated(rec.ID, ncDE.ObjectID.String()); err != nil {
+				return err
+			}
+		} else if err := st.AdvanceMovedBase(rec.ID, nc); err != nil {
+			return err
+		}
+
+		res.Updated = append(res.Updated, rec.ID)
+	}
+
+	return nil
+}
+
+// tombstoned reports whether dirID/name holds a tombstone (a local delete or
+// a rename away, pending or captured).
+func (w *rebaseWalk) tombstoned(dirID, name string) bool {
+	_, _, ok := w.st.TombstoneManifestFor(dirID, name)
+	return ok
+}
+
+// replacedUnchanged reports whether upstream entry nc at dirID/name is the
+// base entry a local delete tombstoned there (a record then renamed or moved
+// onto the name), with the same ObjectID: the local replacement wins with
+// nothing upstream lost.
+func (w *rebaseWalk) replacedUnchanged(dirID, name string, nc []byte) bool {
+	_, tombID, ok := w.st.TombstoneManifestFor(dirID, name)
+	if !ok {
+		return false
+	}
+
+	ts, ok := w.st.Get(tombID)
+	if !ok || ts.Base == nil {
+		return false
+	}
+
+	oldDE, err := DecodeDirEntry(ts.Base)
+	if err != nil {
+		return false
+	}
+
+	ncDE, err := DecodeDirEntry(nc)
+	if err != nil {
+		return false
+	}
+
+	return oldDE.ObjectID == ncDE.ObjectID
+}
+
+// subtreeHasLocalEdits reports whether id, or anything registered under it,
+// changes the base (store.Record.Modified): a Created or Content-modified
+// record (local bytes only in the delta area), a metadata edit, or a Moved
+// record (prompts/155). forgetSubtree deletes unconditionally (including
+// delta content), so callers must check this first wherever a forget is
+// triggered by an upstream change rather than a local delete/rename:
+// forgetting such a subtree would lose the edit permanently.
+func subtreeHasLocalEdits(st *store.Store, id string) bool {
+	return st.SubtreeModified(id)
 }
 
 // forgetSubtree removes a registered subtree bottom-up, recording every ID.
-// Precondition: !subtreeHasDirtyContent(st, id) — callers must check first.
+// Precondition: !subtreeHasLocalEdits(st, id) — callers must check first.
 func forgetSubtree(st *store.Store, id string, res *RebaseResult) {
 	for _, c := range st.ChildrenOf(id) {
 		forgetSubtree(st, c.ID, res)

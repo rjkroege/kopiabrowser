@@ -60,3 +60,55 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
 - Verify the claim independently before fixing. The coordinator read
   `rebaseDir` and the vanish path matches the description; the swap path
   hasn't been re-derived yet.
+
+## Findings
+
+2026-11-10, group B of prompts/164 (worktree branch, base main 97063e95).
+
+- **Both shapes confirmed independently**, plus three more of the same root
+  cause (pairing a record with the upstream listing by its *current* name).
+  Named tests, `gokopiafp/session/rebase_moves_test.go`, all red before the
+  fix:
+  ```
+  --- FAIL: TestRebaseKeepsUncommittedReparent      moved file i2 was forgotten by the rebase      (vanish)
+  --- FAIL: TestRebaseKeepsUncommittedRename        the renamed file i1 was lost by the rebase     (vanish)
+  --- FAIL: TestRebaseKeepsRenameOntoDeletedName    A reads X = "x content", want Y's content     (swap)
+  --- FAIL: TestRebaseMovedDirectoryTakesUpstreamEdits  A reads e/d/in = "old", want the upstream edit
+  --- FAIL: TestRebaseKeepsMoveIntoUpstreamDeletedDir   file moved into an upstream-deleted directory was lost
+  ```
+  The swap path is real: Y took X's Base (`AdvanceBase` also reset its
+  `BaseParentID`, so it stopped being Moved), and A read X's bytes under X.
+- **A sixth shape, found by the property test** once moves stayed
+  uncommitted: delete directory `d`, create a new `d`. The new record has no
+  Base, so the rebase paired it with the upstream `d` (the deleted one),
+  gave it that Base and registered the deleted children under it.
+  `TestRebaseNewDirOverDeletedNameStaysEmpty`, red with that branch
+  disabled (`the new d lists map[old:…]; want it empty`), green with it.
+- **Fix** (`gokopiafp/rebase.go`, `store/store.go`):
+  - `Record.Moved()` (live, base-backed, placement ≠ base placement; a Graft
+    isn't Moved) and `Record.BaseName()`.
+  - Rebase collects the Moved records by `BaseParentID` once
+    (`movedByBaseParent`, O(delta)). Where a Moved record sits now it's
+    skipped; at its base parent (`movedHere`) it's paired with the upstream
+    entry at its base name. Gone upstream: kept, conflict. Changed upstream:
+    conflict, and if its content is clean and the kind unchanged, its Base
+    advances in place (`Store.AdvanceMovedBase`, keeps `BaseParentID`), a
+    directory reconciled first, so the next commit keeps the other writer's
+    edit at the new place. The base name is marked seen, so the move's own
+    tombstone no longer produces a spurious conflict and the entry isn't
+    re-registered.
+  - A local-only record on a name whose base entry was deleted or moved
+    away (tombstone, or a Moved record's base) is never paired by name.
+  - A record occupying a name upstream also has gets a conflict, unless
+    the upstream entry is the one it replaced locally (the Delete tombstone
+    holds the same ObjectID).
+  - Vanish/kind-change forget now checks `Store.SubtreeModified` (any
+    `Record.Modified` record below) instead of `SubtreeDirty`, so a record
+    moved (or renamed, or metadata-edited) inside a directory another client
+    deleted keeps that directory (conflict) instead of being forgotten.
+- **After the fix:** the six named tests pass.
+  `propCommitMovesBeforeRebase` is removed (moves stay uncommitted across
+  rebases). `TestDirEnumerateProperty` passes with 12 seeds and with
+  `KFP_PROP_SEEDS=300` (80 steps each, 526 s). `go test .` and
+  `./store/` pass.
+- design.md §5.2 "Transitions" gains a **Rebase** bullet.
