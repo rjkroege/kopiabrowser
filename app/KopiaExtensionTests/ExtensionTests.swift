@@ -252,6 +252,27 @@ final class ExtensionTests: XCTestCase {
         XCTAssertTrue(extRO.makeItem(rootRO).readOnlyDomain)
     }
 
+    /// prompts/121 item 12, 146: an item gets the capabilities of the session
+    /// it came from. makeItem used to call session() again and answer
+    /// read-only when that failed; since 135 that call can wait ~30 s for
+    /// the writer, and capsMode never records the fallback, so 135's
+    /// re-report never corrected it.
+    func testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen() throws {
+        let rw = try TestDomainHarness.makeDomain(readOnly: false)
+        defer { TestDomainHarness.teardown(rw) }
+        let ext = Extension(domain: rw)
+        let session = try ext.session()
+        XCTAssertFalse(session.isReadOnly)
+        let root = try session.item(identifier: .rootContainer)
+
+        // The next session() fails: nothing cached, and no DomainConfig.
+        ext.invalidate()
+        DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != rw.identifier.rawValue })
+        XCTAssertThrowsError(try ext.session())
+
+        XCTAssertFalse(ext.makeItem(root).readOnlyDomain)
+    }
+
     // MARK: createItem type detection (prompts/074)
 
     /// Reproduces the live fault: a real on-disk directory whose UTType
