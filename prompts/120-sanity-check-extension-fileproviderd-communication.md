@@ -913,5 +913,25 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
     [[152-item-get-on-closing-session-answers-not-found]]. The sentinel
     answers for any parent (decision D1, open).
   - Symlink target read failure answers with no target (decision D2, open).
+- **148 merged (eb901be8), sub-prompts H/I/J:**
+  - 121 item 1 / candidate 1 (unknown-item delete): **confirmed and fixed**
+    (4998f974, `store.ErrUnknownItem` → success "duplicate";
+    `TestDeleteUnknownItemReportsSuccess`, Swift
+    `testDeleteUnknownItemReportsSuccess`).
+  - 121 item 10 (recursive delete): **confirmed and fixed**. The header
+    requires it. `Store.DeletePurged` → `markItemsRemoved`
+    (`TestRecursiveDeleteReportsPurgedDescendants`).
+  - I6 field table in 148. Known I6 breaks: a date-only modify (143);
+    no-read-bit files and directories always come back rwx; `chmod 000`
+    keeps the old mode; `.hidden` and `.pathExtensionHidden` dropped;
+    `creationDate`, `lastUsedDate`, `favoriteRank` and `typeAndCreator`
+    unstored. chmod (117) and packageType-on-file pinned.
+  - New bugs: [[153-store-rename-accepts-cycle-and-bad-parent]],
+    [[154-create-mayalreadyexist-without-contents-retries-forever]].
+  - Decisions open: stillPendingFields (store mtime on its own per 143;
+    no partial pending set, because the header says it re-calls modify),
+    `.mayAlreadyExist` matching, `.deletionConflicted` (new ID),
+    baseVersion (LWW for modify; maybe `.deletionRejected` for stale
+    deletes).
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.

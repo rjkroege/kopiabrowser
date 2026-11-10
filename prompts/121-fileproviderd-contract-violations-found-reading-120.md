@@ -159,3 +159,9 @@ non-bugs get a one-line refutation with the evidence.
   sets `UnderGit`.
 - 12: fixed in 146 (fca0588b): `makeItem(_:from:)` takes the answering
   session; VM test red then green.
+- 1: fixed in [[148-fp120-mutation-answers-create-modify-delete]] (4998f974):
+  `store.ErrUnknownItem` → success.
+- 10: fixed in 148 (4998f974): the header requires it; purged descendants go
+  to `markItemsRemoved`.
+- 5, 11: decision proposals in 148, waiting on the user (5's mtime half is
+  143).

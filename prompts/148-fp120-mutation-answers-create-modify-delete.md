@@ -1,7 +1,7 @@
 ---
 id: 148
 title: "120 sub-prompts H, I, J: prove create, modify and delete answers match the header (unknown-item delete success, stillPendingFields fidelity, recursive-delete reporting, options and baseVersion)"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-11-09
