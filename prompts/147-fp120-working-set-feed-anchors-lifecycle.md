@@ -279,7 +279,7 @@ edit, `make vm-health` healthy):
 
 ### Open
 
-- Filed 2026-11-10: stage 1 → [[160-persist-pending-working-set-changes-on-close]] (W1, W1b, W4); batching experiment → [[161-page-working-set-feed-by-suggested-batch-size]]; stage 2 and W2/W3 measurement → [[162-measure-working-set-loss-windows-w2-w3]].
+- Filed 2026-11-10: stage 1 → [[160-persist-pending-working-set-changes-on-close]] (W1, W1b, W4); batching experiment → [[161-page-working-set-feed-by-suggested-batch-size]]; W2/W3 measurement first (stage 2 decided from it) → [[162-measure-working-set-loss-windows-w2-w3]].
 
 - When does fileproviderd invalidate an idle Provider on macOS 27? This
   decides how often W1/W1b happen. Count `invalidate for` lines in the

@@ -170,4 +170,4 @@ non-bugs get a one-line refutation with the evidence.
 - 4: dead signalling removed in 147 (70489009); 044 worked through the feed.
 - 2: mostly fixed by the writer move; residual windows W1-W4 in 147, the
   graceful-exit case filed as [[156-invalidate-closes-writer-session]];
-  stage 1 is [[160-persist-pending-working-set-changes-on-close]], batching is [[161-page-working-set-feed-by-suggested-batch-size]], W2/W3 and the journal are [[162-measure-working-set-loss-windows-w2-w3]].
+  stage 1 is [[160-persist-pending-working-set-changes-on-close]], batching is [[161-page-working-set-feed-by-suggested-batch-size]], W2/W3 measurement (journal decision after it) is [[162-measure-working-set-loss-windows-w2-w3]].

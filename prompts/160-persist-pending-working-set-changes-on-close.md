@@ -41,8 +41,8 @@ fileproviderd to ask on its own.
   adopt ~:796-813, close ~:1118); `app/KopiaExtension/Extension.swift`
   (open/adopt path, `signalEnumerator(.workingSet)`); `app/Writer/main.swift`.
 - `design.md` Q3, §5.2; `runbook.md` §0.1.
-- Stage 2 (a full change journal, which covers W2 and W3) is
-  [[162-measure-working-set-loss-windows-w2-w3]].
+- W2 and W3 (and whether 147 stage 2, a change journal, is needed) are
+  measured first in [[162-measure-working-set-loss-windows-w2-w3]].
 
 ## Task
 
