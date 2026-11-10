@@ -1015,7 +1015,8 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
   `make test` PASS; vm-deploy and vm-health healthy; `vm-test-swift
   ARGS=--fixture` PASS (ext 190 tests with 1 skipped and 0 failures, app 91
   with 0 failures); `vm-package-roundtrip` PASS; `vm-e2e` PASS (accept,
-  write-accept); `vm-fixture` run. **Pending:** `vm-ui-smoke` (the guest
-  screen was locked) and `actionaudit` for the write-path changes.
+  write-accept); `vm-fixture` run. `vm-ui-smoke` PASS on 2026-11-10 (rerun
+  once the guest screen was unlocked), followed by `vm-fixture`.
+  **Pending:** `actionaudit` for the write-path changes.
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.
