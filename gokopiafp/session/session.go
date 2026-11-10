@@ -48,6 +48,11 @@ const (
 	// full reconciliation.
 	CodeNotEmpty      = "not-empty"
 	CodeAlreadyExists = "already-exists"
+	// A request that can never succeed (prompts/153): a move that would make
+	// a cycle or put the item under a file or a deleted directory, or a
+	// delete of the root. Swift: .cannotSynchronize, or .deletionRejected on
+	// deleteItem.
+	CodeRefused = "refused"
 	// Distinct open-failure codes so Swift can present actionable messages
 	// (design P8 error paths).
 	CodeBadPassword  = "bad-password"

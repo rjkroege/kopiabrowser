@@ -1149,6 +1149,15 @@ final class ExtensionTests: XCTestCase {
         ext.handleGoEvent(#"{"kind":"conflict.detected","note":"external snapshot advanced the source"}"#)
     }
 
+    // prompts/158: logged at .error; must not throw or crash.
+    func testHandleGoEventParkedUnresolvedDoesNotThrow() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        ext.handleGoEvent(#"{"kind":"rename.parked.unresolved","itemID":"i32","parentID":"root","name":".kopiabrowser-parked-i32-swapB.txt","parkedFrom":"swapB.txt"}"#)
+    }
+
     func testHandleGoEventUnknownKindIsIgnored() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }

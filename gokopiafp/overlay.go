@@ -584,6 +584,13 @@ func (d *overlayDir) buildEntries(ctx context.Context) ([]fs.Entry, error) {
 
 	// store children (registered, dirty, created, renamed-in)
 	for _, rec := range d.ov.st.ChildrenOf(d.rec.ID) {
+		if rec.ParkedFrom != "" {
+			// Parked under a temporary name until its own rename arrives
+			// (prompts/158, decision 23): not in snapshots. Its temporary
+			// name is in no base listing, so nothing else needs masking.
+			continue
+		}
+
 		overridden[rec.Name] = true
 
 		e, err := d.ov.entryForRecord(rec)

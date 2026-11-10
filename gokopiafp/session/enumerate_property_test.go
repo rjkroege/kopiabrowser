@@ -38,6 +38,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 type propNode struct {
@@ -241,50 +243,76 @@ func (p *enumProp) within(id, anc string) bool {
 	return anc == "root"
 }
 
+// holderOf is the A node named name under parent, or nil.
+func (p *enumProp) holderOf(parent, name string) *propNode {
+	for _, n := range p.nodes {
+		if n.parent == parent && n.name == name {
+			return n
+		}
+	}
+
+	return nil
+}
+
+// parked follows a holder that a rename onto its name parked under a hidden
+// temporary name (prompts/158, decision 23): the model takes the name
+// item.get now reports.
+func (p *enumProp) parked(holder *propNode) {
+	p.t.Helper()
+
+	if holder == nil {
+		return
+	}
+
+	it := itemFrom(p.t, call(p.t, p.m, map[string]any{"op": "item.get", "handle": p.a,
+		"args": map[string]any{"itemID": holder.id}}))
+
+	if !strings.HasPrefix(it.Name, store.ParkedNamePrefix) || it.Parent != holder.parent {
+		p.fatalf("holder %s (%q) after the collision: %q under %s, want a parked name under %s", holder.id, holder.name, it.Name, it.Parent, holder.parent)
+	}
+
+	p.logf("  parked %s %q as %q", holder.id, holder.name, it.Name)
+	holder.name = it.Name
+}
+
+// A rename or reparent onto a held name succeeds and parks the holder; it
+// used to be CodeAlreadyExists (prompts/158).
 func (p *enumProp) rename(n *propNode, name string) {
 	p.t.Helper()
+
+	holder := p.holderOf(n.parent, name)
 
 	_, code := tryCall(p.t, p.m, map[string]any{"op": "item.modify", "handle": p.a,
 		"args": map[string]any{"itemID": n.id, "newName": name}})
 
-	want := ""
-	if p.childNamed(n.parent, name) {
-		want = CodeAlreadyExists
-	}
-
 	p.logf("rename %s %q -> %q -> %q", n.id, n.name, name, code)
 
-	if code != want {
-		p.fatalf("rename %s to %q: code %q, want %q", n.id, name, code, want)
+	if code != "" {
+		p.fatalf("rename %s to %q: code %q, want success", n.id, name, code)
 	}
 
-	if code == "" {
-		n.name = name
-		p.moved = true
-	}
+	p.parked(holder)
+	n.name = name
+	p.moved = true
 }
 
 func (p *enumProp) reparent(n *propNode, parent string) {
 	p.t.Helper()
 
+	holder := p.holderOf(parent, n.name)
+
 	_, code := tryCall(p.t, p.m, map[string]any{"op": "item.modify", "handle": p.a,
 		"args": map[string]any{"itemID": n.id, "newParentID": parent}})
 
-	want := ""
-	if p.childNamed(parent, n.name) {
-		want = CodeAlreadyExists
-	}
-
 	p.logf("reparent %s %q from %s to %s -> %q", n.id, n.name, n.parent, parent, code)
 
-	if code != want {
-		p.fatalf("reparent %s to %s: code %q, want %q", n.id, parent, code, want)
+	if code != "" {
+		p.fatalf("reparent %s to %s: code %q, want success", n.id, parent, code)
 	}
 
-	if code == "" {
-		n.parent = parent
-		p.moved = true
-	}
+	p.parked(holder)
+	n.parent = parent
+	p.moved = true
 }
 
 func (p *enumProp) remove(n *propNode) {

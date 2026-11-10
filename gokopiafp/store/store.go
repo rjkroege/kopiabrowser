@@ -151,7 +151,19 @@ type Record struct {
 	// a package create with `.folder` is an itemKindMismatch
 	// (prompts/074, 2026-10-14).
 	PackageType string `json:"packageType,omitempty"`
+
+	// ParkedFrom is the name this item held when RenameParking moved it
+	// away to a hidden temporary name (ParkedNamePrefix…) in the same
+	// directory, because another item was renamed onto that name before
+	// this item's own rename arrived (prompts/158, decision 23). Empty when
+	// not parked. A parked item is left out of snapshots and of the
+	// working-set feed; its own next rename, or UnparkAll at the next
+	// commit, ends the parking.
+	ParkedFrom string `json:"parkedFrom,omitempty"`
 }
+
+// ParkedNamePrefix starts the hidden temporary name of a parked item.
+const ParkedNamePrefix = ".kopiabrowser-parked-"
 
 // baseName extracts the name recorded inside the base DirEntry.
 func (rec *Record) baseName() string {
@@ -355,6 +367,16 @@ var ErrParentNotFound = errors.New("unknown parent")
 // success"). As the generic op-failed it was .serverUnreachable, retried
 // forever (prompts/148, 121 item 1).
 var ErrUnknownItem = errors.New("unknown item")
+
+// ErrInvalidMove indicates a Rename that would break invariant I2 (no cycles,
+// every item reaches the root): a move under the item itself or one of its
+// descendants, under a file or symlink, or under a deleted directory (a
+// tombstone). Permanent: the same request never succeeds (prompts/153).
+var ErrInvalidMove = errors.New("invalid move")
+
+// ErrDeleteRoot indicates a Delete of the root, which can never succeed
+// (prompts/153).
+var ErrDeleteRoot = errors.New("cannot delete the root")
 
 // Store is the metadata/delta store for one domain.
 type Store struct {
@@ -1616,46 +1638,6 @@ func xattrsEqual(a, b map[string][]byte) bool {
 	return true
 }
 
-// Rename moves an item to (newParentID, newName). For base-backed items the
-// old location is masked with a tombstone.
-func (s *Store) Rename(itemID, newParentID, newName string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	rec, ok := s.getLocked(itemID)
-	if !ok || rec.Tombstone {
-		return errors.Errorf("unknown item %q", itemID)
-	}
-
-	if _, ok := s.getLocked(newParentID); !ok {
-		return errors.Wrapf(ErrParentNotFound, "%q", newParentID)
-	}
-
-	if id, exists := s.childIDLocked(newParentID, newName); exists && id != itemID {
-		return errors.Wrapf(ErrAlreadyExists, "%q already exists under %q", newName, newParentID)
-	}
-
-	// mask the base location if this record is still sitting on it
-	if rec.Base != nil && rec.ParentID == rec.BaseParentID && rec.Name == rec.baseName() {
-		ts := &Record{
-			ID:        s.nextIDLocked(),
-			ParentID:  rec.ParentID,
-			Name:      rec.Name,
-			Type:      rec.Type,
-			Tombstone: true,
-		}
-		s.putRecordLocked(ts)
-	}
-
-	s.removeChildLocked(rec.ParentID, rec.Name)
-	rec.ParentID = newParentID
-	rec.Name = newName
-	s.putRecordLocked(&rec)
-	s.setChildLocked(newParentID, newName, rec.ID)
-
-	return nil
-}
-
 // Delete removes an item: locally created records disappear; base-backed
 // records become tombstones masking the base entry. Without recursive, a
 // directory with any registered child is rejected (the caller is expected to
@@ -1683,7 +1665,7 @@ func (s *Store) Delete(itemID string, recursive bool) error {
 // a caller deleting inside a package (session/package.go) ignores it.
 func (s *Store) DeletePurged(itemID string, recursive bool) ([]string, error) {
 	if itemID == RootID {
-		return nil, errors.New("cannot delete the root")
+		return nil, errors.WithStack(ErrDeleteRoot)
 	}
 
 	s.mu.Lock()
@@ -1726,6 +1708,7 @@ func (s *Store) DeletePurged(itemID string, recursive bool) ([]string, error) {
 	rec.Name = rec.baseName()
 	rec.Dirty = false
 	rec.Tombstone = true
+	rec.ParkedFrom = ""
 	s.putRecordLocked(&rec)
 
 	return purged, nil

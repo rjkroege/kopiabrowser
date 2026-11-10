@@ -280,6 +280,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // prompts/075 E2: Go stopped committing; the picker says why.
             Shared.setCommitsBlocked(domain.identifier.rawValue, true)
             extLog.error("COMMITS BLOCKED: \(obj["source"] as? String ?? "?", privacy: .public): \(obj["error"] as? String ?? "", privacy: .public)")
+        case "rename.parked.unresolved":
+            // prompts/158, decision 23: an item parked under a temporary name
+            // (another item was renamed onto its name) never got its own
+            // rename. Go committed it under the temporary name and reports
+            // it through the working set, so it isn't lost.
+            extLog.error("PARKED ITEM NEVER RENAMED: item=\(obj["itemID"] as? String ?? "?", privacy: .public) left \(obj["parkedFrom"] as? String ?? "?", privacy: .public) and stays as \(obj["name"] as? String ?? "?", privacy: .public) under \(obj["parentID"] as? String ?? "?", privacy: .public)")
         default:
             break
         }
@@ -1267,15 +1273,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     /// read from it and carries its capabilities.
     func mapDeleteError(_ error: Error, itemIdentifier: NSFileProviderItemIdentifier,
                         session: DomainSession?) -> Error {
-        guard Self.isReadOnlyRefusal(error) else { return Self.mapError(error) }
+        guard Self.isDeletionRefusal(error) else { return Self.mapError(error) }
         if let session, let ffi = try? session.item(identifier: itemIdentifier) {
             return NSError.fileProviderErrorForRejectedDeletion(of: makeItem(ffi, from: session))
         }
         return Self.mapError(error, deleting: true)
     }
 
-    static func isReadOnlyRefusal(_ error: Error) -> Bool {
-        (error as? KopiaFFI.FFIError)?.code == "read-only"
+    /// A delete refused for good: on a r/o mount, or of the root
+    /// ("refused", prompts/153).
+    static func isDeletionRefusal(_ error: Error) -> Bool {
+        let code = (error as? KopiaFFI.FFIError)?.code
+        return code == "read-only" || code == "refused"
     }
 
     /// Message on a refused write to a r/o mount; fileproviderd shows it.
@@ -1318,6 +1327,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 // A create/rename target name is already occupied. Also a
                 // permanent, non-retryable rejection — same reasoning as above.
                 return NSFileProviderError(.filenameCollision)
+            case "refused":
+                // prompts/153: a request that never succeeds. A move that
+                // would make a cycle or put the item under a file or a
+                // deleted directory: .cannotSynchronize keeps the local
+                // change, shows an error and stops retrying until the item
+                // changes on disk. Deleting the root: .deletionRejected.
+                if deleting {
+                    return NSFileProviderError(.deletionRejected)
+                }
+                return NSError(domain: NSFileProviderErrorDomain,
+                               code: NSFileProviderError.cannotSynchronize.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey: ffi.localizedDescription])
             case "backing-gone", "read--6":
                 // prompts/075: the pinned manifest, the source's snapshots, or
                 // the file's content object is gone from the repository
