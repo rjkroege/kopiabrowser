@@ -151,8 +151,8 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
 
 /// The working set is the push channel for mutable-top item churn: upload-state
 /// transitions (dirty→uploading→clean, clearing the "waiting to upload" badge)
-/// and rebaseToLatest's external-change fast-forward (design Q3, adds/removes/
-/// touched containers). Before prompts/054 it also carried the `.snapshots`
+/// and rebaseToLatest's external-change fast-forward (design Q3, adds and
+/// removes). Before prompts/054 it also carried the `.snapshots`
 /// manifest-set folder listing; that half is gone along with `.snapshots`
 /// itself. Signaling this enumerator (app Refresh, custom action, 15-min
 /// timer) is what drives Finder to pick up externally-made changes.
@@ -212,25 +212,16 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                     }
                 }
 
+                WorkingSetAnchorWatermark.handOut(changes.anchor, domain: self.ext.domain.identifier.rawValue)
                 observer.finishEnumeratingChanges(
                     upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: changes.more ?? false)
-
-                // Externally-added/removed/updated content lands in store.bbolt via
-                // rebaseToLatest above, but FileProvider only re-lists a container
-                // once told to: signal each directory whose listing changed so it
-                // actually shows up live, not just after a restart
-                // (prompts/044-rebase-does-not-signal-live-enumerator.md).
-                if let touched = changes.touchedContainers, !touched.isEmpty {
-                    extLog.info("workingSet.changes: signaling \(touched.count) touched container(s)")
-                    for id in touched {
-                        NSFileProviderManager(for: self.ext.domain)?
-                            .signalEnumerator(for: DomainSession.fpID(id)) { error in
-                                if let error {
-                                    extLog.error("signal container \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                                }
-                            }
-                    }
-                }
+                // No per-container signalEnumerator for rebase changes (044
+                // had one): NSFileProviderManager.h, "When using
+                // NSFileProviderReplicatedExtension, only call this method with
+                // NSFileProviderWorkingSetContainerItemIdentifier. Other
+                // container identifiers are ignored." The didUpdate above
+                // carries each changed item with its parent, which is what
+                // made 044's live check pass (prompts/147).
             } catch {
                 extLog.error("workingSet.enumerateChanges failed: \(error.localizedDescription, privacy: .public)")
                 observer.finishEnumeratingWithError(Extension.mapError(error))
@@ -238,10 +229,51 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         }
     }
 
+    /// Never an anchor behind one already handed out (invariant I5, 121 item
+    /// 3, prompts/147). When the session won't open, answer the highest
+    /// anchor this process has handed out for the domain, else nil; the old
+    /// "0" fallback went backwards. Off the caller's thread: session() can
+    /// wait about 30 s for the writer (prompts/135).
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
-        let sig = (try? ext.session().workingSetAnchor()) ?? "0"
-        extLog.info("workingSet.currentSyncAnchor \(sig, privacy: .public)")
-        completionHandler(NSFileProviderSyncAnchor(Data(sig.utf8)))
+        let domainID = ext.domain.identifier.rawValue
+        DispatchQueue.global().async {
+            let sig: String?
+            do {
+                sig = WorkingSetAnchorWatermark.handOut(try self.ext.session().workingSetAnchor(), domain: domainID)
+            } catch {
+                sig = WorkingSetAnchorWatermark.last(domain: domainID)
+                extLog.error("workingSet.currentSyncAnchor: no session (\(error.localizedDescription, privacy: .public)); answering \(sig ?? "nil", privacy: .public)")
+            }
+            extLog.info("workingSet.currentSyncAnchor \(sig ?? "nil", privacy: .public)")
+            completionHandler(sig.map { NSFileProviderSyncAnchor(Data($0.utf8)) })
+        }
+    }
+}
+
+/// The highest working-set anchor this process has handed to fileproviderd,
+/// per domain: the fallback for currentSyncAnchor when the session won't
+/// open (prompts/147). Go's anchor is a decimal generation, persisted before
+/// it is returned (session/snapshots.go bumpChangeAnchor).
+enum WorkingSetAnchorWatermark {
+    private static let lock = NSLock()
+    private static var highest: [String: String] = [:]
+
+    /// Records anchor as handed out for domain and returns it unchanged.
+    @discardableResult
+    static func handOut(_ anchor: String, domain: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let prev = highest[domain], let p = Int64(prev), let a = Int64(anchor), a < p {
+            return anchor
+        }
+        highest[domain] = anchor
+        return anchor
+    }
+
+    static func last(domain: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return highest[domain]
     }
 }
 

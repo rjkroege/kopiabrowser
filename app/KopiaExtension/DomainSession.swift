@@ -350,10 +350,6 @@ final class DomainSession {
         let added: [FFIItem]?
         let removed: [String]?
         let anchor: String
-        /// Directory IDs whose live-tree listing changed via rebaseToLatest
-        /// since the last feed — signalEnumerator each one so FileProvider
-        /// re-lists it (prompts/044-rebase-does-not-signal-live-enumerator.md).
-        let touchedContainers: [String]?
         /// More batches of a capability re-report follow (prompts/135):
         /// finish with moreComing so fileproviderd asks again right away.
         let more: Bool?
@@ -361,7 +357,7 @@ final class DomainSession {
 
     /// Working-set sync anchor: a generation counter that only advances when
     /// there is pending item churn to report (upload-state transitions,
-    /// rebase-driven adds/removes/touched containers — prompts/054 dropped the
+    /// rebase-driven adds/removes — prompts/054 dropped the
     /// `.snapshots` manifest-set anchor this used to be).
     func workingSetAnchor() throws -> String {
         let r: WorkingSetAnchor = try KopiaFFI.call(op: "workingset.anchor", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
@@ -383,7 +379,7 @@ final class DomainSession {
     }
 
     /// Working-set change feed: pending upload-state transitions and
-    /// rebase-driven additions/removals/touched containers.
+    /// rebase-driven additions/removals.
     func workingSetChanges(batchSize: Int) throws -> WorkingSetChanges {
         try KopiaFFI.call(op: "workingset.changes", handle: handle, via: transport,
                           args: WorkingSetChangesArgs(batchSize: batchSize))
