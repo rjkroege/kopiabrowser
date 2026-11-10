@@ -13,33 +13,40 @@ tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
 
 **Do nothing here until the user says to start.** When they do:
 
+0. **The user approved these on 2026-11-10 (decisions 24, 25). Do them
+   first:**
+   - run `actionaudit` (runbook §9) for the 120 write-path changes, on the
+     guest KopiaTest domain or on a `cp -c` clone of a host store. Never on
+     the live store;
+   - if it's clean, or every finding in it is understood, merge
+     `120-fp-consistency` into main with `--no-ff`. **Don't push**;
+   - remove the old agent worktrees under `.claude/worktrees/` and their
+     `worktree-agent-*` branches. Check with `git branch --merged` that each
+     branch is merged before deleting it.
 1. **Read first:**
    - `prompts/always.md`, `design.md` and `runbook.md` in full;
    - this issue;
    - the issue of each item you're about to hand out;
    - memory `project_120_restart.md` and the `kopiabrowser-deployment` skill.
-2. **Find the base branch.**
-   - If `120-fp-consistency` has been merged to main, branch from main.
-   - Otherwise, branch from `120-fp-consistency`'s head. It was `6f3a5f53`
-     or later when this was written; check with `git log -1`.
-   - Write the base hash here under "Progress".
+2. **The base branch is main** after step 0. Record its hash here under
+   "Progress".
 3. **What can be fixed.**
-   - An issue whose fix depends on a decision below may be worked only
-     after the user has filled in "Your decision" for it.
-   - Issues with no open decision can start right away. The bugs 152, 153,
-     155, 157 and 159, plus 160 and 161 (both approved), are in this group.
-   - If a decision is still blank, ask the user about it (one batched
-     question), and don't guess.
+   - Work only on decisions marked **Decided**.
+   - Four decisions are still **Awaiting the user**: 3, 6, 8 and 23. They
+     now carry the explanations the user asked for. Ask about all four in
+     one batched question before starting groups A, C or F. Don't guess.
+   - Everything else is decided. Issues with no decision, 152, 155, 157 and
+     159, can start right away.
 4. **One sub-agent per work group**, from the table in "Work groups":
    - use `Agent` with `isolation: "worktree"`;
    - run at most 3 at once. The VM is the bottleneck.
-   - **Worktrees are created from main, not from the base.** The first step
-     in every agent's brief is `git reset --hard <base>`, then verify with
-     `git merge-base --is-ancestor <base> HEAD`. The 2026-11-09 round hit
-     exactly this.
+   - **Worktrees are created from main.** After step 0 that is the base,
+     but still make the first step in every agent's brief `git reset --hard
+     <base>`, then verify with `git merge-base --is-ancestor <base> HEAD`.
+     The 2026-11-09 round got this wrong.
 5. **Each agent's brief must say:**
    - read `always.md`, `design.md`, `runbook.md`, its issue(s) and this
-     issue's decision lines;
+     issue's decision lines for its group;
    - write the failing test first, then the fix. Report the test failing
      before the fix and passing after;
    - Go tests: run `make test` or `go test ./session/...`, without
@@ -47,7 +54,9 @@ tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
    - Swift tests: run only `make vm-test-swift ARGS=--fixture`, under the
      VM token;
    - write results under "Findings" in its own issue, and leave 120, 121
-     and this issue alone. The coordinator copies results over;
+     and this issue alone. The coordinator copies results over. A decision
+     with no issue of its own (group J) gets its results in the agent's
+     final report, and the coordinator records them here;
    - describe any new non-trivial bug under "New bugs" in its issue. The
      coordinator assigns numbers;
    - update `design.md`/`runbook.md` only in the same commit as the code,
@@ -69,11 +78,11 @@ tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
      fails when two host xcodebuilds overlap.
    - The agent sends `SendMessage to main`: "VM request: <purpose>", then
      ends its turn and waits.
-   - The coordinator grants the token to one agent with SendMessage. If an
-     agent hands back before the grant arrives, re-send the grant.
+   - The coordinator grants the token to one agent with SendMessage, in
+     arrival order. If an agent hands back before the grant arrives,
+     re-send the grant.
    - The holder runs `make vm-deploy`, `make vm-health`, its targets, then
      `make vm-fixture`, and sends "VM release".
-   - Queue the requests in arrival order.
    - If `vm-ui-smoke` says the guest screen is locked, ask the user to
      unlock it in UTM.
 7. **Integration (coordinator), as each agent finishes:**
@@ -82,228 +91,273 @@ tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
      Expect them in `session.go`, `ops.go`, `rebase.go`, `store.go` and
      `Extension.swift`;
    - run `make test`;
-   - copy its results into its issue's status, this issue's "Progress", and
-     120/121 if they refer to it;
+   - record it in its issue's status and under "Progress" here, and update
+     120/121 where they refer to it;
    - file any new bugs (next free number).
-   - Groups that share files (see the table) run one after another, not in
-     parallel.
+   - Groups that share files (see the table) run one after another.
 8. **After all merges:**
    - run one full runbook §10 gate on the merged build, under the token:
      `make test`, `vm-deploy`, `vm-health`, `vm-test-swift ARGS=--fixture`,
      `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e`, `vm-fixture`;
-   - run `actionaudit` (runbook §9), because most of these touch the write
-     path;
+   - run `actionaudit`;
    - rerun the fp120 scenario on a guest KopiaTest
-     (`tools/fp120-scenario.sh all`, runbook "A scenario against a
-     table"). The 158 and 159 MISMATCHes should be gone. Update
-     `tools/fp120-expected.tsv` limits as needed;
-   - don't run on debugexercise or the host without a fresh go-ahead.
-9. **Never merge to main or push without the user asking.** Report a
-   summary of at most 10 bullet points, one sentence each, when done.
+     (`tools/fp120-scenario.sh all`). The 158 and 159 MISMATCHes should be
+     gone. Update the `limits` in `tools/fp120-expected.tsv` as needed;
+   - **don't** run on debugexercise or the host without a fresh go-ahead.
+9. **Never push, and never merge the fix branches to main, without the
+   user asking.** When done, report in at most 10 bullet points, one
+   sentence each.
 
-## Decisions for the user
+## Decisions
 
-Fill in **Your decision** for each (yes / no / changed). "Rec" is Claude's
-recommendation. Each line names where the proposal is written in full.
+Each decision has a status: **Decided** (the user's answer, quoted) or
+**Awaiting the user** (an explanation follows, then Claude's
+recommendation). The full proposals are in the issue named.
 
 ### Working-set feed (147)
 
-1. **Change journal, stage 1.** Persist the pending sets on close.
-   → 160. **Already decided: yes** ("stage 1 is good", 2026-11-10).
+1. **Change journal, stage 1: persist the pending sets on close.** → 160.
+   **Decided: yes** ("stage 1 is good").
 2. **Batching experiment, then paging with `moreComing`.** → 161.
-   **Already decided: yes** ("yes. do that.").
+   **Decided: yes** ("yes. do that.").
 3. **When should KopiaWriter close a session, once `invalidate` no longer
-   does?** (156)
-   - Rec: on domain removal or reconfiguration, and on writer exit (after
-     160 has persisted the pending sets).
-   - Also after a long idle period (30 min with no Provider attached and
-     nothing pending), so an abandoned domain doesn't hold the store open
-     forever.
+   does?** (156) **Awaiting the user.**
+   - *Background.* KopiaWriter is the background helper that keeps a r/w
+     domain's session open: the store, the repository connection, and the
+     30 s commit timer. Today, every time fileproviderd stops an idle
+     Provider (`invalidate`), the Provider tells the writer to close that
+     session (156). The fix stops this, so the session outlives the
+     Provider. Then something else has to decide when it does close.
+   - *What "abandoned domain" means.* A domain whose session is still open
+     in the writer while no Provider will use it for a long time, or ever.
+     Examples:
+     - you haven't touched the mount for days, so fileproviderd never
+       restarts the Provider;
+     - the domain was removed with `fileproviderctl` or by the system, not
+       through our app, so our "remove domain" path never sends the close;
+     - the app crashed in the middle of removing a domain.
+   - *What it costs if nothing closes it:*
+     - the writer holds that domain's `store.bbolt` file lock, so tools like
+       `kvdump` can't open it;
+     - it keeps the repository connection and its memory;
+     - it keeps polling and rebasing for other clients' snapshots: network
+       traffic for a domain nobody is looking at.
+
+     Edits aren't at risk: the 30 s debounce commits them either way.
+   - *Rec.* Close on domain removal or reconfiguration, and on writer exit
+     (after 160 has saved the pending sets). Also close a session that has
+     had no Provider attached and nothing pending for 30 minutes. The next
+     Provider simply opens it fresh, which costs one open (a few seconds).
    - Your decision:
 4. **Measure W2/W3 on the host for a day** (162, after the guest check).
-   - Rec: yes, once 162's detector has been shown to fire on the guest. It
-     only adds log lines.
-   - Your decision:
+   **Decided: yes.**
 
 ### Mutation answers (148)
 
-5. **`stillPendingFields` for fields we don't store.**
-   - Rec: store mtime on its own as 143 plans, and never return a partial
-     pending set (risk of a retry loop like 119).
-   - After 143 lands, check on the guest whether `fields=192` repeats. If
-     it does, store `creationDate` (BirthTime already exists for package
-     files).
+5. **`stillPendingFields` for fields we don't store.** Store mtime on its
+   own (143), never return a partial pending set, and check `fields=192`
+   on the guest after 143. **Decided: yes.**
+6. **`.mayAlreadyExist` matching.** (154 waits on this.) **Awaiting the
+   user.**
+   - *What it is.* An option fileproviderd sets on a `createItem` call. It
+     is a request to us, not a reply: "here is an item I found on disk; it
+     may be one you already have. If so, tell me which one."
+   - *When fileproviderd sends it.* The header lists two cases:
+     - fileproviderd lost its sync state and finds files on disk it can no
+       longer map to our items, for example after a backup restore, a
+       migration to a new Mac, or (likely for us) a database reset or stream
+       reset. It then re-imports every file in the mount this way;
+     - it merges two directories, because we answered the same ID for both.
+   - *What happens today.* We ignore the option and treat each call as a
+     brand-new file. The new record then collides with the existing name
+     (`.filenameCollision`), and fileproviderd renames one of them. After a
+     re-import you would see duplicate "(restored)"-style copies, and a new
+     record per file to commit. A dataless file with no contents crashes
+     into 154's endless retry.
+   - *The proposal, cheapest checks first (the header asks for that order,
+     because it may run on every file):*
+     - same parent, same name, same type;
+     - then, for a file, the same size and mtime (to the second) as a
+       **clean** record;
+     - a match returns that existing record (its ID and version), and
+       fileproviderd adopts it with no upload and no duplicate. A directory
+       matches on name and type, and its children are then matched one by
+       one;
+     - with no match and no contents (dataless on disk), return a nil item,
+       as the header says, which fixes 154. No content hashing for now.
+   - *Rec:* yes.
    - Your decision:
-6. **`.mayAlreadyExist` matching.** This unblocks 154.
-   - Rec: yes, cheapest matching first. A file matches a clean record with
-     the same parent, name, type, size and mtime (to the second).
-   - A directory matches by name and type.
-   - With no match and no contents, return a nil item, as the header says.
-     No content hashing for now.
-   - Your decision:
-7. **`.deletionConflicted`: keep giving the item a new ID.**
-   - Rec: yes. IDs are never reused (I3), and the header allows it.
-   - Your decision:
-8. **`baseVersion`: keep last-writer-wins for modify, but answer
-   `.deletionRejected` for a stale delete.**
-   - The case: a clean item whose base changed through a rebase after the
-     `baseVersion` it was deleted against.
-   - Rec: yes. Without it, a remote edit is silently lost to a local delete
-     that was made against the older version. fileproviderd then re-creates
-     the item with the new content.
+7. **`.deletionConflicted`: keep giving the re-created item a new ID.**
+   **Decided: yes** ("never re-use IDs").
+   - *Your question: do we use the kopia object ID as the item ID?* No.
+     There are two different identifiers:
+     - The **item ID** is what fileproviderd uses to name an item: `i33`,
+       `i54`, and so on. The store mints them from a counter
+       (`store.go` `nextIDLocked`), one per item. They are never derived
+       from content and never reused, so two files with identical bytes
+       still have different item IDs.
+     - The **content version** is how fileproviderd decides whether to
+       re-download. For a clean file it is the kopia ObjectID of its bytes
+       (`local:<gen>` while dirty). Identical content gives the same
+       version, which is correct and what makes an unchanged commit cheap
+       (050).
+
+     So "never reuse IDs" applies to item IDs only, and that's what
+     decision 7 keeps.
+8. **`baseVersion`: answer `.deletionRejected` for a stale delete.**
+   **Awaiting the user.**
+   - *Your question: is this an unfixable rebase issue?* No. It's fixable,
+     and the fix is the proposal. The scenario:
+     - another Mac commits a new version of `report.txt`. Our session
+       rebases onto it, and the store's record now holds the new content.
+       The working-set feed is about to tell fileproviderd;
+     - before fileproviderd has applied that update, you delete
+       `report.txt` in Finder. fileproviderd sends `deleteItem` with
+       `baseVersion` = the old version, the one it last knew;
+     - today we ignore `baseVersion` and delete. The next commit removes
+       the file, and the other Mac's edit disappears from the latest
+       snapshot. It survives only in older snapshots, and nobody is told;
+     - the header gives the fix: fail the delete with `.deletionRejected`
+       when "the baseVersion is out of date". fileproviderd then puts the
+       file back on disk with the new content. You see it reappear,
+       updated, and can delete it again knowingly.
+   - It's narrow: only a delete that races a remote update, on a file that
+     wasn't edited locally. Modify keeps last-writer-wins (design Q8).
+   - *Rec:* yes.
    - Your decision:
 
 ### Fetch (149, 163)
 
-9. **`.strictVersioning`: honour it.** In `fetchPartialContents`, fail with
-   `.versionNoLongerAvailable` when the flag is set and our version differs
-   from the requested one.
-   - Rec: yes. It's about 5 lines on `fetchConsistently`. It only means
-     "don't mix versions in one file". It is not Apple's version browser,
-     which 163 researches separately.
-   - Your decision:
+9. **`.strictVersioning`: honour it** in `fetchPartialContents`.
+   **Decided: yes.**
 10. **`.versionNoLongerAvailable` from `fetchContents`: never return it.**
-    - Rec: yes, never. The header doesn't ask for it, and we return the
-      current version with a matching item (F1).
-    - Your decision:
-11. **`.knownSparseRanges`: set it when the reported range is `[0, size)`.**
-    - Rec: yes. It's one line, low value but free.
-    - Your decision:
-12. **Directory versions (`dir-version`): information only, except for
-    packages.** fpstate and fpaudit would treat a package's version
-    mismatch as real.
-    - Rec: yes, and do it together with 157.
-    - Your decision:
-13. **Keep a symlink's `local:<gen>` version across a commit** (stops one
-    placeholder rewrite).
-    - Rec: no for now. It's low value; revisit if the churn shows up live.
-    - Your decision:
-14. **`prefetch.growTo`: report an error on a short repository read
-    instead of recording zeros.**
-    - Rec: yes. It's small, and silent zeros are the worst failure.
-    - Your decision:
-15. **Document versions (Browse All Versions) from kopia snapshots.**
-    → 163, research.
-    - Rec: do the research only. Decide on building it from 163's findings.
-    - Your decision:
+    **Decided: yes.**
+11. **`.knownSparseRanges` when the range is `[0, size)`.** **Decided: yes.**
+12. **`dir-version` is information only, except for packages** (fpstate
+    and fpaudit), done with 157. **Decided: yes.**
+13. **Keep a symlink's `local:<gen>` across a commit.** **Decided: no.**
+14. **`prefetch.growTo`: error on a short repository read instead of
+    zeros.** **Decided: yes.**
+15. **Document versions from kopia snapshots.** → 163. **Decided: research
+    only.**
 
 ### Enumeration and actions (150)
 
-16. **Page directory listings by the last name sent instead of by offset.**
-    - Rec: yes. It's small, and a resumed page then never skips a child
-      (which fileproviderd may read as a delete). No multi-page listing has
-      been seen live, so the priority is low.
-    - Your decision:
-17. **`dir.enumerateChanges`: keep answering "no changes, same anchor".**
-    - Rec: yes, until the new `.error` log line shows a call.
-    - Your decision:
-18. **Working-set starting list: keep it empty, and run D step 2.**
-    - D step 2: raise the `workingSet.enumerateItems` log line to `.error`,
-      then compare `fileproviderctl dump` counts on the guest before and
-      after a forced re-enumeration.
-    - Rec: yes to both. If the counts drop, seed the list with
-      `ModifiedRecords`.
-    - Your decision:
-19. **Trash enumerator: fail with `NSFeatureUnsupportedError`, as the header
-    says, instead of returning an empty enumerator.**
-    - Rec: yes, but only after a guest check that fileproviderd stops
-      asking (32 calls a day now) and nothing breaks in Finder.
-    - Your decision:
+16. **Page directory listings by last name, not offset.** **Decided: yes.**
+17. **`dir.enumerateChanges` keeps answering "no changes".** **Decided:
+    yes.**
+18. **Keep the working-set starting list empty, and run D step 2** (raise
+    the log line to `.error`, then compare guest `fileproviderctl dump`
+    counts before and after a forced re-enumeration). **Decided: yes to
+    both.**
+19. **Trash enumerator fails with `NSFeatureUnsupportedError`**, after a
+    guest check. **Decided: yes.**
 
 ### Item builders (146) and Z (151)
 
-20. **D1: the `.metadata_never_index` sentinel.** `item.get` returns it
-    only while its parent exists and is named `.git`, and `not-found`
-    otherwise.
-    - Rec: yes. fileproviderd then removes stale sentinels, which is the
-      intent.
-    - Your decision:
-21. **D2: a symlink whose target can't be read.** Fail the op as
-    retryable, instead of answering the symlink with no target (the 065
-    failure shape).
-    - Rec: yes.
-    - Your decision:
-22. **xattrs set after create (`kMDItemWhereFroms`) aren't stored.** The
-    proposal is to widen design.md Q5's documented limit.
-    - Rec: not yet. First test on the guest whether a binary-plist value
-      (the real shape) or a write before the first upload changes the
-      result. If fileproviderd never sends a `modifyItem` for it, document
-      the limit. If it sometimes does, it's a bug.
-    - Your decision:
+20. **D1: return the sentinel only under an existing `.git` directory.**
+    **Decided: yes.**
+21. **D2: a symlink target read failure fails the op as retryable.**
+    **Decided: yes.**
+22. **xattrs set after create (`kMDItemWhereFroms`).** **Decided: "do
+    research and attempt to discover if needed".** On the guest:
+    - repeat with a binary-plist value and with a write before the first
+      upload;
+    - check whether fileproviderd ever sends a `modifyItem` with
+      `.extendedAttributes`;
+    - find out why or why not.
 
-### Bug fixes that need a choice
+    Then either document the limit in design.md Q5 or file a bug.
 
-23. **158 (name swap).** Two options:
-    - (a) accept the rename by parking the sibling that holds the name
-      under a hidden temporary name until its own rename arrives;
-    - (b) answer differently, so fileproviderd sends the other rename
-      first.
+### Bug fix that needs a choice
 
-    - Rec: the agent quotes the header's `filenameCollision` text, then
-      tries (b) on the guest first. It's less code and keeps the store
-      simple. Fall back to (a) if fileproviderd never reorders.
+23. **How to fix 158 (the name swap).** **Awaiting the user.**
+    - *"The agent"* means the sub-agent that will work on 158 (group C).
+    - *The problem.* `mv A tmp; mv B A; mv tmp B` swaps two files' names.
+      fileproviderd coalesces the three moves and sends us one rename at a
+      time. The first is "rename item i33 (old B) to `swapB.txt`". But our
+      store still has item i32 (old A) holding `swapB.txt`, because i32's
+      own rename hasn't arrived yet. A directory can't hold two items with
+      the same name, so we answer `.filenameCollision`.
+    - *What goes wrong.* The header says that on `.filenameCollision` "the
+      system will be responsible for resolving the collision, by renaming
+      one of the colliding items". On macOS 27.2 it didn't: it retried the
+      same rename (8 times in 22 min, then throttled) and never sent i32's
+      rename. The store and the snapshots keep the old names, so the
+      snapshot holds each file's contents under the other's name, and both
+      files show as "waiting to upload" forever.
+    - *Two ways out.* Both are allowed by the header, which says the
+      extension "can chose to either resolve the collision by moving one of
+      the items away, or reject …":
+      - (a) **Move the other item away ourselves.** Accept i33's rename,
+        and give i32 a hidden temporary name (in the same directory, not in
+        snapshots). When i32's own rename arrives, it gets its real name.
+        This is the header's first option.
+      - (b) **Answer differently**, hoping fileproviderd then sends i32's
+        rename first. No error code says "retry after the others", and the
+        guest shows it doesn't reorder on `.filenameCollision`.
+    - *Rec (changed from the first draft):* (a). It's the header's own
+      first option, and the observed behaviour rules out relying on
+      fileproviderd for (b). The agent must also handle a parked item whose
+      rename never comes (for example, it was really deleted). At the next
+      commit, report it to fileproviderd under its temporary name rather
+      than losing it, and log it at `.error`.
     - Your decision:
 
 ### Branch and cleanup
 
-24. **Merge `120-fp-consistency` to main.**
-    - Rec: yes, after `actionaudit`. The rest of the §10 gate passed on the
-      merged build (2026-11-09/10), and the host runs this build.
-    - Your decision:
-25. **Remove the old agent worktrees** under `.claude/worktrees/` (from
-    the 120 round).
-    - Rec: yes. All their branches are merged.
-    - Your decision:
-26. **Your cleanup in production `/a` (not a decision, a reminder).**
+24. **Merge `120-fp-consistency` to main**, after `actionaudit`. **Decided:
+    yes** (restart step 0; no push).
+25. **Remove the old agent worktrees.** **Decided: yes** (restart step 0).
+26. **Cleanup in production `/a`: the user's own task, "I'll do it
+    later".**
     - Folders: `debugexercise/fp120-20261110-170810` and
       `debugexercise/fp120-20261110-170923`.
     - Snapshots: `faacc5af36b63e17a67064de029bb093`,
       `1d5f723bc7eb8627f12f9ecd1ac3114d`, `bb6a50d72bf85c3f7cce007030cb1edb`,
       `af746d6b842920f856fa5f460a06733c`, `1dbf85afdba117d1247ded07e2624348`.
-    - The swapA/swapB pending items (158) go away when the folder is
+    - The swapA/swapB pending items (158) go away when the second folder is
       deleted.
 
 ## Follow-up issues from 120 (152 onwards)
 
-| # | Pri | Type | What | Needs decision |
+| # | Pri | Type | What | Decisions |
 |---|---|---|---|---|
 | [[152-item-get-on-closing-session-answers-not-found]] | high | bug | An op on a closing session answers `not-found`, so fileproviderd deletes the item's disk copy | — |
 | [[153-store-rename-accepts-cycle-and-bad-parent]] | medium | bug | `Store.Rename` accepts a move into the item's own descendant, or under a tombstone or file. Also: deleting root answers `op-failed`; ancestor walks can loop | — |
-| [[154-create-mayalreadyexist-without-contents-retries-forever]] | medium | bug | A reimport create with no contents opens `""` and is retried forever | 6 |
+| [[154-create-mayalreadyexist-without-contents-retries-forever]] | medium | bug | A reimport create with no contents opens `""` and is retried forever | 6 (awaiting) |
 | [[155-rebase-forgets-uncommitted-moves]] | high | bug | A rebase drops or swaps an uncommitted move/rename (data loss) | — |
-| [[156-invalidate-closes-writer-session]] | high | bug | A graceful Provider exit closes the writer session, dropping the feed | 3 |
-| [[157-package-rebase-keeps-pkg-generation]] | medium | bug | A package changed by a rebase keeps its old `pkg:<gen>` | (12) |
-| [[158-name-swap-via-temp-deadlocks-renames]] | high | bug | Swapping two names via a temp name retries forever; store keeps old names | 23 |
+| [[156-invalidate-closes-writer-session]] | high | bug | A graceful Provider exit closes the writer session, dropping the feed | 3 (awaiting) |
+| [[157-package-rebase-keeps-pkg-generation]] | medium | bug | A package changed by a rebase keeps its old `pkg:<gen>` | 12 (yes) |
+| [[158-name-swap-via-temp-deadlocks-renames]] | high | bug | Swapping two names via a temp name retries forever; store keeps old names | 23 (awaiting) |
 | [[159-tagdata-stored-in-archive-encoding]] | medium | bug | Finder tags are stored in fileproviderd's archive encoding, not Finder's | — |
 | [[160-persist-pending-working-set-changes-on-close]] | high | feature | 147 stage 1: persist pending changes on close; fixes W1, W1b, W4 | 1 (yes) |
 | [[161-page-working-set-feed-by-suggested-batch-size]] | medium | research | 20,100-file experiment, then page the feed with `moreComing` | 2 (yes) |
-| [[162-measure-working-set-loss-windows-w2-w3]] | medium | research | Measure W2/W3 first; decide on a journal from the numbers | 4 |
-| [[163-kopia-snapshots-as-file-versions]] | medium | research | `.strictVersioning` explained; can kopia history appear as macOS document versions? | 9, 15 |
+| [[162-measure-working-set-loss-windows-w2-w3]] | medium | research | Measure W2/W3 first (host day approved); decide on a journal from the numbers | 4 (yes) |
+| [[163-kopia-snapshots-as-file-versions]] | medium | research | `.strictVersioning` explained; can kopia history appear as macOS document versions? | 9 (yes), 15 (research only) |
 | this issue (164) | high | research | The decisions above and the coordination plan | — |
-
-Small items with no issue of their own go to the group named below, once
-they're approved: decisions 5, 7, 8, 10, 11, 13, 14, 16–22.
 
 ## Work groups (one sub-agent each)
 
-Groups that share files run one after another. The order also respects
-dependencies.
+Groups that share files run one after another. The order respects
+dependencies, and an awaiting decision blocks only its own group.
 
-| Group | Issues / decisions | Main files | Runs after |
-|---|---|---|---|
-| A | 156 + 160 (+3) | `session.go` close/adopt, `Extension.swift` invalidate, `Writer/main.swift` | — |
-| B | 155, then 157 (+12) | `rebase.go`, fpstate/fpaudit (12) | — |
-| C | 153 + 158 (+23) | `store.go` Rename, `ops.go` modify | — |
-| D | 159 | Swift `Item`/`Extension` tagData, `metadata` | — |
-| E | 152 | `session.go` in-flight/getLocked, ops not-found paths | A |
-| F | 154 (+6, 5, 7, 8) | `ops.go` create/delete, `store.go` | C |
-| G | 161 | feed drain, `Enumerator.swift` | A |
-| H | 162 | log lines, counting script | A, G |
-| I | 163 research (+9, 10, 11, 15) | Swift fetch path (9, 11) | — |
-| J | small approved items: 13, 14, 16–22 | various; split if the list is long | B, C |
+| Group | Issues / decisions | Main files | Runs after | Blocked on |
+|---|---|---|---|---|
+| A | 156 + 160 (+3) | `session.go` close/adopt, `Extension.swift` invalidate, `Writer/main.swift` | — | 3 |
+| B | 155, then 157 (+12) | `rebase.go`, fpstate/fpaudit (12) | — | — |
+| C | 153 + 158 (+23) | `store.go` Rename, `ops.go` modify | — | 23 |
+| D | 159 | Swift `Item`/`Extension` tagData, `metadata` | — | — |
+| E | 152 | `session.go` in-flight/getLocked, ops not-found paths | A | — |
+| F | 154 (+6, 5, 7, 8) | `ops.go` create/delete, `store.go` | C | 6, 8 |
+| G | 161 | feed drain, `Enumerator.swift` | A | — |
+| H | 162 | log lines, counting script | A, G | — |
+| I | 163 research (+9, 10, 11, 15) | Swift fetch path (9, 11) | — | — |
+| J | small decided items: 14, 16–22 (13 is no) | various; split in two if long (Go: 14, 16, 17, 20, 21; Swift and guest: 18, 19, 22) | B, C | — |
 
-First wave: A, B, C (then D and I as VM-light fillers). E, F and G follow
-as their predecessors merge.
+First wave: B, D and I, which need nothing from the user. A and C follow
+once 3 and 23 are answered. Then E, F, G, H and J as their predecessors
+merge.
 
 ## Progress
 
@@ -312,4 +366,9 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
 ## Notes
 
 - Built 2026-11-10 from the Findings of 146–151 and the user's comments in
-  147 and 149. The full proposals are in those issues. This is the index.
+  147 and 149. Rewritten the same day with the user's answers and the
+  explanations they asked for (3, 6, 7, 8, 23). The full proposals are in
+  those issues. This is the index.
+- Header text quoted from MacOSX 27.2 SDK `NSFileProviderReplicatedExtension.h`
+  (`NSFileProviderCreateItemMayAlreadyExist`, `deleteItem` error cases,
+  `modifyItem` filename collision).
