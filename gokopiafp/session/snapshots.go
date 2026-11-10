@@ -357,6 +357,9 @@ func (s *Session) bumpChangeAnchor() string {
 	gen++
 	v := strconv.FormatInt(gen, 10)
 	s.st.SetMeta(metaChangeGen, v)
+	// The reply hands v to fileproviderd. Persist it first: a crash before
+	// the drain wrote it would reopen at an older anchor (I5, prompts/147).
+	s.st.Flush()
 
 	return v
 }
