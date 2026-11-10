@@ -278,7 +278,11 @@ final class ExtensionTests: XCTestCase {
 
         ext.fetchHookBeforeRead = { [weak ext] ffi in
             ext?.fetchHookBeforeRead = nil
-            XCTAssertNoThrow(try session.modifyItem(.init(itemID: ffi.id, contentPath: edit.path)))
+            do {
+                _ = try session.modifyItem(.init(itemID: ffi.id, contentPath: edit.path))
+            } catch {
+                XCTFail("editing \(ffi.id) mid-fetch: \(error)")
+            }
             try? FileManager.default.removeItem(at: edit)
         }
     }
