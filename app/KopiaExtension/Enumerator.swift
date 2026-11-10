@@ -84,8 +84,9 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     /// `queue` below, never the global concurrent queue, since the
     /// framework's own pagination contract (sequential: wait for
     /// `finishEnumerating(upTo:)` before requesting the next page) isn't
-    /// something our code enforces on its own.
-    private var cachedItems: [FFIItem]?
+    /// something our code enforces on its own. The session that listed them
+    /// is kept too: every page gets its capabilities (prompts/146).
+    private var cachedItems: (session: DomainSession, items: [FFIItem])?
     private let queue = DispatchQueue(label: "org.liqui.kopiabrowser.enumerator")
 
     init(ext: Extension, container: NSFileProviderItemIdentifier) {
@@ -115,15 +116,18 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
         queue.async {
             do {
                 let items: [FFIItem]
+                let session: DomainSession
                 if let cached = self.cachedItems {
-                    items = cached
+                    session = cached.session
+                    items = cached.items
                 } else {
-                    items = try self.ext.session().enumerate(container: self.container)
-                    self.cachedItems = items
+                    session = try self.ext.session()
+                    items = try session.enumerate(container: self.container)
+                    self.cachedItems = (session, items)
                 }
                 let (chunk, nextPage) = EnumerationPaging.page(items, from: page, pageSize: Self.pageSize(for: observer))
                 if !chunk.isEmpty {
-                    observer.didEnumerate(chunk.map(self.ext.makeItem))
+                    observer.didEnumerate(chunk.map { self.ext.makeItem($0, from: session) })
                 }
                 observer.finishEnumerating(upTo: nextPage)
                 extLog.info("dir.enumerateItems done container=\(self.container.rawValue, privacy: .public) count=\(chunk.count) total=\(items.count) nextPage=\(nextPage != nil)")
@@ -164,9 +168,10 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         extLog.info("workingSet.enumerateItems")
         DispatchQueue.global().async {
             do {
-                let items = try self.ext.session().workingSetBaseline()
+                let session = try self.ext.session()
+                let items = try session.workingSetBaseline()
                 if !items.isEmpty {
-                    observer.didEnumerate(items.map(self.ext.makeItem))
+                    observer.didEnumerate(items.map { self.ext.makeItem($0, from: session) })
                 }
                 observer.finishEnumerating(upTo: nil)
             } catch {
@@ -186,12 +191,13 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 // Also bounds a capability re-report batch in Go (prompts/135):
                 // the system takes at most 100x the suggested size per reply.
                 let batchSize = DirectoryEnumerator.resolvedSize(observer.suggestedBatchSize)
-                let changes = try self.ext.session().workingSetChanges(batchSize: batchSize)
+                let session = try self.ext.session()
+                let changes = try session.workingSetChanges(batchSize: batchSize)
                 extLog.info("workingSet.changes: +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)\(changes.more == true ? " (more)" : "", privacy: .public) batch \(batchSize)")
 
                 if let added = changes.added, !added.isEmpty {
                     for chunk in EnumerationPaging.chunks(added, size: batchSize) {
-                        observer.didUpdate(chunk.map(self.ext.makeItem))
+                        observer.didUpdate(chunk.map { self.ext.makeItem($0, from: session) })
                     }
                 }
 

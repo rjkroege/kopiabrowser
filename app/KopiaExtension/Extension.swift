@@ -395,9 +395,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             }
 
             do {
-                let ffi = try self.session().item(identifier: identifier)
+                let session = try self.session()
+                let ffi = try session.item(identifier: identifier)
                 extLog.info("item(for:) done item=\(identifier.rawValue, privacy: .public) name=\(ffi.name, privacy: .public)")
-                completionHandler(self.makeItem(ffi), nil)
+                completionHandler(self.makeItem(ffi, from: session), nil)
             } catch {
                 extLog.error("item(for:) failed item=\(identifier.rawValue, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
                 completionHandler(nil, Self.mapError(error))
@@ -493,7 +494,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("fetchContents done item=\(itemIdentifier.rawValue, privacy: .public) bytes=\(bytesReported) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
-                completionHandler(url, self.makeItem(ffi), nil)
+                completionHandler(url, self.makeItem(ffi, from: session), nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("fetchContents failed item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
@@ -587,7 +588,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("fetchPartialContents done item=\(ffi.name, privacy: .public) aligned=[\(start), \(end)) region=[\(reportedStart), \(reportedStart + reportedLength)) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
-                completionHandler(url, self.makeItem(ffi),
+                completionHandler(url, self.makeItem(ffi, from: session),
                                   NSRange(location: Int(reportedStart), length: Int(reportedLength)),
                                   [], nil)
             } catch {
@@ -602,8 +603,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
     // MARK: item construction
 
-    func makeItem(_ ffi: FFIItem) -> Item {
-        Item(ffi, readOnlyDomain: (try? session().isReadOnly) ?? true)
+    /// The Item for ffi, with the capabilities of the session that answered
+    /// it. Never session() again: that can fail, or wait ~30 s for the
+    /// writer (prompts/135), and a read-only answer for a r/w item is never
+    /// corrected, since capsMode records only the session's own mode
+    /// (121 item 12, prompts/146).
+    func makeItem(_ ffi: FFIItem, from session: DomainSession) -> Item {
+        Item(ffi, readOnlyDomain: session.isReadOnly)
     }
 
     // MARK: mutations (design §7)
@@ -716,7 +722,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
-                completionHandler(self.makeItem(ffi), [], false, nil)
+                completionHandler(self.makeItem(ffi, from: session), [], false, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("createItem failed name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
@@ -776,7 +782,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let ffi = try session.modifyItem(args)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("modifyItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
-                completionHandler(self.makeItem(ffi), [], false, nil)
+                completionHandler(self.makeItem(ffi, from: session), [], false, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("modifyItem failed item=\(itemID, privacy: .public) rename=\(renaming) reparent=\(reparenting) newParent=\(newParentID ?? "-", privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
@@ -806,15 +812,18 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             let recursive = options.contains(.recursive)
             extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs)")
 
+            var session: DomainSession?
             do {
-                try self.session().deleteItem(itemID, recursive: recursive)
+                let s = try self.session()
+                session = s
+                try s.deleteItem(itemID, recursive: recursive)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("deleteItem done item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                 completionHandler(nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("deleteItem failed item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
-                completionHandler(self.mapDeleteError(error, itemIdentifier: itemIdentifier))
+                completionHandler(self.mapDeleteError(error, itemIdentifier: itemIdentifier, session: session))
             }
 
             progress.completedUnitCount = 1
@@ -1137,10 +1146,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     /// deleteItem's error. A refusal on a r/o mount is .deletionRejected,
     /// carrying the item when it can be read: fileproviderd then puts the
     /// item back on disk (NSFileProviderReplicatedExtension.h, deleteItem).
-    func mapDeleteError(_ error: Error, itemIdentifier: NSFileProviderItemIdentifier) -> Error {
+    /// session is the one that refused (nil if none opened), so the item is
+    /// read from it and carries its capabilities.
+    func mapDeleteError(_ error: Error, itemIdentifier: NSFileProviderItemIdentifier,
+                        session: DomainSession?) -> Error {
         guard Self.isReadOnlyRefusal(error) else { return Self.mapError(error) }
-        if let ffi = try? session().item(identifier: itemIdentifier) {
-            return NSError.fileProviderErrorForRejectedDeletion(of: makeItem(ffi))
+        if let session, let ffi = try? session.item(identifier: itemIdentifier) {
+            return NSError.fileProviderErrorForRejectedDeletion(of: makeItem(ffi, from: session))
         }
         return Self.mapError(error, deleting: true)
     }
