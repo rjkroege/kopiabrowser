@@ -1502,7 +1502,7 @@ extension Extension {
         let tree = try session.subtree(of: identifier)
 
         let items: [AuditReport.ItemRecord] = tree.items.map { entry in
-            let item = makeItem(entry.item)
+            let item = makeItem(entry.item, from: session)
             return AuditReport.ItemRecord(
                 path: entry.path,
                 id: item.itemIdentifier.rawValue,
