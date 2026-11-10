@@ -68,6 +68,9 @@ final class DomainSession {
     /// fileproviderd holds stale capabilities until the working-set feed
     /// re-reports them (prompts/135). The opener signals the working set.
     let capsResync: Bool
+    /// The working-set feed owes fileproviderd changes from before this
+    /// Provider (prompts/160): the opener signals the working set.
+    let pendingChanges: Bool
 
     var isReadOnly: Bool { readOnly }
     /// Non-nil for a session pinned to one historical manifest (prompts/054's
@@ -97,12 +100,13 @@ final class DomainSession {
     }
 
     private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool, capsResync: Bool,
-                 transport: KopiaTransport?) {
+                 pendingChanges: Bool, transport: KopiaTransport?) {
         self.handle = handle
         self.baseManifest = baseManifest
         self.config = config
         self.readOnly = readOnly
         self.capsResync = capsResync
+        self.pendingChanges = pendingChanges
         self.transport = transport
     }
 
@@ -168,11 +172,27 @@ final class DomainSession {
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
 
         return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config,
-                             readOnly: readOnly, capsResync: result.capsResync ?? false, transport: transport)
+                             readOnly: readOnly, capsResync: result.capsResync ?? false,
+                             pendingChanges: result.pendingChanges ?? false, transport: transport)
     }
 
     func close() {
         try? KopiaFFI.callVoid(op: "repo.close", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
+    }
+
+    /// Let go of a KopiaWriter session without closing it (prompts/156):
+    /// it keeps its store, connection and debounce, and the next Provider
+    /// adopts it. The writer closes it on domain removal, on exit, or after
+    /// 30 min with no Provider and nothing to commit.
+    func detach() {
+        try? KopiaFFI.callVoid(op: "repo.detach", handle: handle, via: transport, args: nil as KopiaFFI.Nothing?)
+    }
+
+    /// What the Provider's invalidate() does with its session: detach a
+    /// writer session, close an in-process one (its store is in this
+    /// process, which is about to exit).
+    func release() {
+        if viaWriter { detach() } else { close() }
     }
 
     func item(identifier: NSFileProviderItemIdentifier) throws -> FFIItem {

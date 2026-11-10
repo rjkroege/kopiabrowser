@@ -79,7 +79,9 @@ struct KopiaBrowserApp: App {
                 DomainConfig.saveAll([], intentionalClear: true)
 
                 group.notify(queue: .main) {
-                    Shared.removeAllStateDirs(except: failed)
+                    // prompts/156: close the writer's sessions first.
+                    let removed = domains.map(\.identifier.rawValue).filter { !failed.contains($0) }
+                    WriterAgent.closeSessionThenRemoveState(for: removed, except: failed)
                 }
             }
         }
@@ -122,8 +124,9 @@ struct KopiaBrowserApp: App {
                     // DomainConfig entry behind — identifier-based match since
                     // --remove-domain-id takes a raw identifier, not a config.
                     DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != identifier })
-                    // prompts/091: mirror removeDomain(_:)'s state-dir cleanup too.
-                    Shared.removeStateDir(for: identifier)
+                    // prompts/091: mirror removeDomain(_:)'s state-dir cleanup
+                    // too, after the writer's session closes (prompts/156).
+                    WriterAgent.closeSessionThenRemoveState(for: [identifier])
                 }
             }
         }
@@ -371,6 +374,33 @@ enum WriterAgent {
                     appLog.error("writer: signal \(config.displayName, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
+        }
+    }
+
+    /// After a domain's removal: close its session in the writer, then
+    /// delete its state directory (prompts/156). A writer session outlives
+    /// its Provider, so the removal's invalidate no longer closes it; this
+    /// close flushes the domain's pending edits first. Runs off the main
+    /// thread (the flush can take seconds); `completion` runs on the main
+    /// queue afterwards.
+    static func closeSessionThenRemoveState(for domainIDs: [String], except kept: Set<String>? = nil,
+                                            completion: (() -> Void)? = nil) {
+        let underTests = NSClassFromString("XCTestCase") != nil  // as Shared.isRunningTests
+        let useWriter = !underTests && service.status == .enabled
+        DispatchQueue.global(qos: .userInitiated).async {
+            if useWriter {
+                for id in domainIDs {
+                    if let dir = Shared.stateDir(for: id) {
+                        WriterClient.closeDomainSession(stateDir: dir.path)
+                    }
+                }
+            }
+            if let kept {
+                Shared.removeAllStateDirs(except: kept)
+            } else {
+                for id in domainIDs { Shared.removeStateDir(for: id) }
+            }
+            if let completion { DispatchQueue.main.async(execute: completion) }
         }
     }
 

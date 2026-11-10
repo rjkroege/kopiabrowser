@@ -70,6 +70,32 @@ public final class WriterClient: KopiaTransport {
         return c
     }
 
+    /// Close the writer's session for a domain's state directory, if it has
+    /// one, and wait for it (prompts/156). The app calls this after removing
+    /// a domain and before deleting its state directory: a writer session
+    /// outlives its Provider, so the removal's invalidate no longer closes it,
+    /// and this close is what flushes the domain's pending edits (into the
+    /// outgoing repository, for a repository switch). Returns false when the
+    /// writer isn't reachable or had no session for it.
+    @discardableResult
+    public static func closeDomainSession(stateDir: String, timeout: TimeInterval = 5) -> Bool {
+        guard let c = connect(timeout: timeout) else { return false }
+        defer { xpc_connection_cancel(c.conn) }
+
+        let req: [String: Any] = ["op": "repo.closeDomain", "args": ["stateDir": stateDir]]
+        guard let d = try? JSONSerialization.data(withJSONObject: req) else { return false }
+        do {
+            let reply = try c.call(String(decoding: d, as: UTF8.self))
+            let obj = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any]
+            let closed = (obj?["result"] as? [String: Any])?["closed"] as? Bool ?? false
+            extLog.info("writer: repo.closeDomain \(stateDir, privacy: .public): \(reply, privacy: .public)")
+            return closed
+        } catch {
+            extLog.error("writer: repo.closeDomain \(stateDir, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
     private func handle(_ ev: xpc_object_t) {
         if xpc_get_type(ev) == XPC_TYPE_ERROR {
             extLog.error("writer: connection event \(String(cString: xpc_copy_description(ev)), privacy: .public)")

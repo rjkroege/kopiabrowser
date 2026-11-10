@@ -1124,6 +1124,17 @@ func (s *Store) SetMeta(key, value string) {
 	s.setMetaLocked(key, value)
 }
 
+// SetMetas stores several metadata keys at once. They are queued under one
+// lock, so the drain writes them in the same bbolt transaction.
+func (s *Store) SetMetas(kv map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for k, v := range kv {
+		s.setMetaLocked(k, v)
+	}
+}
+
 // GetMeta reads a metadata key.
 func (s *Store) GetMeta(key string) string {
 	s.mu.Lock()

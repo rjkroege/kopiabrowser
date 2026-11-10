@@ -88,13 +88,28 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   the last (prompts/135).
   A write refused while r/o shows as a sync error on the item
   (`.cannotSynchronize`); it uploads once the mount is r/w again.
-- Sessions outlive their Provider. When the Provider comes back, it adopts
-  the open session (`repo.open: adopting open session`). If KopiaWriter dies,
-  each Provider drops its session (`KopiaWriter went away`) and reopens it
-  on the next request.
+- Sessions outlive their Provider (prompts/156). `invalidate` detaches a
+  writer session instead of closing it (Provider log `invalidate: detaching
+  session N`; Go log `repo.detach: session N … stays open`; writer log
+  `repo.detach handle N`, or `peer pid P gone: detached handle N` for a
+  Provider that died). When the Provider comes back, it adopts the open
+  session (`repo.open: adopting open session N … (pendingChanges=…)`). The
+  writer closes a session only on domain removal (`repo.closeDomain: closing
+  session N`, sent by the app before it deletes the state dir), a reconfigured
+  open, SIGTERM, or `idle close: session N had no Provider for 30m… and
+  nothing to commit`. If KopiaWriter dies, each Provider drops its session
+  (`KopiaWriter went away`) and reopens it on the next request.
+- Every close persists the working-set changes still owed to fileproviderd
+  (Go log `close: persisting pending working-set changes: U updated, R
+  removed`, store meta key `pendingWorkingSet`); the next open reloads them
+  (`repo.open: reloaded pending working-set changes`) and the Provider logs
+  `session has pending working-set changes …; signalling the working set`
+  (prompts/160). A writer restart or domain reload inside the 30 s debounce
+  therefore still clears the "waiting to upload" badge.
 - **Rebuilding while it runs:** it's a process of the old build, like a
   Provider. After deploying a new build, kill it (`pkill -x KopiaWriter`;
-  SIGTERM closes its sessions, which flushes pending edits). launchd starts
+  SIGTERM closes its sessions, which flushes pending edits and persists the
+  pending working-set changes). launchd starts
   the new binary on the next connection. Kill it *after* the new files are
   in place: a connected Provider gets it relaunched at once, and a writer
   started before the copy keeps the old build (prompts/130). Each start

@@ -192,7 +192,8 @@ each maps 1:1 to a caller):
 | `repo.connect` | app UI: create config from storage params (filesystem/Storj) + password |
 | `repo.open` → repo handle | extension init (carries per-subdomain options, e.g. read-only mode, Q8) |
 | `repo.poll` | Finder "Fetch now" custom action + app Refresh button (Q4) |
-| `repo.close` | extension `invalidate()` |
+| `repo.close` | extension `invalidate()` for an in-process session; KopiaWriter exit (prompts/156) |
+| `repo.detach` / `repo.closeDomain` | `invalidate()` of a writer session / the app after removing a domain (prompts/156) |
 | `snapshot.latest` | subdomain bring-up; app status UI |
 | `snapshot.list` | app UI (and later `.snapshots/` history, Q3) |
 | `item.get` | `item(for:)` |
@@ -489,6 +490,28 @@ Transitions:
   `orphan` for manual recovery; content whose record is already clean at that
   generation (a completed snapshot whose delta unlink was interrupted) is dropped
   (`cleanup`).
+
+**Pending working-set changes across a close (prompts/160, 147 stage 1).** The
+transitions above that fileproviderd must hear about (clean transitions,
+rebase additions and removals) wait in the session's in-memory sets until the
+next `workingset.changes`. `Session.close` (any close: writer exit, domain
+removal, reconfiguration, idle close, an in-appex r/o session's invalidate)
+writes those sets, after the close-time flush has marked its own clean
+transitions, to the meta key `pendingWorkingSet`, in the same drain batch as
+`lastGracefulCloseAt`. The next open merges them back (removed beats updated),
+clears the key, and answers `pendingChanges: true`, on which the Provider
+signals the working set. An adopted session answers `pendingChanges` from its
+in-memory sets. A crash still loses them, and so does a reply that never
+reaches fileproviderd (prompts/162).
+
+**Session lifetime in KopiaWriter (prompts/156).** A writer session outlives
+its Provider: `invalidate()` sends `repo.detach`, not `repo.close`, and the
+next Provider adopts the session. The writer closes it on domain removal (the
+app sends `repo.closeDomain` after the removal, before deleting the state
+directory, so the flush lands first), on a repo.open with a different
+configuration, on exit (SIGTERM), and when no Provider has held it for 30
+minutes and it has nothing to commit (uncommitted edits or an upload keep it
+open; records stuck failing commit don't).
 
 **Packages (prompts/074).** fileproviderd may treat a bundle directory (seen
 live: an old-style `.nib` written by `git clone`) as one document-like item:
