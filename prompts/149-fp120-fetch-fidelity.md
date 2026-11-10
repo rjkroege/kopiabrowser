@@ -188,6 +188,13 @@ fixed.**
     returning the current version.
   - About 5 lines on top of `fetchConsistently`, plus a Swift test with the
     hook.
+
+the implications are not clear to me. the versioning support is to support Apple's versionned file scheme?
+Kopia repo is a natural fit for the versionned file scheme as we have... versions. pull this out into its own
+issue.
+
+→ filed as [[163-kopia-snapshots-as-file-versions]] (2026-11-10).
+
 - **G3, `.knownSparseRanges`:** adopt. Set it when the reported range is
   `[0, size)`. The header says it marks the whole file materialized and is
   ignored otherwise. The region is generous (prompts/018), so it often

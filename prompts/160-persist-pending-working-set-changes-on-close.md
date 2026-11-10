@@ -42,7 +42,7 @@ fileproviderd to ask on its own.
   (open/adopt path, `signalEnumerator(.workingSet)`); `app/Writer/main.swift`.
 - `design.md` Q3, §5.2; `runbook.md` §0.1.
 - Stage 2 (a full change journal, which covers W2 and W3) is
-  [[162-persisted-working-set-change-journal]].
+  [[162-measure-working-set-loss-windows-w2-w3]].
 
 ## Task
 

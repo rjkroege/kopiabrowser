@@ -67,6 +67,6 @@ commit or rebase is.
 - Interacts with [[160-persist-pending-working-set-changes-on-close]]: IDs
   left pending between pages must survive a close as well. Land 160 first,
   or test the two together.
-- If [[162-persisted-working-set-change-journal]] lands, its replay uses
+- If [[162-measure-working-set-loss-windows-w2-w3]] lands, its replay uses
   this paging.
 - VM: one holder at a time; end with `make vm-fixture`.
