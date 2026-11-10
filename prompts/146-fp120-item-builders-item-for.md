@@ -113,7 +113,14 @@ capsresync and repo.open's root. The bare `itemFromRecord` is used only by
   testEnumeratedItemsMatchItemForOnFreshAndReopenedStore` (0be182f4) walks
   the fixture through `DirectoryEnumerator` and compares every
   `NSFileProviderItem` property with `item(for:)`, on a fresh store and
-  after a reopen. VM results: see below.
+  after a reopen. **Passes** (VM, guest macOS 27.2, 2026-11-09, both on
+  the pre-fix and the fixed tree).
+- **VM runs** (`make vm-test-swift ARGS=--fixture`, deploy a7309f9d,
+  healthy): on 0be182f4's app sources, ext 174 tests, 1 failure, which is
+  `testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`
+  (ExtensionTests.swift:273, XCTAssertFalse failed); app 91 tests, 0
+  failures. On fca0588b: ext 175 tests, 0 failures (1 skip, the
+  source-tree check); app 91 tests, 0 failures. `make vm-fixture` afterwards.
 - **121 item 12 (`makeItem` r/o fallback)**: **confirmed and fixed**,
   fca0588b. `makeItem(ffi)` called `session()` a second time and answered
   read-only when it threw. That happens when the cached session was dropped
