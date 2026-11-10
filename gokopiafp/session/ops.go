@@ -659,12 +659,20 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 // to the completion handler. Cloning Go-side, while the entry is held, lets
 // the byte cap evict the entry right after without racing the caller.
 // cachePath is still returned, but with destPath it may already be gone.
+//
+// alignment (optional, prompts/149): fetchPartialContents' alignment. With
+// it, [offset, offset+length) is fileproviderd's minimal range as given: it
+// is rounded outward and clamped to the file (alignedRequest), and the
+// region returned is trimmed to the alignment (alignedRegion), so it can be
+// reported as the fetched range as is. Without it (fetchContents), the
+// range is used as given and the region returned whole.
 func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
-		ItemID   string `json:"itemID"`
-		Offset   int64  `json:"offset"`
-		Length   int64  `json:"length"`
-		DestPath string `json:"destPath"`
+		ItemID    string `json:"itemID"`
+		Offset    int64  `json:"offset"`
+		Length    int64  `json:"length"`
+		Alignment int64  `json:"alignment,omitempty"`
+		DestPath  string `json:"destPath"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
@@ -687,6 +695,15 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 	de, err := gokopiafp.DecodeDirEntry(rec.Base)
 	if err != nil {
 		return errResponse(CodeOpFailed, "decoding base DirEntry for %q: %v", a.ItemID, err)
+	}
+
+	if a.Alignment < 0 {
+		return errResponse(CodeInvalidRequest, "content.ensure alignment %d", a.Alignment)
+	}
+
+	if a.Alignment > 0 {
+		start, end := alignedRequest(de.FileSize, a.Offset, a.Length, a.Alignment)
+		a.Offset, a.Length = start, end-start
 	}
 
 	var (
@@ -714,6 +731,10 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		}
 
 		return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
+	}
+
+	if a.Alignment > 0 {
+		region = alignedRegion(region, de.FileSize, a.Alignment)
 	}
 
 	return okResponse(map[string]any{
