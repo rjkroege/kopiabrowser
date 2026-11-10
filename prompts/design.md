@@ -244,6 +244,10 @@ Go structs), so the fine-grained ABI was rejected.
 - **Sync anchor** for the working-set enumerator = latest snapshot manifest ID
   (+ a local delta-generation counter). A new snapshot (made by us or by another
   kopia client) ⇒ new anchor ⇒ system re-enumerates changes.
+  In code it is the store's `changeGen` counter alone. It never goes
+  backwards: Go persists each new value before returning it, and when the
+  session won't open, `currentSyncAnchor` answers the highest anchor this
+  process handed out for the domain, else nil (prompts/147, 121 item 3).
 
 ### Q3 — Which snapshot does a subdomain show? *(resolved)*
 

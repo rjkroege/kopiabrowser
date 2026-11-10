@@ -202,6 +202,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                     }
                 }
 
+                WorkingSetAnchorWatermark.handOut(changes.anchor, domain: self.ext.domain.identifier.rawValue)
                 observer.finishEnumeratingChanges(
                     upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: changes.more ?? false)
 
@@ -228,10 +229,51 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         }
     }
 
+    /// Never an anchor behind one already handed out (invariant I5, 121 item
+    /// 3, prompts/147). When the session won't open, answer the highest
+    /// anchor this process has handed out for the domain, else nil; the old
+    /// "0" fallback went backwards. Off the caller's thread: session() can
+    /// wait about 30 s for the writer (prompts/135).
     func currentSyncAnchor(completionHandler: @escaping (NSFileProviderSyncAnchor?) -> Void) {
-        let sig = (try? ext.session().workingSetAnchor()) ?? "0"
-        extLog.info("workingSet.currentSyncAnchor \(sig, privacy: .public)")
-        completionHandler(NSFileProviderSyncAnchor(Data(sig.utf8)))
+        let domainID = ext.domain.identifier.rawValue
+        DispatchQueue.global().async {
+            let sig: String?
+            do {
+                sig = WorkingSetAnchorWatermark.handOut(try self.ext.session().workingSetAnchor(), domain: domainID)
+            } catch {
+                sig = WorkingSetAnchorWatermark.last(domain: domainID)
+                extLog.error("workingSet.currentSyncAnchor: no session (\(error.localizedDescription, privacy: .public)); answering \(sig ?? "nil", privacy: .public)")
+            }
+            extLog.info("workingSet.currentSyncAnchor \(sig ?? "nil", privacy: .public)")
+            completionHandler(sig.map { NSFileProviderSyncAnchor(Data($0.utf8)) })
+        }
+    }
+}
+
+/// The highest working-set anchor this process has handed to fileproviderd,
+/// per domain: the fallback for currentSyncAnchor when the session won't
+/// open (prompts/147). Go's anchor is a decimal generation, persisted before
+/// it is returned (session/snapshots.go bumpChangeAnchor).
+enum WorkingSetAnchorWatermark {
+    private static let lock = NSLock()
+    private static var highest: [String: String] = [:]
+
+    /// Records anchor as handed out for domain and returns it unchanged.
+    @discardableResult
+    static func handOut(_ anchor: String, domain: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let prev = highest[domain], let p = Int64(prev), let a = Int64(anchor), a < p {
+            return anchor
+        }
+        highest[domain] = anchor
+        return anchor
+    }
+
+    static func last(domain: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return highest[domain]
     }
 }
 

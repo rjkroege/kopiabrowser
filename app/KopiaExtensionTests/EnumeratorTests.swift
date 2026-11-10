@@ -475,11 +475,36 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertEqual(received, NSFileProviderSyncAnchor(Data(expected.utf8)))
     }
 
-    func testWorkingSetEnumeratorCurrentSyncAnchorFallsBackToZeroWhenSessionUnavailable() throws {
+    /// prompts/147 (121 item 3): no session and nothing handed out yet → nil,
+    /// never the old "0", which is behind any anchor fileproviderd holds.
+    func testWorkingSetEnumeratorCurrentSyncAnchorIsNilWhenSessionUnavailableAndNothingHandedOut() throws {
         let domain = try TestDomainHarness.makeDomain()
         TestDomainHarness.teardown(domain) // remove the DomainConfig before Extension ever opens a session
         let ext = Extension(domain: domain)
         let enumerator = WorkingSetEnumerator(ext: ext)
+
+        let exp = expectation(description: "currentSyncAnchor")
+        var received: NSFileProviderSyncAnchor?? = .none
+        enumerator.currentSyncAnchor { anchor in
+            received = .some(anchor)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+
+        XCTAssertNotNil(received, "completion handler not called")
+        XCTAssertNil(received ?? nil)
+    }
+
+    /// prompts/147 (121 item 3): no session, but this process already handed
+    /// out anchor 7 → answer 7, not something older.
+    func testWorkingSetEnumeratorCurrentSyncAnchorFallsBackToHighestHandedOut() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        TestDomainHarness.teardown(domain)
+        let ext = Extension(domain: domain)
+        let enumerator = WorkingSetEnumerator(ext: ext)
+        let id = domain.identifier.rawValue
+        WorkingSetAnchorWatermark.handOut("7", domain: id)
+        WorkingSetAnchorWatermark.handOut("3", domain: id) // lower: doesn't lower the watermark
 
         let exp = expectation(description: "currentSyncAnchor")
         var received: NSFileProviderSyncAnchor?
@@ -489,7 +514,24 @@ final class EnumeratorTests: XCTestCase {
         }
         wait(for: [exp], timeout: 5)
 
-        XCTAssertEqual(received, NSFileProviderSyncAnchor(Data("0".utf8)))
+        XCTAssertEqual(received, NSFileProviderSyncAnchor(Data("7".utf8)))
+    }
+
+    /// The anchor a change reply finishes with counts as handed out.
+    func testWorkingSetEnumeratorEnumerateChangesRecordsTheFinishedAnchor() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let enumerator = WorkingSetEnumerator(ext: ext)
+
+        let exp = expectation(description: "enumerateChanges")
+        let spy = ChangeObserverSpy(exp)
+        enumerator.enumerateChanges(for: spy, from: NSFileProviderSyncAnchor(Data()))
+        wait(for: [exp], timeout: 10)
+
+        XCTAssertNil(spy.error)
+        let finished = spy.finishedAnchor.map { String(decoding: $0.rawValue, as: UTF8.self) }
+        XCTAssertNotNil(finished)
+        XCTAssertEqual(WorkingSetAnchorWatermark.last(domain: ext.domain.identifier.rawValue), finished)
     }
 
     // MARK: EmptyEnumerator
