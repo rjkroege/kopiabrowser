@@ -24,6 +24,15 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tools/vm/lib.sh
 
+# Guest only: this kills the Provider and turns the writer off. Refuse unless
+# SSH_HOST is a virtual machine (kern.hv_vmm_present=1) that isn't this Mac.
+host_uuid=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ {print $4}')
+read -r vmm guest_uuid < <(ssh -o BatchMode=yes "$SSH_HOST" \
+  "echo \$(sysctl -n kern.hv_vmm_present 2>/dev/null || echo 0) \$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'\"' '/IOPlatformUUID/ {print \$4}')") ||
+  die "STOP: can't reach $SSH_HOST"
+[ "$vmm" = 1 ] || die "STOP: $SSH_HOST is not a virtual machine (kern.hv_vmm_present=$vmm); this check runs on the guest only"
+[ -n "$guest_uuid" ] && [ "$guest_uuid" != "$host_uuid" ] || die "STOP: $SSH_HOST looks like this Mac; refusing"
+
 icloud_guard
 
 SRC_DIR="$GUEST_TESTREPO/source"

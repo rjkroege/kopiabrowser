@@ -1426,11 +1426,18 @@ enum Faults {
     }
 
     static var feedBatchSize: Int? {
+        #if DEBUG
         guard let n = config?.feedBatchSize, n > 0 else { return nil }
         return n
+        #else
+        return nil
+        #endif
     }
 
+    /// Debug only: in a Release build this is an empty function (the forced
+    /// death is never compiled in), besides config being nil there.
     static func exitAfterFeedReply(_ c: DomainSession.WorkingSetChanges) {
+        #if DEBUG
         guard let cfg = config, let until = cfg.exitAfterFeedReplyUntil, Date().timeIntervalSince1970 < until else {
             return
         }
@@ -1442,6 +1449,7 @@ enum Faults {
         }
         extLog.error("FAULT exitAfterFeedReply anchor=\(c.anchor, privacy: .public): exiting before the reply reaches fileproviderd")
         _exit(1)
+        #endif
     }
 
     private static func hit(_ ids: [String]?, _ id: String, _ what: String) -> Bool {
