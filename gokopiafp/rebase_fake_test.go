@@ -426,11 +426,11 @@ func TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes(t *testing.T) {
 
 // TestRebaseForgetsCleanSubtreeWhenAncestorVanishes is the counterpart to
 // TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes: when
-// subtreeHasDirtyContent is false — no local, never-uploaded bytes anywhere
+// subtreeHasLocalEdits is false — no local, never-uploaded bytes anywhere
 // under the vanished directory — rebaseDir must still take the ordinary
 // forgetSubtree path (design's "vanished clean records are forgotten"), not
 // over-conservatively flag a conflict. Nests a clean child under the clean
-// directory so the recursive (non-self) leg of subtreeHasDirtyContent is
+// directory so the recursive (non-self) leg of subtreeHasLocalEdits is
 // exercised too, not just the single-record base case.
 func TestRebaseForgetsCleanSubtreeWhenAncestorVanishes(t *testing.T) {
 	ctx := context.Background()
@@ -474,7 +474,7 @@ func TestRebaseForgetsCleanSubtreeWhenAncestorVanishes(t *testing.T) {
 
 // TestRebaseForgetsCleanRecordWhenUpstreamChangesKind is the counterpart to
 // TestRebaseKeepsDirtyRecordWhenUpstreamChangesKind: when the record at a
-// path that changed kind carries no local content (subtreeHasDirtyContent
+// path that changed kind carries no local content (subtreeHasLocalEdits
 // false), rebaseDir must forget the old record and register a fresh item for
 // the new kind, rather than conservatively preserving the stale one.
 func TestRebaseForgetsCleanRecordWhenUpstreamChangesKind(t *testing.T) {

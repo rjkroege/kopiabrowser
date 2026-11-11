@@ -1227,8 +1227,11 @@ prints `agree`, `known-limit (<reason>)` or `MISMATCH`, only the
 non-agreeing rows unless `-all`, then fpstate's four-way report for the
 whole domain and every pending item. A path no leg should have (a deleted
 one) or one the table doesn't list is a MISMATCH on `exists`. Directory
-versions are a built-in known limit (fpstate's `dir-version`). A
-package's descendants are not compared (fpstate skips them too).
+versions are a built-in known limit (fpstate's `dir-version`, information
+only: a directory is enumerated, never fetched). A package's version is
+the exception: a package is fetched, so a stale `pkg:<gen>` is a MISMATCH
+here and a `content-version` finding in fpstate (prompts/164 decision 12,
+157). A package's descendants are not compared (fpstate skips them too).
 fileproviderd's materialized and pending set items carry no item version
 and report `isUploaded` false for every item (macOS 27.2), so the `enum`
 leg compares only membership and errors. A run: prompts/151 "Guest dry

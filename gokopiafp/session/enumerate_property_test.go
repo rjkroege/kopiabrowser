@@ -21,13 +21,12 @@ package session
 // files in root and in "ext", which A never touches, so the expected merge is
 // a plain union.
 //
-// propCommitMovesBeforeRebase: A commits an uncommitted rename or reparent
-// before rebasing, and B rebases onto that commit before its own edits. With
-// it off, this test finds a rebase bug (prompts/150 "New bugs"): rebaseDir
-// matches a moved record by its current name, so an external commit that
-// changes the destination directory forgets the moved item (the name isn't in
-// the new listing), or swaps in another item's Base when the name is (a
-// rename onto a deleted base name).
+// A's renames and reparents stay uncommitted across rebases. Until
+// prompts/155 a commit had to come first: rebaseDir matched a moved record by
+// its current name, so an external commit that changed the destination
+// directory forgot the moved item, or swapped in another item's Base (a
+// rename onto a deleted base name). The named shapes are in
+// rebase_moves_test.go. KFP_PROP_SEEDS raises the seed count.
 
 import (
 	"encoding/json"
@@ -36,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -65,7 +65,6 @@ type enumProp struct {
 	bFiles  []propBFile
 	visible map[string][]string // dir ID -> B's names A has rebased onto
 	bSeq    int
-	moved   bool // a rename or reparent since A's last commit
 	history []string
 }
 
@@ -105,10 +104,6 @@ func enumerateList(t *testing.T, m *Manager, handle uint64, itemID string) []Ite
 
 	return out.Items
 }
-
-// propCommitMovesBeforeRebase: see the file comment. Turn it off to
-// reproduce the rebase-of-moved-records bug.
-const propCommitMovesBeforeRebase = true
 
 // propBundle is a package bundle without writeBundle's symlink, which the
 // fake's snapshot doesn't model.
@@ -293,7 +288,6 @@ func (p *enumProp) rename(n *propNode, name string) {
 
 	p.parked(holder)
 	n.name = name
-	p.moved = true
 }
 
 func (p *enumProp) reparent(n *propNode, parent string) {
@@ -312,7 +306,6 @@ func (p *enumProp) reparent(n *propNode, parent string) {
 
 	p.parked(holder)
 	n.parent = parent
-	p.moved = true
 }
 
 func (p *enumProp) remove(n *propNode) {
@@ -344,13 +337,6 @@ func (p *enumProp) remove(n *propNode) {
 // onto the result.
 func (p *enumProp) externalCommit() {
 	p.t.Helper()
-
-	if propCommitMovesBeforeRebase && p.moved {
-		commit(p.t, p.m, p.a)
-		rebase(p.t, p.m, p.b)
-		p.moved = false
-		p.logf("A commit (moves), B rebase")
-	}
 
 	for k := 1 + p.rng.Intn(3); k > 0; k-- {
 		switch op := p.rng.Intn(3); {
@@ -519,6 +505,10 @@ func TestDirEnumerateProperty(t *testing.T) {
 	seeds, steps := 12, 80
 	if testing.Short() {
 		seeds, steps = 3, 40
+	}
+
+	if n, err := strconv.Atoi(os.Getenv("KFP_PROP_SEEDS")); err == nil && n > 0 {
+		seeds = n
 	}
 
 	for seed := int64(1); seed <= int64(seeds); seed++ {

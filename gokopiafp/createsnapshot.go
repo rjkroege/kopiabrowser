@@ -85,6 +85,23 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
 	}
 
+	// Another client may have written since either handle last looked: a
+	// sibling subdomain in another process (prompts/092), or another Mac or
+	// the kopia CLI whose snapshot this store has rebased onto (prompts/165).
+	// The overlay's clean entries then name objects only that client wrote,
+	// and the uploader's VerifyObject on a stale upload handle fails with
+	// "object not found" on every commit until the session reopens. So both
+	// handles are refreshed before every commit, whole-kTLD and subpath
+	// alike. The upload handle is used only inside CreateSnapshot, which
+	// holds the kTLD's commit lock, so no upload is in flight on it here.
+	if rerr := r.read.Refresh(ctx); rerr != nil {
+		return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle before commit")
+	}
+
+	if rerr := r.upload.Refresh(ctx); rerr != nil {
+		return SnapshotResult{}, errors.Wrap(rerr, "refreshing upload handle before commit")
+	}
+
 	root, ov, err := BuildOverlay(r.upload, st)
 	if err != nil {
 		return SnapshotResult{}, err
@@ -111,18 +128,9 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 			return SnapshotResult{}, errors.New("subpath splice: BuildOverlay returned an unexpected root type")
 		}
 
-		// A sibling slice may be a different process whose commit neither
-		// handle here has seen: refresh both, or "current" is stale and the
-		// splice's reads of the sibling's freshly written directories through
-		// the upload handle fail with "object not found" (prompts/092).
-		if rerr := r.read.Refresh(ctx); rerr != nil {
-			return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle before subpath splice")
-		}
-
-		if rerr := r.upload.Refresh(ctx); rerr != nil {
-			return SnapshotResult{}, errors.Wrap(rerr, "refreshing upload handle before subpath splice")
-		}
-
+		// Both handles were refreshed at the top of CreateSnapshot, so
+		// "current" includes a sibling slice's commit from another process
+		// and the splice can read its directories (prompts/092, 165).
 		current, cerr := r.LatestSnapshot(ctx, source)
 		if cerr != nil {
 			return SnapshotResult{}, errors.Wrap(cerr, "resolving current source root for subpath splice")

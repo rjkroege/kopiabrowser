@@ -182,6 +182,24 @@ func (rec *Record) baseName() string {
 	return de.Name
 }
 
+// BaseName is the item's name in the base snapshot ("" without a Base).
+func (rec *Record) BaseName() string {
+	return rec.baseName()
+}
+
+// Moved reports whether a live, base-backed record sits somewhere other than
+// its base placement: an uncommitted rename or reparent (design.md §5.2).
+// A Graft (Base set, BaseParentID empty, prompts/069) has no base placement in
+// this store and is not Moved. Rebase pairs a Moved record with the upstream
+// entry at its base placement, never by its current name (prompts/155).
+func (rec *Record) Moved() bool {
+	if rec.Tombstone || rec.Base == nil || rec.BaseParentID == "" {
+		return false
+	}
+
+	return rec.ParentID != rec.BaseParentID || rec.Name != rec.baseName()
+}
+
 // Modified reports whether this record changes anything relative to the base
 // snapshot (content, existence, or placement) and therefore still needs
 // uploading. A tombstone whose deletion has already been captured by a
@@ -1852,6 +1870,39 @@ func (s *Store) subtreeDirtyLocked(itemID string) bool {
 	return false
 }
 
+// SubtreeModified reports whether itemID, or any live record registered
+// under it, changes the base snapshot (Record.Modified): Created or
+// content-modified, metadata-modified, or moved/renamed. Pending tombstones
+// below it are not counted. Rebase must not forget such a subtree when it
+// vanishes upstream: that would lose the local edit (prompts/155: a record
+// moved into a directory another client deleted). Cost is O(registered
+// descendants).
+func (s *Store) SubtreeModified(itemID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.subtreeModifiedLocked(itemID)
+}
+
+func (s *Store) subtreeModifiedLocked(itemID string) bool {
+	rec, ok := s.getLocked(itemID)
+	if !ok || rec.Tombstone {
+		return false
+	}
+
+	if rec.Modified() {
+		return true
+	}
+
+	for _, childID := range s.childrenOfLocked(itemID) {
+		if s.subtreeModifiedLocked(childID) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // ModifiedRecords returns copies of every record that changes the base
 // snapshot. Cost is O(delta), not O(store).
 func (s *Store) ModifiedRecords() []Record {
@@ -2076,8 +2127,42 @@ func (s *Store) AdvanceBase(itemID string, baseJSON []byte) error {
 		return errors.Errorf("AdvanceBase: unknown item %q", itemID)
 	}
 
-	rec.Base = append(json.RawMessage(nil), baseJSON...)
+	advanceBaseLocked(&rec, baseJSON)
 	rec.BaseParentID = rec.ParentID
+	s.putRecordLocked(&rec)
+
+	return nil
+}
+
+// advanceBaseLocked replaces rec's Base. A package's content version is
+// pkg:<Generation> (its directory ObjectID only moves when it is
+// committed), so when a rebase brings a different tree (another ObjectID)
+// the generation is bumped, or fileproviderd keeps its old copy of the
+// package (prompts/157, 120 I4). Any change inside a package changes the
+// package's own ObjectID, so this covers descendants too.
+func advanceBaseLocked(rec *Record, baseJSON []byte) {
+	if rec.PackageType != "" && !bytes.Equal(baseObj(rec.Base), baseObj(baseJSON)) {
+		rec.Generation++
+	}
+
+	rec.Base = append(json.RawMessage(nil), baseJSON...)
+}
+
+// AdvanceMovedBase is AdvanceBase for a Moved record (prompts/155): it
+// replaces the Base with the newer snapshot's entry at the record's base
+// placement and keeps BaseParentID, so the record stays at its local
+// placement and stays Moved. baseJSON must carry the same name as the old
+// Base (it is the upstream entry at that placement).
+func (s *Store) AdvanceMovedBase(itemID string, baseJSON []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok {
+		return errors.Errorf("AdvanceMovedBase: unknown item %q", itemID)
+	}
+
+	advanceBaseLocked(&rec, baseJSON)
 	s.putRecordLocked(&rec)
 
 	return nil

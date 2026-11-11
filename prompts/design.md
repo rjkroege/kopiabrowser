@@ -499,6 +499,21 @@ Transitions:
   placement, `Dirty` clears, and its delta content is released → back to
   **Clean**; **Tombstones** are deleted. This clean transition is what the
   working-set change feed re-reports so the "waiting to upload" badge clears.
+- **Rebase** (`gokopiafp.Rebase`, Q3) onto another writer's snapshot: a
+  **Clean** record advances to the new base, or is forgotten when it
+  vanished upstream; **Created**, **Content-modified** and **Moved/renamed**
+  records are local edits and are kept (LWW, Q8). A **Moved/renamed** record
+  is paired with the upstream entry at its *base* placement, never by its
+  current name (prompts/155): gone upstream → kept, `conflict.detected`;
+  changed upstream → `conflict.detected`, and if its content is clean its
+  `Base` advances in place (a directory is reconciled first), so it stays
+  Moved and the next commit keeps the other writer's edit at the new place.
+  The upstream entry at the name it now occupies isn't its own. Likewise a
+  local-only record on a name whose base entry was deleted or moved away
+  locally (a tombstone) never takes that entry's `Base` or children. A
+  clean directory that vanished upstream is kept, with a conflict, while
+  anything registered under it is modified (`Store.SubtreeModified`), so a
+  record moved into it isn't lost.
 - **Crash reconcile** (open): delta content newer than the KV state re-marks the
   record **Content-modified**; content with no known record is left as an
   `orphan` for manual recovery; content whose record is already clean at that
@@ -538,6 +553,11 @@ store keeps it as an ordinary directory tree (snapshots stay browsable),
 with `Record.PackageType` (a UTType identifier) on the root. The item reports
 that type as its contentType with file-like capabilities; answering with
 `.folder` is an `itemKindMismatch`. The content version is `pkg:<generation>`.
+A local contents modify bumps the generation (`MarkPackage`), and so does a
+rebase that brings a different tree (`Store.AdvanceBase`, prompts/157): any
+change inside a package changes its directory ObjectID, so the root alone
+tells. A commit doesn't, so the version fileproviderd got for a local edit
+stands (as with files, prompts/050).
 A contents modify and `package.materialize` are ordered by one session lock
 (`Session.muPackage`), so a fetch returns one generation's tree with that
 generation's version (prompts/149).
@@ -753,6 +773,11 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   reification (perf-improvement #3). kopia's own locking handles multi-client
   access, including these two in-process handles. The read handle is refreshed
   after each upload so listing/history/conflict detection see the new manifest.
+  Both handles are refreshed at the start of every commit (under the kTLD's
+  commit lock, the only place the upload handle is used): after a rebase onto
+  another client's snapshot the overlay names objects only that client wrote,
+  and a stale upload handle failed every commit with "object not found"
+  (prompts/165).
 - **Q10 *(resolved)*** — extension entitlements include outgoing network
   (Storj); no proxy requirements beyond what Go networking already supports
   (`HTTPS_PROXY` et al. via `net/http` defaults). Nothing extra to design.
