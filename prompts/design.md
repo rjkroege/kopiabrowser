@@ -616,6 +616,8 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   fetched, so one instance lists each child once. A new instance resumed from
   a saved page repeats or skips one child per create or delete that sorts
   before the offset (pinned in `EnumeratorTests`, prompts/150).
+  `enumerateChanges` on a directory answers "no changes, same anchor"
+  (prompts/164 decision 17): changes reach fileproviderd through the working set only.
 - `item(for:)` → metadata store lookup (fault from repo if missing).
 - `fetchContents(for:)` → Go opens the file object (`repo.OpenObject`) and
   streams to the destination file.

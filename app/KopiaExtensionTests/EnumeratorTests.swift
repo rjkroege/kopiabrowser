@@ -523,6 +523,40 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertTrue(spy.deletedIdentifiers.isEmpty)
     }
 
+    /// prompts/164 decision 17: dir.enumerateChanges keeps answering "no
+    /// changes, same anchor" (changes reach fileproviderd through the working
+    /// set only), even when the directory did change, and never an error such
+    /// as .syncAnchorExpired (prompts/144). Whether the directory was listed
+    /// first or not, and for an anchor it never handed out.
+    func testDirectoryEnumeratorEnumerateChangesAnswersNoChangesAfterAChange() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+        _ = pageOfThree(enumerator, from: NSFileProviderPage(Data()))
+
+        _ = try session.createItem(.init(parentID: dir.id, name: "d-new", type: "d"))
+        try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
+
+        for anchor in [NSFileProviderSyncAnchor(Data()), NSFileProviderSyncAnchor(Data("1".utf8))] {
+            for e in [enumerator, DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))] {
+                let exp = expectation(description: "enumerateChanges")
+                let spy = ChangeObserverSpy(exp)
+                e.enumerateChanges(for: spy, from: anchor)
+                wait(for: [exp], timeout: 5)
+
+                XCTAssertNil(spy.error)
+                XCTAssertEqual(spy.finishedAnchor, anchor)
+                XCTAssertEqual(spy.moreComing, false)
+                XCTAssertTrue(spy.updated.isEmpty)
+                XCTAssertTrue(spy.deletedIdentifiers.isEmpty)
+            }
+        }
+    }
+
     // MARK: WorkingSetEnumerator
 
     func testWorkingSetEnumeratorBaselineIsEmpty() throws {
