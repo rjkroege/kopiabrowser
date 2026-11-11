@@ -345,21 +345,22 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       tag arrives (as `tagData`), a custom `org.example.*` xattr does not.
       The `#S` sync suffix on a name works (`org.example.fp120#S` arrives).
       **A syncable name that is also `XATTR_FLAG_NO_EXPORT` never arrives**
-      (prompts/164 decision 22, guest macOS 27.2, 2026-11-11): flags 0x9
+      on its own (prompts/164 decision 22, guest macOS 27.2): flags 0x9
       (`xattr_flags_from_name`), which covers
       `com.apple.metadata:kMDItemWhereFroms` and `kMDItemFinderComment`,
-      though `xattr_preserve_for_intent(SYNC)` passes them. It held for a
-      string and a binary-plist value, set after the first upload, right
-      after the create, or before it (`cp` or `mv` of a file that already
-      has it: the `createItem` carries `.extendedAttributes` with the other
-      names only). A content change doesn't bring it either. Same file,
-      same time: `com.apple.TextEncoding` (0xa) and the `#S` name arrive in a
-      `modifyItem` with `.extendedAttributes` (512). So a "Where from" set in
-      the mount is never stored; one can reach the store only from a
-      snapshot made outside the mount. `Item.fileProviderSyncs` still
-      counts these names as synced (see 164's J2 report). Untried: the
-      Info.plist key
-      `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`.
+      though `xattr_preserve_for_intent(SYNC)` passes them, set at create or
+      after, string or binary plist. Nor does fileproviderd write such a
+      name to disk when `item(for:)` reports it. **Listing a name under
+      `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`** in
+      Provider's Info.plist (NSFileProviderItem.h) makes it sync both ways,
+      for any name, flagged or not (prompts/169 guest experiment,
+      2026-11-11). Provider lists WhereFroms and FinderComment, so a "Where
+      from" or Finder comment set in the mount is stored, and one from a
+      snapshot shows on the mounted file. `Item.fileProviderSyncs` (and
+      fpaudit's copy) counts the listed names as synced and any other
+      NO_EXPORT name as not synced, so a modify never erases a name
+      fileproviderd doesn't send (169). Listed names count toward the
+      ~32 KiB per-item syncable cap.
     - Inside a package, fileproviderd reports no xattr change at all, not
       even a tag. The package's xattrs are read from disk (`importTree`)
       when the package is created or its contents change, and are complete

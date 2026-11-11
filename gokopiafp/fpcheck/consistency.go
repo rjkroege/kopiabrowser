@@ -252,7 +252,8 @@ func joinReversed(parts []string) string {
 // Consistency compares the four states (080 W7.2). It compares only what
 // syncs: sizes, versions, the owner's mode bits and (through the
 // structural version's digest) the xattrs the extension reports, which are
-// the ones passing xattr_preserve_for_intent(SYNC) (prompts/112).
+// the ones passing xattr_preserve_for_intent(SYNC), minus NO_EXPORT names,
+// plus the Info.plist's additional syncable names (prompts/112, 169).
 func Consistency(in Inputs) []Check {
 	checks := []*Check{
 		{Name: CkStoreNotFP, Desc: "live in the store, not in FP_snapshot (never enumerated, or lost)"},

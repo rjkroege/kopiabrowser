@@ -98,3 +98,59 @@ func TestSnapshotFreezesContentAgainstConcurrentEdit(t *testing.T) {
 		t.Errorf("store still dirty after capturing the newest content: %d", st.DirtyCount())
 	}
 }
+
+// prompts/166: an edit landing between BuildOverlay's ModifiedRecords and its
+// hard link unlinks the generation the overlay was about to freeze. The
+// snapshot must hold the edited file (the newer content), never an error
+// entry, and the item is clean afterwards: what was uploaded is what the
+// store holds. freezeLinkHook fires at exactly that point.
+func TestSnapshotFreezeSurvivesEditBeforeTheLink(t *testing.T) {
+	ctx, r := openTestRepo(t)
+
+	latest, err := r.LatestSnapshot(ctx, testSource)
+	if err != nil {
+		t.Fatalf("LatestSnapshot: %v", err)
+	}
+
+	st := newHydratedStore(t, latest)
+	id := registerPath(t, ctx, r, st, latest.RootEntry, "docs/notes/meeting-02.md")
+
+	if err := st.UpdateContent(id, strings.NewReader("first\n"), time.Now()); err != nil {
+		t.Fatalf("UpdateContent(first): %v", err)
+	}
+
+	const post = "edited while the snapshot was freezing\n"
+
+	fired := false
+	freezeLinkHook = func(hid string) {
+		if hid != id || fired {
+			return
+		}
+		fired = true
+		if err := st.UpdateContent(id, strings.NewReader(post), time.Now()); err != nil {
+			t.Errorf("racing UpdateContent: %v", err)
+		}
+	}
+	defer func() { freezeLinkHook = nil }()
+
+	res, err := r.CreateSnapshot(ctx, st, uniqueSource(t), "race166", nil)
+	freezeLinkHook = nil
+	if err != nil {
+		t.Fatalf("CreateSnapshot: %v", err)
+	}
+	if !fired {
+		t.Fatal("freezeLinkHook never fired for the dirty file")
+	}
+
+	entry := lookup(t, ctx, r, res.Manifest.RootEntry, "docs/notes/meeting-02.md")
+
+	buf := make([]byte, len(post)+16)
+	n, err := r.ReadFile(ctx, entry, 0, buf)
+	if err != nil || string(buf[:n]) != post {
+		t.Errorf("snapshot content = %q, %v; want the edited %q", buf[:n], err, post)
+	}
+
+	if st.DirtyCount() != 0 {
+		t.Errorf("DirtyCount = %d after the snapshot uploaded the newest content, want 0", st.DirtyCount())
+	}
+}

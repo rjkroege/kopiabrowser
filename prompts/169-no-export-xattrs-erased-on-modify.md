@@ -1,7 +1,7 @@
 ---
 id: 169
 title: "A SYNCABLE+NO_EXPORT xattr from a snapshot (kMDItemWhereFroms, kMDItemFinderComment) is erased from the store on the next modifyItem with .extendedAttributes"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-10
@@ -208,3 +208,25 @@ disk. That settles the Task's open guest check.
   counts toward fileproviderd's ~32 KiB per-item syncable cap (header).
 
 This seems reasoanble.
+## Result (2026-11-11)
+
+Fixed on branch `fix-166-169` (5dcd691c), as in Task:
+
+- The Info.plist key lists WhereFroms and FinderComment.
+- `Item.additionalSyncableXattrs` and `fileProviderSyncs` count a listed
+  name as synced, and any other NO_EXPORT name as not synced.
+- fpaudit's copy is `cmd/fpaudit/disk.go`; the Task's "fpcheck digest" was
+  a misnaming, since fpcheck's digest covers every xattr.
+- `TestAdditionalSyncableMatchesInfoPlist` keeps the three lists equal.
+- design.md Q5 is updated, and fp120's `xattr.txt` limit is removed.
+
+The test uses a constant, not the bundle's Info.plist at run time: unit
+tests run under xctest, where `Bundle.main` isn't the Provider.
+
+Tests and gate:
+
+- Red/green: `testNoExportNameIsKeptUnlessListed`. Three assertions failed
+  before the fix.
+- The §10 gate passes: ext 214/1/0, app 91/0.
+- fp120: 326 agree, 4 known-limit, 0 MISMATCH. `xattr.txt` now agrees, so
+  WhereFroms round-trips.

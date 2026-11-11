@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -483,4 +485,61 @@ func keys(m map[string]Row) []string {
 	}
 
 	return out
+}
+
+// prompts/169: the extension's Info.plist, Item.swift and fpaudit list the
+// same additional syncable xattr names.
+func TestAdditionalSyncableMatchesInfoPlist(t *testing.T) {
+	plist, err := os.ReadFile("../../../app/Provider/Info.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := regexp.MustCompile(`(?s)<key>NSExtensionFileProviderAdditionalSyncableExtendedAttributes</key>\s*<array>(.*?)</array>`).FindSubmatch(plist)
+	if m == nil {
+		t.Fatal("Info.plist has no NSExtensionFileProviderAdditionalSyncableExtendedAttributes array")
+	}
+
+	inPlist := map[string]bool{}
+	for _, s := range regexp.MustCompile(`<string>([^<]*)</string>`).FindAllSubmatch(m[1], -1) {
+		inPlist[string(s[1])] = true
+	}
+
+	if !reflect.DeepEqual(inPlist, additionalSyncable) {
+		t.Errorf("Info.plist lists %v, fpaudit's additionalSyncable is %v", inPlist, additionalSyncable)
+	}
+
+	swift, err := os.ReadFile("../../../app/KopiaExtension/Item.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sm := regexp.MustCompile(`(?s)static let additionalSyncableXattrs: Set<String> = \[(.*?)\]`).FindSubmatch(swift)
+	if sm == nil {
+		t.Fatal("Item.swift has no additionalSyncableXattrs")
+	}
+
+	inSwift := map[string]bool{}
+	for _, s := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(sm[1], -1) {
+		inSwift[string(s[1])] = true
+	}
+
+	if !reflect.DeepEqual(inSwift, additionalSyncable) {
+		t.Errorf("Item.swift lists %v, fpaudit's additionalSyncable is %v", inSwift, additionalSyncable)
+	}
+}
+
+func TestFileProviderSyncsNoExport(t *testing.T) {
+	for name, want := range map[string]bool{
+		"com.apple.metadata:kMDItemWhereFroms":    true, // listed
+		"com.apple.metadata:kMDItemFinderComment": true, // listed
+		"org.example.x#S":                         true,
+		"com.apple.TextEncoding":                  true,
+		"org.example.x#PS":                        false, // NO_EXPORT, unlisted
+		"org.example.plain":                       false,
+	} {
+		if got := fileProviderSyncs(name); got != want {
+			t.Errorf("fileProviderSyncs(%q) = %v, want %v", name, got, want)
+		}
+	}
 }

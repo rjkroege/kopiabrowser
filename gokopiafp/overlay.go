@@ -10,6 +10,7 @@ package gokopiafp
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -192,14 +193,18 @@ func (ov *overlay) markModified(visit func(rec store.Record) error) error {
 	return nil
 }
 
-// freezeContent hard-links rec's delta content into the staging dir (creating it
-// lazily) and records the frozen generation. If the link fails it falls back to
-// the live delta path — the item is still captured, so a racing edit is handled
-// correctly by CommitSnapshot even without the link's protection.
-func (ov *overlay) freezeContent(stageBase string, rec store.Record) error {
-	ov.captured[rec.ID] = rec.Generation
-	deltaPath := filepath.Join(ov.st.DeltaDir(), rec.ContentFile)
+// freezeLinkHook, if non-nil, runs in freezeContent just before the link, with
+// the item's ID: a test models an edit racing the freeze (prompts/166).
+var freezeLinkHook func(id string)
 
+// freezeContent hard-links rec's delta content into the staging dir (creating
+// it lazily) and records the frozen generation. The link is made under the
+// store lock against the item's current record (Store.LinkContent), so an
+// edit that landed since ModifiedRecords is frozen at its newer generation
+// rather than leaving a path that no longer exists (prompts/166). Only if the
+// link itself fails does it fall back to the live delta path; the item is
+// still captured, so CommitSnapshot keeps a racing edit dirty.
+func (ov *overlay) freezeContent(stageBase string, rec store.Record) error {
 	if ov.stageDir == "" {
 		if err := os.MkdirAll(stageBase, 0o700); err != nil {
 			return errors.Wrap(err, "creating snapshot staging dir")
@@ -210,11 +215,25 @@ func (ov *overlay) freezeContent(stageBase string, rec store.Record) error {
 
 	linkPath := filepath.Join(ov.stageDir, rec.ID)
 
-	path := deltaPath
-	if err := os.Link(deltaPath, linkPath); err == nil {
-		path = linkPath
+	if freezeLinkHook != nil {
+		freezeLinkHook(rec.ID)
 	}
 
+	path := filepath.Join(ov.st.DeltaDir(), rec.ContentFile)
+
+	if cur, err := ov.st.LinkContent(rec.ID, linkPath); err == nil {
+		if cur.Generation != rec.Generation {
+			log.Printf("[snapshot] freeze: id=%q was edited since the modified set was read; froze gen %d (was %d)",
+				rec.ID, cur.Generation, rec.Generation)
+		}
+
+		rec, path = cur, linkPath
+		ov.capturedMeta[rec.ID] = rec.MetaGeneration
+	} else {
+		log.Printf("[snapshot] freeze: id=%q gen %d: %v; using the live delta path", rec.ID, rec.Generation, err)
+	}
+
+	ov.captured[rec.ID] = rec.Generation
 	ov.frozen[rec.ID] = frozenContent{path: path, size: rec.Size, mode: rec.Mode, mtime: rec.EffectiveModTime()}
 
 	return nil

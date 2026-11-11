@@ -1667,6 +1667,35 @@ func (s *Store) UpdateContent(itemID string, content io.Reader, modTime time.Tim
 	return nil
 }
 
+// LinkContent hard-links item itemID's current delta content file to dst
+// while holding the store lock, and returns the record whose content it
+// linked. UpdateContent swaps the record to a newer generation and unlinks
+// the old file under the same lock, so the file can't vanish between reading
+// the record and linking it (prompts/166). The returned record may be newer
+// than one the caller read earlier.
+func (s *Store) LinkContent(itemID, dst string) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, err := s.lookupLocked(itemID)
+	if err != nil {
+		return Record{}, err
+	}
+
+	switch {
+	case rec.Tombstone:
+		return Record{}, errors.Wrapf(ErrUnknownItem, "%q", itemID)
+	case rec.Type != string(snapshot.EntryTypeFile) || rec.ContentFile == "":
+		return Record{}, errors.Errorf("item %q has no delta content", itemID)
+	}
+
+	if err := os.Link(filepath.Join(s.deltaDir, rec.ContentFile), dst); err != nil {
+		return Record{}, errors.Wrap(err, "linking delta content")
+	}
+
+	return rec, nil
+}
+
 // SetMetadata records a local change to the item's extended attributes
 // (xattrs, replacing the whole set, when setXattrs) and/or permission bits
 // (mode, when non-zero). Content is untouched, so no delta file is written. A

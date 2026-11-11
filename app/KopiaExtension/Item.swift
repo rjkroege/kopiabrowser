@@ -122,12 +122,34 @@ final class Item: NSObject, NSFileProviderItemProtocol {
         "com.apple.FinderInfo", userTagsXattr, "com.apple.lastuseddate#PS", "com.apple.ResourceFork",
     ]
 
-    /// Whether fileproviderd lists name in extendedAttributes: the system's
-    /// sync rule (xattr_preserve_for_intent, which also honours a "#S" name
-    /// suffix), minus the xattrs it carries some other way. Others never reach
-    /// the extension; kopia keeps whatever value it already has.
+    /// The names Provider's Info.plist lists under
+    /// NSExtensionFileProviderAdditionalSyncableExtendedAttributes
+    /// (prompts/169). Both are SYNCABLE+NO_EXPORT (flags 0x9), which
+    /// fileproviderd never sends unless listed; listed, they sync both ways
+    /// (guest macOS 27.2, 2026-11-11). Kept equal to the Info.plist and to
+    /// fpaudit's copy by gokopiafp/cmd/fpaudit's
+    /// TestAdditionalSyncableMatchesInfoPlist.
+    static let additionalSyncableXattrs: Set<String> = [
+        "com.apple.metadata:kMDItemWhereFroms", "com.apple.metadata:kMDItemFinderComment",
+    ]
+
+    /// Whether fileproviderd lists name in extendedAttributes: a name the
+    /// Info.plist lists, else the system's sync rule
+    /// (xattr_preserve_for_intent, which also honours a "#S" name suffix)
+    /// minus NO_EXPORT names, which fileproviderd never sends (164 decision
+    /// 22), minus the xattrs it carries some other way. Others never reach
+    /// the extension; kopia keeps whatever value it already has, so a modify
+    /// can't erase them (prompts/169).
     static func fileProviderSyncs(_ name: String) -> Bool {
-        !xattrsCarriedElsewhere.contains(name) && xattr_preserve_for_intent(name, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
+        if xattrsCarriedElsewhere.contains(name) {
+            return false
+        }
+        if additionalSyncableXattrs.contains(name) {
+            return true
+        }
+        let noExport: xattr_flags_t = 0x0001 // XATTR_FLAG_NO_EXPORT
+        return xattr_preserve_for_intent(name, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)) != 0
+            && xattr_flags_from_name(name) & noExport == 0
     }
 
     /// The xattrs kopia stores that fileproviderd syncs (prompts/112). It
