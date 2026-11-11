@@ -81,6 +81,63 @@ final class ItemMetadataTests: XCTestCase {
         XCTAssertLessThanOrEqual(base.count, 128 - 64, "the digest must leave room for the name in the 128-byte limit")
     }
 
+    // MARK: Finder tag encodings (prompts/159)
+
+    /// Decodes the tag xattr: Finder's binary plist array of "name\ncolor".
+    private func tagStrings(_ data: Data?, file: StaticString = #filePath, line: UInt = #line) -> [String]? {
+        guard let data else {
+            XCTFail("no tag xattr", file: file, line: line)
+            return nil
+        }
+        let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
+        XCTAssertNotNil(plist as? [String], "not a plist array of strings: \(data.prefix(40).base64EncodedString())",
+                        file: file, line: line)
+        return plist as? [String]
+    }
+
+    /// modifyItem tagData as fileproviderd sends it (guest macOS 27.2, fp120
+    /// tagged.txt) is stored as the xattr Finder writes, not verbatim.
+    func testArchivedTagDataStoredAsFinderXattr() {
+        let merged = Item.mergedXattrs(current: [:], extendedAttributes: nil,
+                                       tagData: TagFixtures.archivedRed, fields: .tagData)
+        XCTAssertEqual(tagStrings(merged?[Item.userTagsXattr]), ["Red\n6"])
+
+        let several = Item.mergedXattrs(current: [:], extendedAttributes: nil,
+                                        tagData: TagFixtures.archive([("Foo", 0), ("Red", 6), ("Bar Baz", 0)]),
+                                        fields: .tagData)
+        XCTAssertEqual(tagStrings(several?[Item.userTagsXattr]), ["Foo\n0", "Red\n6", "Bar Baz\n0"])
+
+        let none = Item.mergedXattrs(current: [Item.userTagsXattr: TagFixtures.finderRed], extendedAttributes: nil,
+                                     tagData: TagFixtures.archive([]), fields: .tagData)
+        XCTAssertEqual(none, [:], "an archive with no tags clears the tag xattr")
+    }
+
+    /// tagData already in the xattr encoding (the header's documented input)
+    /// is stored as is.
+    func testFinderXattrTagDataStoredVerbatim() {
+        let merged = Item.mergedXattrs(current: [:], extendedAttributes: nil,
+                                       tagData: TagFixtures.finderRed, fields: .tagData)
+        XCTAssertEqual(merged?[Item.userTagsXattr], TagFixtures.finderRed)
+    }
+
+    /// A tag written by a client outside the mount (kopia snapshot of a
+    /// tagged file) reaches fileproviderd as tagData unchanged: the header
+    /// documents the xattr's value as valid tagData input.
+    func testStoredFinderXattrIsTagData() {
+        XCTAssertEqual(Item(ffi(xattrs: [Item.userTagsXattr: TagFixtures.finderRed])).tagData, TagFixtures.finderRed)
+    }
+
+    /// Tags stored before 159 hold the archive. They read back as the xattr
+    /// encoding, and the next metadata change stores them that way.
+    func testLegacyArchivedTagReadAndMigrated() {
+        XCTAssertEqual(tagStrings(Item(ffi(xattrs: [Item.userTagsXattr: TagFixtures.archivedRed])).tagData), ["Red\n6"])
+
+        let merged = Item.mergedXattrs(current: [Item.userTagsXattr: TagFixtures.archivedRed],
+                                       extendedAttributes: ["org.liqui.x#S": Data("s".utf8)],
+                                       tagData: nil, fields: .extendedAttributes)
+        XCTAssertEqual(tagStrings(merged?[Item.userTagsXattr]), ["Red\n6"])
+    }
+
     func testFileSystemFlagsFromMode() {
         XCTAssertEqual(Item(ffi(mode: 0o644)).fileSystemFlags, [.userReadable, .userWritable])
         XCTAssertEqual(Item(ffi(mode: 0o755)).fileSystemFlags, [.userReadable, .userWritable, .userExecutable])
@@ -94,5 +151,24 @@ final class ItemMetadataTests: XCTestCase {
         XCTAssertEqual(Item.userMode([.userReadable, .userWritable]), 0o600)
         XCTAssertEqual(Item.userMode([.userReadable, .userWritable, .userExecutable, .hidden]), 0o700)
         XCTAssertEqual(Item.userMode(Item(ffi(mode: 0o755)).fileSystemFlags), 0o700)
+    }
+}
+
+/// Finder tag blobs (prompts/159).
+enum TagFixtures {
+    /// tagData exactly as fileproviderd sent it for a file tagged Red
+    /// (guest macOS 27.2, fp120 tagged.txt): an NSKeyedArchiver plist of
+    /// {v: 1, t: [["Red", 6]]}.
+    static let archivedRed = Data(base64Encoded: "YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0b3BYJG9iamVjdHMSAAGGoF8QD05TS2V5ZWRBcmNoaXZlctEICVRyb290gAGsCwwXGBkaHiMkJSsuVSRudWxs0w0ODxATFldOUy5rZXlzWk5TLm9iamVjdHNWJGNsYXNzohESgAKAA6IUFYAEgAWAC1F2UXQQAdIODxsdoRyABoAK0g4PHyKiICGAB4AIgAlTUmVkEAbSJicoKVokY2xhc3NuYW1lWCRjbGFzc2VzV05TQXJyYXmiKCpYTlNPYmplY3TSJicsLV5OU011dGFibGVBcnJheaMsKCrSJicvMFxOU0RpY3Rpb25hcnmiLyoACAARABoAJAApADIANwBJAEwAUQBTAGAAZgBtAHUAgACHAIoAjACOAJEAkwCVAJcAmQCbAJ0AogCkAKYAqACtALAAsgC0ALYAugC8AMEAzADVAN0A4ADpAO4A/QEBAQYBEwAAAAAAAAIBAAAAAAAAADEAAAAAAAAAAAAAAAAAAAEW")!
+
+    /// The com.apple.metadata:_kMDItemUserTags xattr Finder writes for the
+    /// tag Red: a binary plist array of "name\ncolor".
+    static let finderRed = try! PropertyListSerialization.data(fromPropertyList: ["Red\n6"], format: .binary, options: 0)
+
+    /// The archive shape fileproviderd uses, for other tag sets.
+    static func archive(_ tags: [(String, Int)]) -> Data {
+        let t = tags.map { [$0.0 as NSString, NSNumber(value: $0.1)] as NSArray }
+        let root: NSDictionary = ["v": NSNumber(value: 1), "t": t as NSArray]
+        return try! NSKeyedArchiver.archivedData(withRootObject: root, requiringSecureCoding: true)
     }
 }
