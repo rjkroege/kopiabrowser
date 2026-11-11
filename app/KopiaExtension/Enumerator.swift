@@ -192,8 +192,12 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 return
             }
             do {
-                // Also bounds a capability re-report batch in Go (prompts/135):
-                // the system takes at most 100x the suggested size per reply.
+                // Go pages each reply to at most batchSize IDs and sets `more`
+                // while changes stay pending (prompts/161; the capability
+                // re-report, prompts/135, shares the page). One reply is one
+                // finish, which the header calls a batch and caps at 100x the
+                // suggested size. moreComing makes fileproviderd ask again
+                // from this reply's anchor.
                 let batchSize = DirectoryEnumerator.resolvedSize(observer.suggestedBatchSize)
                 let session = try self.ext.session()
                 let changes = try session.workingSetChanges(batchSize: batchSize)

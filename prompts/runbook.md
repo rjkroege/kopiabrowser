@@ -86,6 +86,13 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   and the next `workingSet.changes` lines report every item, one
   `batch N` (the observer's `suggestedBatchSize`) per line, `(more)` until
   the last (prompts/135).
+- Every `workingSet.changes` reply is paged the same way (prompts/161): at
+  most `batch N` IDs (added plus removed plus any re-report), `(more)`
+  while changes stay pending, and fileproviderd asks again at once. A large
+  commit or rebase therefore shows a run of `+N -0 (more) batch N` lines,
+  and the Go log says `workingset.changes: page of U updated, R removed
+  (batch N); more pending` for each page but the last. IDs between pages
+  stay in the pending sets, so a close persists them like any other.
   A write refused while r/o shows as a sync error on the item
   (`.cannotSynchronize`); it uploads once the mount is r/w again.
 - Sessions outlive their Provider (prompts/156). `invalidate` detaches a

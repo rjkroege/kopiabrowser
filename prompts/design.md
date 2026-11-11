@@ -530,7 +530,10 @@ transitions, to the meta key `pendingWorkingSet`, in the same drain batch as
 `lastGracefulCloseAt`. The next open merges them back (removed beats updated),
 clears the key, and answers `pendingChanges: true`, on which the Provider
 signals the working set. An adopted session answers `pendingChanges` from its
-in-memory sets. A crash still loses them, and so does a reply that never
+in-memory sets. Each reply drains at most the observer's
+`suggestedBatchSize` IDs (removed, then updated, sorted) and sets `more`
+while any stay pending, so Swift finishes with `moreComing` (prompts/161;
+the header calls one finish a batch and caps it at 100x that size). A crash still loses them, and so does a reply that never
 reaches fileproviderd (prompts/162).
 
 **Session lifetime in KopiaWriter (prompts/156).** A writer session outlives
@@ -1021,7 +1024,8 @@ Common preamble to prepend to every prompt:
   in the other mode (writer off, or back) returns `capsResync`; the
   Provider signals the working set, and the feed re-reports every
   registered item, one `suggestedBatchSize` batch per call (1000 when
-  none is passed) with `moreComing`, before recording the new mode. Back
+  none is passed) with `moreComing`, before recording the new mode. It
+  shares the reply's page with the ordinary feed (prompts/161). Back
   in r/w, the Provider also calls `signalErrorResolved` for
   `.cannotSynchronize`, so writes refused while r/o upload.
   A domain configured r/w waits about 30 s for the KopiaWriter at session

@@ -347,6 +347,46 @@ func (s *Session) drainItemRemovals() []string {
 	return ids
 }
 
+// drainPendingPage takes at most n IDs from the pending sets (prompts/161):
+// removals first, then updates, each in sorted order. What it doesn't take
+// stays pending, so a close persists it (prompts/160) and the next feed
+// reply carries it. left reports whether anything stays. n <= 0 takes all.
+func (s *Session) drainPendingPage(n int) (upd, del []string, left bool) {
+	s.muUpd.Lock()
+	defer s.muUpd.Unlock()
+
+	take := func(set map[string]bool) []string {
+		if len(set) == 0 {
+			return nil
+		}
+
+		ids := make([]string, 0, len(set))
+		for id := range set {
+			ids = append(ids, id)
+		}
+
+		sort.Strings(ids)
+
+		if n > 0 {
+			room := n - len(upd) - len(del)
+			if room < len(ids) {
+				ids = ids[:max(room, 0)]
+			}
+		}
+
+		for _, id := range ids {
+			delete(set, id)
+		}
+
+		return ids
+	}
+
+	del = take(s.itemDel)
+	upd = take(s.itemUpd)
+
+	return upd, del, len(s.itemUpd) > 0 || len(s.itemDel) > 0
+}
+
 // dirtyItemIDs lists the mutable-top items that currently change the base
 // snapshot and carry a Finder badge (created/modified/moved), excluding
 // tombstones (already gone from Finder). Captured before a push so the same
