@@ -21,6 +21,12 @@ public struct ItemResult: Decodable {
     let item: FFIItem
 }
 
+/// item.create's answer to a reimport (`.mayAlreadyExist`): no item when a
+/// file sent without contents matches nothing (prompts/154).
+struct OptionalItemResult: Decodable {
+    let item: FFIItem?
+}
+
 /// `hierarchy.evictable`'s response (prompts/076): store item IDs under
 /// the requested root, split by `gokopiafp/session/ops.go`'s
 /// `opHierarchyEvictable` into files safe to attempt `evictItem` on
@@ -280,6 +286,11 @@ final class DomainSession {
         /// The owner's rwx bits from the template's fileSystemFlags; Go
         /// derives the group/other bits (prompts/111).
         var userMode: UInt32?
+        /// createItem's `.mayAlreadyExist`: Go first matches the item to the
+        /// record it may already be (prompts/164 decision 6). size is the
+        /// template's documentSize, for a file sent without contents.
+        var mayAlreadyExist: Bool?
+        var size: Int64?
     }
 
     struct ModifyArgs: Encodable {
@@ -296,12 +307,21 @@ final class DomainSession {
     }
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {
+        guard let item = try createOrMatchItem(args) else {
+            throw KopiaFFI.FFIError(code: "op-failed", message: "item.create answered no item")
+        }
+        return item
+    }
+
+    /// item.create, where a reimport (`mayAlreadyExist`) of a file without
+    /// contents that matches nothing answers no item (prompts/154).
+    func createOrMatchItem(_ args: CreateArgs) throws -> FFIItem? {
         var args = args
         let staged = try args.contentPath.map(stageContent)
         defer { staged.map(unstage) }
         if let staged { args.contentPath = staged }
 
-        let r: ItemResult = try KopiaFFI.call(op: "item.create", handle: handle, via: transport, args: args)
+        let r: OptionalItemResult = try KopiaFFI.call(op: "item.create", handle: handle, via: transport, args: args)
         return r.item
     }
 
@@ -330,10 +350,15 @@ final class DomainSession {
     struct DeleteArgs: Encodable {
         let itemID: String
         var recursive: Bool = false
+        /// The content version fileproviderd deletes (baseVersion); nil or
+        /// empty is not checked. Out of date → "refused" (prompts/164
+        /// decision 8).
+        var baseVersion: String?
     }
 
-    func deleteItem(_ itemID: String, recursive: Bool) throws {
-        try KopiaFFI.callVoid(op: "item.delete", handle: handle, via: transport, args: DeleteArgs(itemID: itemID, recursive: recursive))
+    func deleteItem(_ itemID: String, recursive: Bool, baseVersion: String? = nil) throws {
+        try KopiaFFI.callVoid(op: "item.delete", handle: handle, via: transport,
+                              args: DeleteArgs(itemID: itemID, recursive: recursive, baseVersion: baseVersion))
     }
 
     /// history.putback.resolve's {dirPath, dirEntry} response — dirEntry

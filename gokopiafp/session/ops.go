@@ -154,6 +154,11 @@ func itemFromRecord(rec store.Record) Item {
 		}
 	}
 
+	if t, ok := rec.LocalModTime(); ok {
+		// A date set on its own (touch -t, prompts/143).
+		it.ModTime = t
+	}
+
 	if rec.PackageType != "" {
 		// A package's own directory ObjectID only moves when the package
 		// itself is re-committed, not when a change inside it is, so the
@@ -1143,6 +1148,12 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 		// express (fileSystemFlags). Used when Mode is absent: the group and
 		// other bits follow the usual 022 umask (prompts/111).
 		UserMode *uint32 `json:"userMode,omitempty"`
+		// MayAlreadyExist is createItem's .mayAlreadyExist option: a reimport
+		// of an item fileproviderd found on disk that may be one we already
+		// have (164 decision 6). Size is the template's documentSize, used to
+		// match a file sent without contents (dataless on disk).
+		MayAlreadyExist bool   `json:"mayAlreadyExist,omitempty"`
+		Size            *int64 `json:"size,omitempty"`
 	}
 
 	if err := json.Unmarshal(args, &a); err != nil || a.ParentID == "" || a.Name == "" {
@@ -1160,6 +1171,38 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	// and a store-call failure overwrites it via writeOutcome.
 	outcome := "error"
 	defer func() { s.rec.Record(stats.OpEvent{Op: "item.create", Outcome: outcome}) }()
+
+	if a.MayAlreadyExist {
+		if rec, ok := s.reimportMatch(a.ParentID, a.Name, a.Type, a.ContentPath, a.Size, a.ModTime); ok {
+			// createItem: "The best user experience is to match the requested
+			// item to one on the server". Answering the existing record (its
+			// ID and version) makes fileproviderd adopt it: no upload, no
+			// duplicate. Nothing is stored. A directory's children are then
+			// reimported one by one.
+			log.Printf("[%s] item.create reimport matched: parent=%q name=%q type=%q id=%q", tag, a.ParentID, a.Name, a.Type, rec.ID)
+
+			outcome = "duplicate"
+
+			return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+		}
+
+		if a.Type == string(snapshot.EntryTypeFile) && a.ContentPath == "" {
+			// createItem: "In case the NSFileProviderCreateItemMayAlreadyExist
+			// option is passed, the content may be nil if the item is found by
+			// the system without any associated content. In that case, you
+			// should return a nil item if you are not able to match the
+			// created item with an existing item from the provider." Opening
+			// "" answered op-failed (.serverUnreachable): retried forever
+			// (prompts/154).
+			log.Printf("[%s] item.create reimport without contents unmatched: parent=%q name=%q; answering no item", tag, a.ParentID, a.Name)
+
+			outcome = "duplicate"
+
+			return okResponse(map[string]any{"item": nil})
+		}
+
+		log.Printf("[%s] item.create reimport unmatched: parent=%q name=%q type=%q; creating", tag, a.ParentID, a.Name, a.Type)
+	}
 
 	if a.ModTime.IsZero() {
 		a.ModTime = time.Now()
@@ -1260,6 +1303,66 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	rec, _ := s.st.Get(id)
 
 	return s.liveItemResponse(ctx, rec, false)
+}
+
+// reimportMatch finds the record a reimported item (.mayAlreadyExist)
+// already is, cheapest checks first, as the option's header asks (164
+// decision 6): the same parent, name and type; then, for a file, the same
+// size and mtime (to the second) as a clean record. A directory matches on
+// name and type alone. size is the template's (for a file sent without
+// contents); with contents the content file's size counts. Symlinks and
+// packages never match: no content hashing, and nothing cheap tells their
+// contents apart. A record the parent's listing never registered isn't
+// found either: fileproviderd only holds items we listed.
+func (s *Session) reimportMatch(parentID, name, typ, contentPath string, size *int64, modTime time.Time) (store.Record, bool) {
+	id, ok := s.st.ChildID(parentID, name)
+	if !ok {
+		return store.Record{}, false
+	}
+
+	rec, ok := s.st.Get(id)
+	if !ok || rec.Tombstone || rec.Type != typ || rec.PackageType != "" {
+		return store.Record{}, false
+	}
+
+	switch typ {
+	case string(snapshot.EntryTypeDirectory):
+		if contentPath != "" {
+			return store.Record{}, false // a package
+		}
+
+		return rec, true
+
+	case string(snapshot.EntryTypeFile):
+		if rec.Modified() || modTime.IsZero() {
+			return store.Record{}, false
+		}
+
+		var want int64
+
+		switch {
+		case contentPath != "":
+			fi, err := os.Stat(contentPath)
+			if err != nil || !fi.Mode().IsRegular() {
+				return store.Record{}, false
+			}
+
+			want = fi.Size()
+		case size != nil:
+			want = *size
+		default:
+			return store.Record{}, false
+		}
+
+		it := itemFromRecord(rec)
+		if it.Size != want || !it.ModTime.Truncate(time.Second).Equal(modTime.Truncate(time.Second)) {
+			return store.Record{}, false
+		}
+
+		return rec, true
+	}
+
+	return store.Record{}, false
 }
 
 // createEntry adds one file, directory or symlink named name under
@@ -1448,6 +1551,21 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		}
 
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
+	} else if !a.ModTime.IsZero() {
+		// A date alone (`touch -t`: .contentModificationDate without
+		// .contents, fields=192) is stored on its own; answered as stored
+		// before, fileproviderd wrote the old date back to disk (prompts/143,
+		// 164 decision 5).
+		changed, terr := s.st.SetModTime(a.ItemID, a.ModTime)
+		if terr != nil {
+			log.Printf("[%s] item.modify modTime failed: id=%q: %v", tag, a.ItemID, terr)
+
+			outcome = writeOutcome(terr)
+
+			return errResponse(CodeOpFailed, "updating modification time: %v", terr)
+		}
+
+		log.Printf("[%s] item.modify modTime ok: id=%q modTime=%s changed=%v", tag, a.ItemID, a.ModTime.UTC().Format(time.RFC3339Nano), changed)
 	}
 
 	if a.Mode == 0 && a.UserMode != nil {
@@ -1523,6 +1641,22 @@ func xattrNames(x map[string][]byte) []string {
 	return names
 }
 
+// staleDeleteBase reports whether a delete of rec at baseVersion must be
+// rejected as out of date (164 decision 8): rec is a plain file, not edited
+// locally, whose content version is no longer the one fileproviderd deletes,
+// which only a rebase onto another client's snapshot changes. A locally
+// edited file is not checked (fileproviderd made that edit; modify keeps
+// last-writer-wins, design Q8), nor are directories and packages. An empty
+// baseVersion is unknown and passes.
+func staleDeleteBase(rec store.Record, baseVersion string) bool {
+	if baseVersion == "" || rec.Tombstone || rec.Dirty || rec.Base == nil ||
+		rec.Type != string(snapshot.EntryTypeFile) || rec.PackageType != "" {
+		return false
+	}
+
+	return itemFromRecord(rec).Version != baseVersion
+}
+
 func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	if s.readOnly {
 		return errResponse(CodeReadOnly, "domain is read-only")
@@ -1531,6 +1665,10 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 	var a struct {
 		ItemID    string `json:"itemID"`
 		Recursive bool   `json:"recursive,omitempty"`
+		// BaseVersion is the content version fileproviderd last knew for the
+		// item (deleteItem's baseVersion.contentVersion). Empty: unknown, so
+		// not checked.
+		BaseVersion string `json:"baseVersion,omitempty"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil || a.ItemID == "" {
 		return errResponse(CodeInvalidRequest, "item.delete needs itemID")
@@ -1552,10 +1690,28 @@ func (s *Session) opItemDelete(args json.RawMessage) []byte {
 		return okResponse(map[string]any{})
 	}
 
+	rec, known := s.st.Get(a.ItemID)
+
 	// fileproviderd deletes a package as a single item, without asking for
 	// a recursive delete of children it never knew about.
-	if rec, ok := s.st.Get(a.ItemID); ok && rec.PackageType != "" {
+	if known && rec.PackageType != "" {
 		a.Recursive = true
+	}
+
+	if known && staleDeleteBase(rec, a.BaseVersion) {
+		// deleteItem, "Error cases": fail "because the baseVersion is out of
+		// date [...] with the NSFileProviderErrorDeletionRejected error code
+		// which will cause the system to re-create the deleted item on disk
+		// based on the latest metadata available from the extension". A
+		// rebase brought another client's edit after the version
+		// fileproviderd deletes; deleting would drop that edit from the
+		// latest snapshot unseen (164 decision 8). refused →
+		// .deletionRejected with the item.
+		current := itemFromRecord(rec).Version
+		log.Printf("[%s] item.delete refused: id=%q name=%q baseVersion=%q is out of date (current %q)",
+			tag, a.ItemID, rec.Name, a.BaseVersion, current)
+
+		return errResponse(CodeRefused, "deleting %q: baseVersion %q is out of date (current %q)", rec.Name, a.BaseVersion, current)
 	}
 
 	purged, err := s.st.DeletePurged(a.ItemID, a.Recursive)

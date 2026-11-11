@@ -716,6 +716,29 @@ descendants it reports as deleted on the next `workingSet.changes`.
   temporary name, nothing is lost. Look up the swap around it with the
   `item.modify` lines above.
 
+**2026-11-10 (prompts/143, 154; 164 decisions 5, 6, 8):**
+- A reimport (`createItem` `.mayAlreadyExist`) of a file with no contents
+  opened `""` → `op-failed` → `.serverUnreachable`, retried forever. Now a
+  reimport is matched first (design.md §5.2), and an unmatched dataless file
+  answers a nil item. Lines (`grep 'item.create reimport'`):
+
+  ```
+  [session] item.create reimport matched: parent="…" name="…" type="f" id="i12"
+  [session] item.create reimport without contents unmatched: parent="…" name="…"; answering no item
+  [session] item.create reimport unmatched: parent="…" name="…" type="f"; creating
+  ```
+
+  Swift's `createItem start` line now carries `mayAlreadyExist=` and
+  `deletionConflicted=`.
+- A date-only modify (`modifyItem start … fields=192 … contents=false`) is
+  stored: `[session] item.modify modTime ok: id=… modTime=… changed=true`.
+  If the same item's `fields=192` repeats, fileproviderd isn't taking the
+  answer (the 119 loop shape).
+- A delete whose `baseVersion` a rebase made out of date is refused
+  (`.deletionRejected`, the file comes back with the other client's edit):
+  `[session] item.delete refused: id=… name=… baseVersion=… is out of date (current …)`.
+  Swift's `deleteItem start` line carries `baseVersion=`.
+
 **Believed benign but unverified, flagged rather than changed**:
 `DirectoryEnumerator.enumerateChanges` (`Enumerator.swift`) is a hardcoded
 no-op ("no external-change detection yet (P6)") and has no

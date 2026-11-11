@@ -132,6 +132,15 @@ type Record struct {
 	BSDFlags  uint32 `json:"bsdFlags,omitempty"`
 	BirthTime int64  `json:"btime,omitempty"`
 
+	// MetaModTime is a modification time set on its own, without new
+	// content (`touch -t`: a modifyItem with .contentModificationDate and no
+	// .contents, prompts/143). Like Xattrs it is local metadata: it overrides
+	// the Base's or the content's mtime only while LocalMetadata holds, and
+	// the next CommitSnapshot folds it into the new Base. A content change
+	// carries its own mtime and clears it. Zero means none. Use
+	// LocalModTime / EffectiveModTime.
+	MetaModTime time.Time `json:"metaModTime,omitempty"`
+
 	// EnumeratedObjectID is the Base ObjectID this directory record's children
 	// were last fully materialized at (every base child registered into the
 	// children bucket). Empty means never fully listed. Meaningless for files.
@@ -317,6 +326,58 @@ func (rec *Record) EffectiveMode() uint32 {
 	}
 
 	return rec.Mode
+}
+
+// LocalModTime returns the modification time set on its own (MetaModTime)
+// while it overrides the Base's or the content's; ok is false otherwise.
+func (rec *Record) LocalModTime() (time.Time, bool) {
+	if rec.LocalMetadata() && !rec.MetaModTime.IsZero() {
+		return rec.MetaModTime, true
+	}
+
+	return time.Time{}, false
+}
+
+// EffectiveModTime returns the item's modification time: the one set on its
+// own (LocalModTime), else the content's for a dirty or locally created
+// record, else the Base's.
+func (rec *Record) EffectiveModTime() time.Time {
+	if t, ok := rec.LocalModTime(); ok {
+		return t
+	}
+
+	if !rec.Dirty {
+		if t, ok := rec.baseModTime(); ok {
+			return t
+		}
+	}
+
+	return rec.ModTime
+}
+
+// baseModTime is the mtime recorded in Base; ok is false without one.
+func (rec *Record) baseModTime() (time.Time, bool) {
+	if rec.Base == nil {
+		return time.Time{}, false
+	}
+
+	var de struct {
+		MTime *time.Time `json:"mtime"`
+	}
+
+	if json.Unmarshal(rec.Base, &de) != nil || de.MTime == nil {
+		return time.Time{}, false
+	}
+
+	return *de.MTime, true
+}
+
+// metaDiffersFromBase reports whether a base-backed record's local metadata
+// (Mode, Xattrs, MetaModTime) differs from its Base's.
+func (rec *Record) metaDiffersFromBase() bool {
+	baseMode, baseXattrs, ok := rec.decodeBaseMetadata()
+
+	return !ok || rec.Mode != baseMode || !xattrsEqual(rec.Xattrs, baseXattrs) || !rec.MetaModTime.IsZero()
 }
 
 // EffectiveXattrs returns the item's extended attributes: the local ones for a
@@ -1586,6 +1647,17 @@ func (s *Store) UpdateContent(itemID string, content io.Reader, modTime time.Tim
 	rec.ContentFile = contentFile
 	rec.Size = size
 	rec.ModTime = modTime.UTC()
+
+	if !rec.MetaModTime.IsZero() {
+		// The new content carries its own mtime (prompts/143).
+		rec.MetaModTime = time.Time{}
+		rec.MetaGeneration++
+
+		if rec.Base != nil {
+			rec.MetaModified = rec.MetaModified && rec.metaDiffersFromBase()
+		}
+	}
+
 	s.putRecordLocked(&rec)
 
 	if oldContent != "" && oldContent != contentFile {
@@ -1631,9 +1703,57 @@ func (s *Store) SetMetadata(itemID string, xattrs map[string][]byte, setXattrs b
 	rec.MetaGeneration++
 
 	if rec.Base != nil {
-		baseMode, baseXattrs, ok := rec.decodeBaseMetadata()
+		rec.MetaModified = rec.metaDiffersFromBase()
+		if !rec.MetaModified {
+			rec.Xattrs = nil
 
-		rec.MetaModified = !ok || newMode != baseMode || !xattrsEqual(newXattrs, baseXattrs)
+			if !rec.Dirty {
+				rec.Mode = 0
+			}
+		}
+	}
+
+	s.putRecordLocked(&rec)
+
+	return true, nil
+}
+
+// SetModTime records a modification time set on its own, without new
+// content (`touch -t`, prompts/143). It is metadata, like SetMetadata: no
+// delta file is written and the content version is unchanged, and the next
+// commit writes the new date. A base-backed record set back to its Base's
+// mtime stops overriding it. Reports whether anything changed.
+func (s *Store) SetModTime(itemID string, modTime time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(itemID)
+	if !ok || rec.Tombstone {
+		return false, errors.Errorf("unknown item %q", itemID)
+	}
+
+	modTime = modTime.UTC()
+
+	if rec.EffectiveModTime().Equal(modTime) {
+		return false, nil
+	}
+
+	if rec.Base != nil && !rec.MetaModified {
+		// Becoming metadata-modified: Mode and Xattrs take over from the
+		// Base (EffectiveMode, EffectiveXattrs), so they start as its.
+		rec.Mode = rec.EffectiveMode()
+		rec.Xattrs = cloneXattrs(rec.EffectiveXattrs())
+	}
+
+	rec.MetaModTime = modTime
+	rec.MetaGeneration++
+
+	if rec.Base != nil {
+		if t, ok := rec.baseModTime(); ok && !rec.Dirty && t.Equal(modTime) {
+			rec.MetaModTime = time.Time{}
+		}
+
+		rec.MetaModified = rec.metaDiffersFromBase()
 		if !rec.MetaModified {
 			rec.Xattrs = nil
 
@@ -2341,6 +2461,7 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured, cap
 		if !rec.MetaModified {
 			rec.Xattrs = nil
 			rec.BSDFlags, rec.BirthTime = 0, 0
+			rec.MetaModTime = time.Time{}
 		}
 
 		if rec.Dirty && rec.Generation > captured[id] {
