@@ -227,3 +227,8 @@ go-ahead.**
   pluginkit resolves the Provider to `dist/export`.
 - **Domains:** none were mounted at deploy, so the user remounts. T for
   step 2 is the remount time, not the deploy time.
+
+**Host day started:** T = 2026-11-11 08:00:00 local (EST), set by the
+user. No other client commits to the mounted sources, so no rebases are
+expected; W3 gets no host data and only W2 is measured. 12 h check: about
+20:00. Collect: 2026-11-12 08:00 or soon after.
