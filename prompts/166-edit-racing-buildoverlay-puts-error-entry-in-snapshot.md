@@ -1,11 +1,11 @@
 ---
 id: 166
 title: "A content edit racing BuildOverlay puts an error entry into the snapshot: freezeContent's link fails and the fallback delta path is already gone"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-10
-updated: 2026-11-10
+updated: 2026-11-11
 tags: [snapshot, overlay, delta, freeze, race, 164]
 ---
 
@@ -151,3 +151,25 @@ Do this second one.
 
 The second closes the window outright. I'd pick it unless holding `s.mu`
 across N link() calls proves too slow.
+
+## Result (2026-11-11)
+
+Fixed on branch `fix-166-169` (a5c5e289):
+
+- `Store.LinkContent` re-reads the record and hard-links its current delta
+  file into staging while holding `s.mu`, which `UpdateContent`'s
+  swap-and-unlink also holds.
+- `freezeContent` freezes and captures whatever generation was linked, and
+  logs `[snapshot] freeze: … froze gen N (was M)` when an edit landed in
+  between.
+- The lock is held per item, for a single link(), so a snapshot with many
+  dirty files doesn't hold it long.
+
+Tests and gate:
+
+- Red/green: `TestSnapshotFreezeSurvivesEditBeforeTheLink`. Through
+  `freezeLinkHook`, it reproduced the guest's "commit skip (not found
+  among siblings)" before the fix.
+- The §10 gate on the branch build passes.
+- actionaudit over the fp120 window: 0 UNEXPLAINED, 0 MISMATCH, and the
+  same 19 known MISSING as the 164 final gate.
