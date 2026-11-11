@@ -1,11 +1,11 @@
 ---
 id: 143
 title: "touch -t on a mounted file is undone: modifyItem drops a metadata-only modification date"
-status: open
+status: review
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, write, metadata, mtime]
 related: [080, 112]
 ---
@@ -55,3 +55,54 @@ Two layers drop it:
   `tools/vm/fpstate-probe.sh rows` shows the item at rest
   (`is_pending 0`), not looping.
 - The full runbook §10 list before merging.
+
+
+## Findings
+
+Fixed by group F of [[164-fp120-decisions-and-followup-fixes]] (decision
+5), branch `worktree-agent-a2cdc488706c6015b`: 98589295 (tests first),
+ccd8014e (fix). Details of the run also in
+[[154-create-mayalreadyexist-without-contents-retries-forever]] Findings.
+
+- **Swift:** `modifyItem` forwards `modTime` whenever
+  `.contentModificationDate` is in `changedFields`, with or without
+  contents. `stillPendingFields` stays `[]` everywhere (decision 5: never
+  a partial pending set); comments say so at both completions.
+- **Go:** new `Record.MetaModTime` and `Store.SetModTime`. A date alone is
+  local metadata, like a chmod: metadata-modified, not dirty, no delta
+  file, content version unchanged. When a record becomes
+  metadata-modified, its Mode and Xattrs are seeded from the Base, so the
+  Base's xattrs survive. `CommitSnapshot` folds it into the new Base; a
+  date set again during the upload stays (MetaGeneration). `UpdateContent`
+  clears it (the content brings its own mtime). Setting the Base's own
+  date back ends the override. `itemFromRecord`, `withLocalMetadata` and
+  the dirty/created overlay nodes report the effective mtime. Works for
+  base-backed files, local files and directories.
+- **`.creationDate`:** still not stored for plain files (only package
+  files keep a birth time, 113). It's answered as stored with nothing
+  pending. Live, that doesn't loop (below).
+- **Tests:** Go `TestModifyModTimeAloneIsStored` (before:
+  `date-only modify answered modTime 2026-11-06 ...; want 2020-01-01`;
+  after: passes, including the committed snapshot's mtime), store
+  `TestSetModTimeIsLocalMetadata`. Swift
+  `testModifyDateAloneIsStored143` (the old strict XCTExpectFailure pin;
+  before: `("1600000000.0") is not equal to ("1577836800.0")`; after:
+  passes, plus a `[.creationDate, .contentModificationDate]` call with
+  nothing pending).
+- **Live on the guest (macOS 27.2, KopiaTest, build ccd8014e):**
+  `touch -t 202001010000 README.txt` (materialized) and
+  `touch -t 202101010000 f143dir/new.txt` (local). The Provider log has
+  exactly one `modifyItem start ... fields=192 ... contents=false` per
+  touch, never repeated; the writer logs `item.modify modTime ok ...
+  changed=true`. `stat` 75 s later still shows 2020-01-01 / 2021-01-01.
+  The debounce commit a8ee2817 has `README.txt` 2020-01-01 (same object
+  3bd9df8b) and `f143dir/new.txt` 2021-01-01 (`kopia ls -l`).
+- **Directories:** no date-only `modifyItem` arrived for a directory in
+  the window (mkdir, a child create and a child touch): 0. So a directory
+  mtime doesn't trigger extra commits there; a longer Finder session could
+  still be worth a look.
+- **actionaudit** reports a date-only change as MISSING:
+  `SnapshotDiff` compares ObjectIDs only, so a metadata-only change never
+  shows in the diff (the same for a chmod). A tool limit, not a lost write.
+- Not run: `fpstate-probe.sh rows` (the absence of a second `fields=192`
+  showed nothing was looping).
