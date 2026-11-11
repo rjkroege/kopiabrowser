@@ -115,9 +115,35 @@ func TestReimportMatchesCleanFileBySizeAndMtime(t *testing.T) {
 		t.Errorf("DirtyCount = %d after matched reimports; want 0 (no upload)", n)
 	}
 
-	// A different mtime second: no match. Dataless → no item; with contents
+	// Less than a second apart but across a whole-second boundary (the
+	// snapshot's 12:00:00.966 against 12:00:01.216): still the same mtime to
+	// the second. Truncating each side to its second missed it (164 final
+	// gate: the Swift reimport test failed whenever the fixture's README
+	// fraction was ≥ .75).
+	for _, d := range []time.Duration{999 * time.Millisecond, -999 * time.Millisecond} {
+		edge := readme.ModTime.Add(d)
+		if edge.Truncate(time.Second).Equal(readme.ModTime.Truncate(time.Second)) {
+			continue // this fixture's fraction keeps it in one second; the other sign crosses
+		}
+
+		if it := createResult(t, call(t, m, reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "README.txt", "type": "f", "size": readme.Size, "modTime": edge,
+		}))); it == nil || it.ID != readme.ID {
+			t.Errorf("reimport %v from the snapshot's mtime, across a second boundary: answered %+v; want the existing record", d, it)
+		}
+	}
+
+	// A second or more apart: no match. Dataless → no item; with contents
 	// the name is taken, so the usual collision.
 	other := readme.ModTime.Add(-time.Hour)
+
+	for _, d := range []time.Duration{time.Second, -time.Second} {
+		if it := createResult(t, call(t, m, reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "README.txt", "type": "f", "size": readme.Size, "modTime": readme.ModTime.Add(d),
+		}))); it != nil {
+			t.Errorf("reimport %v from the snapshot's mtime matched %+v; want none", d, *it)
+		}
+	}
 
 	if it := createResult(t, call(t, m, reimportReq(handle, map[string]any{
 		"parentID": "root", "name": "README.txt", "type": "f", "size": readme.Size, "modTime": other,

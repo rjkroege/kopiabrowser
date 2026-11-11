@@ -1360,8 +1360,17 @@ func (s *Session) reimportMatch(parentID, name, typ, contentPath string, size *i
 			return store.Record{}, false
 		}
 
+		// "The same mtime to the second" (164 decision 6): less than a
+		// second apart. Truncating each side to its own second missed
+		// 12:00:00.966 against 12:00:01.216.
 		it := itemFromRecord(rec)
-		if it.Size != want || !it.ModTime.Truncate(time.Second).Equal(modTime.Truncate(time.Second)) {
+
+		apart := it.ModTime.Sub(modTime)
+		if apart < 0 {
+			apart = -apart
+		}
+
+		if it.Size != want || apart >= time.Second {
 			return store.Record{}, false
 		}
 
