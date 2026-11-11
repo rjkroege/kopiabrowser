@@ -1392,7 +1392,7 @@ enum Faults {
         /// prompts/162 guest check: the Provider exits (`_exit`) right after
         /// a non-empty working-set reply arrives, before it is handed to
         /// fileproviderd, until this time (epoch seconds). One shot: it
-        /// deletes faults.json first. With exitAfterRebaseFeedReplyOnly, only
+        /// rewrites faults.json first, keeping only feedBatchSize. With exitAfterRebaseFeedReplyOnly, only
         /// a reply carrying rebase changes.
         var exitAfterFeedReplyUntil: Double?
         var exitAfterRebaseFeedReplyOnly: Bool?
@@ -1444,8 +1444,14 @@ enum Faults {
         if cfg.exitAfterRebaseFeedReplyOnly == true && (c.fromRebase ?? 0) == 0 {
             return
         }
+        // One shot: drop the exit, keep feedBatchSize so the pages that follow
+        // stay small (the guest check kills the session host between them).
         if let url = Shared.containerURL?.appendingPathComponent("faults.json") {
-            try? FileManager.default.removeItem(at: url)
+            if let n = cfg.feedBatchSize {
+                try? Data("{\"feedBatchSize\": \(n)}".utf8).write(to: url)
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         extLog.error("FAULT exitAfterFeedReply anchor=\(c.anchor, privacy: .public): exiting before the reply reaches fileproviderd")
         _exit(1)

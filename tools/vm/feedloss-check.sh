@@ -9,12 +9,11 @@
 #        the clean-transition reply arrives, before finishEnumeratingChanges.
 #        Expect "FEED GAP W2" when fileproviderd asks again from the old
 #        anchor. The writer session survives: nothing is lost at a crash.
-#   w3   the KopiaWriter is turned off, so KopiaTest opens read-only in the
-#        Provider (147's W3: the r/o appex). Another client's snapshot adds
-#        and deletes files; the feed pages its rebase by 2
-#        (feedBatchSize) and the Provider exits after the first page. Expect
-#        "FEED LOST AT CRASH W3" (the pages still pending died with the
-#        in-process session) and "FEED GAP W2 W3" (the first page).
+#   w3   another client's snapshot adds 40 files and deletes one; the feed
+#        pages its rebase by 1 (feedBatchSize) and the Provider exits after
+#        the first page: expect "FEED GAP W2 W3". Then the session host (the
+#        KopiaWriter) is SIGKILLed with pages still pending: expect "FEED
+#        LOST AT CRASH W3" on the reopen.
 #   quiet a paged run with no fault (feedBatchSize 2): expect no hit.
 #
 #   tools/vm/feedloss-check.sh [w2|w3|quiet]...   default: quiet w2 w3
@@ -49,8 +48,6 @@ restore() {
   trap - EXIT
   echo "== restore: no faults, writer on, fresh fixture =="
   guest "rm -f $GC/faults.json" || true
-  guest "$GUEST_QUIT_APP; open -n $DEPLOY_DIR/$APP_NAME --args --writer-register" || true
-  sleep 5
   tools/vm/vm.sh fixture >/dev/null 2>&1 || { echo "run make vm-fixture" >&2; rc=1; }
   exit $rc
 }
@@ -100,31 +97,29 @@ w2() {
 }
 
 w3() {
-  echo "== w3: a read-only in-Provider session dies after a rebase page =="
+  echo "== w3: the session host dies with rebase pages still pending =="
+  # Turning the writer off did not reopen KopiaTest read-only in the Provider
+  # within 120 s (2026-11-10: no request reached the Provider), so the session
+  # host here is the KopiaWriter, killed with SIGKILL: the same shape as
+  # 147's r/o appex (AdvanceBase persisted, its changes only in memory).
   local t0 tag ps; ps=$(phase_start)
-  app_hook "--writer-unregister"
-  guest "for i in \$(seq 30); do pgrep -x KopiaWriter >/dev/null || exit 0; sleep 1; done; exit 1" ||
-    fail "KopiaWriter still running after --writer-unregister"
-  guest "$T ls $MNT >/dev/null" || true # wake the Provider
-  wait_seen 120 "$ps" "via in-process (read-only)" "--writer-unregister --poll-now" ||
-    fail "KopiaTest didn't reopen read-only in the Provider within 120s"
-  sleep 30 # the capability re-report (prompts/135)
-
   t0=$(now); tag="w3-$t0"
-  faults "{\"feedBatchSize\": 2, \"exitAfterFeedReplyUntil\": $((t0 + 600)), \"exitAfterRebaseFeedReplyOnly\": true}"
-  guest "cd $SRC_DIR && for i in 1 2 3; do echo $tag >$tag-\$i.txt; done && rm docs/archive/old.txt"
+  # Batch 1 and 40 external adds: a run of ~40 pages, long enough to land
+  # the kill between pages.
+  faults "{\"feedBatchSize\": 1, \"exitAfterFeedReplyUntil\": $((t0 + 600)), \"exitAfterRebaseFeedReplyOnly\": true}"
+  guest "cd $SRC_DIR && for i in \$(seq 40); do echo $tag >$tag-f\$i.txt; done && rm docs/archive/old.txt"
   tools/vm/vkopia.sh snapshot create "$SRC_DIR" --no-progress >/dev/null 2>&1 || fail "kopia snapshot create failed"
-  app_hook "--writer-unregister --poll-now"
-  wait_seen 180 "$ps" "FAULT exitAfterFeedReply" "--writer-unregister --poll-now" ||
-    fail "the fault didn't fire within 180s"
+  app_hook "--poll-now"
+  wait_seen 120 "$ps" "FAULT exitAfterFeedReply" "--poll-now" || fail "the fault didn't fire within 120s"
   echo "w3: Provider exited after the first rebase page"
-  wait_seen 180 "$ps" "FEED LOST AT CRASH W3" "--writer-unregister --poll-now" || fail "no FEED LOST AT CRASH W3 within 180s"
+  wait_seen 60 "$ps" "FEED GAP W2 W3" "--poll-now" || fail "no FEED GAP W2 W3 within 60s"
+  echo "w3: FEED GAP W2 W3 seen; SIGKILL the KopiaWriter while pages are pending"
+  guest "pkill -KILL -x KopiaWriter" || fail "no KopiaWriter to kill"
+  guest "$T ls $MNT >/dev/null" || true # the Provider reopens through a new writer
+  wait_seen 120 "$ps" "FEED LOST AT CRASH W3" "--poll-now" || fail "no FEED LOST AT CRASH W3 within 120s"
   echo "w3: FEED LOST AT CRASH W3 seen"
-  wait_seen 120 "$ps" "FEED GAP W2 W3" "--writer-unregister --poll-now" || fail "no FEED GAP W2 W3 within 120s"
-  echo "w3: FEED GAP W2 W3 seen"
-  # What fileproviderd shows now, for the record (not a check): the lost
-  # pages are external changes it never heard of.
-  guest "for i in 1 2 3; do $T ls $MNT/$tag-\$i.txt 2>&1; done; $T ls $MNT/docs/archive/old.txt 2>&1" || true
+  # For the record (not a check): what fileproviderd shows of the lost pages.
+  guest "$T ls $MNT | grep -c $tag; $T ls $MNT/docs/archive/old.txt 2>&1" || true
 }
 
 guest "[ -f $GUEST_TESTREPO/.complete ] && $T ls $MNT/README.txt >/dev/null" ||

@@ -110,7 +110,7 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   `go run ./cmd/feedloss -last 1d [-golog <writer-stderr.log>]` (from
   `gokopiafp`; read-only, runs `/usr/bin/log show` itself, exit 1 on a hit).
   Debug faults for a guest check (`$CONTAINER/faults.json`, one shot: the
-  Provider deletes the file and `_exit`s after the next non-empty reply
+  Provider drops the exit keys (keeps `feedBatchSize`) and `_exit`s after the next non-empty reply
   arrives): `{"exitAfterFeedReplyUntil": <epoch s>,
   "exitAfterRebaseFeedReplyOnly": true, "feedBatchSize": 2}`.
 - Sessions outlive their Provider (prompts/156). `invalidate` detaches a
