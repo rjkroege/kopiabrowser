@@ -410,6 +410,31 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   `tagged.txt` agrees, 1 MISMATCH left (xattr.txt, decision 22);
   `kopia restore` + `mdls` shows the tag. Old snapshots keep the archived
   form (can't be rewritten; 159 Findings).
+- **Group G (161, decision 2)** merged **3142e79f** (branch 76a69cdc,
+  bf637adb). Base-build experiment: a recursive delete of 20,100 files sent
+  one reply of -20100 (101 calls of 200, one finish) and the Provider aborted
+  in `__FILEPROVIDER_OBSERVER_TOO_MANY_ITEMS__` (limit 20,000 per finish);
+  the removals were lost (W3). Paged build: 20,101 creates in 101 pages, the
+  delete in 101 pages, no crash, backlog 0. Guest: vm-test-swift ext 200/1/0,
+  app 91/0; package-roundtrip, vm-e2e PASS; **vm-ui-smoke not run (guest
+  screen locked)**. Open point for the user: each page runs `rebaseToLatest`
+  first (~0.6 s/page on the guest; minutes on a cloud repo for 100 pages).
+- **Group J1 (decisions 14, 16, 17, 20, 21)** merged **819966b1** (branch
+  dea9d9af, 3aaf2c57, 089a1185, 7baaac4e, 391dcfa0). Conflict in
+  `snapshots.go` with G's paged drain: kept G's drain and J1's held-back
+  symlink items. Guest: vm-test-swift ext 204/1/0 (16's failing-before run:
+  4 failures), app 91/0; vm-e2e PASS; actionaudit 0/0, 3 MISSING
+  (new-dir descendants).
+  - 14: a short repository read in `prefetch.growTo` is an error, not zeros.
+  - 16: directory pages are `kfp-after:<last name>`; an unknown page restarts
+    (may repeat, never skips).
+  - 17: `dir.enumerateChanges` "no changes" pinned by a Swift test.
+  - 20: the `.metadata_never_index` sentinel answers only under a live,
+    non-package `.git` directory.
+  - 21: an unreadable symlink target answers `op-failed`; the working-set
+    feed holds that item back and re-marks it (accepted interpretation).
+  - Watch in the final gate: one ext test took 1,116 s right after a fixture
+    rebuild (3.5 s alone).
 
 ## Notes
 

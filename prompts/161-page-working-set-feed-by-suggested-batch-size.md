@@ -1,7 +1,7 @@
 ---
 id: 161
 title: "Find out whether fileproviderd's 100 × suggestedBatchSize limit applies per didUpdate call or per finishEnumeratingChanges, then page the working-set feed with moreComing"
-status: backlog
+status: done
 priority: medium
 type: research
 created: 2026-11-10
