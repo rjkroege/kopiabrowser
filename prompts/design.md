@@ -343,9 +343,23 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       resource forks, are dropped.
     - On a plain file, fileproviderd reports only syncable xattrs: a Finder
       tag arrives (as `tagData`), a custom `org.example.*` xattr does not.
-      Untried ways to widen this: the Info.plist key
-      `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`, and
-      the `#S` sync suffix on a name.
+      The `#S` sync suffix on a name works (`org.example.fp120#S` arrives).
+      **A syncable name that is also `XATTR_FLAG_NO_EXPORT` never arrives**
+      (prompts/164 decision 22, guest macOS 27.2, 2026-11-11): flags 0x9
+      (`xattr_flags_from_name`), which covers
+      `com.apple.metadata:kMDItemWhereFroms` and `kMDItemFinderComment`,
+      though `xattr_preserve_for_intent(SYNC)` passes them. It held for a
+      string and a binary-plist value, set after the first upload, right
+      after the create, or before it (`cp` or `mv` of a file that already
+      has it: the `createItem` carries `.extendedAttributes` with the other
+      names only). A content change doesn't bring it either. Same file,
+      same time: `com.apple.TextEncoding` (0xa) and the `#S` name arrive in a
+      `modifyItem` with `.extendedAttributes` (512). So a "Where from" set in
+      the mount is never stored; one can reach the store only from a
+      snapshot made outside the mount. `Item.fileProviderSyncs` still
+      counts these names as synced (see 164's J2 report). Untried: the
+      Info.plist key
+      `NSExtensionFileProviderAdditionalSyncableExtendedAttributes`.
     - Inside a package, fileproviderd reports no xattr change at all, not
       even a tag. The package's xattrs are read from disk (`importTree`)
       when the package is created or its contents change, and are complete
