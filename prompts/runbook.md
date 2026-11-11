@@ -95,6 +95,24 @@ log show --last 10m --info --predicate 'subsystem == "org.liqui.kopiabrowser" AN
   stay in the pending sets, so a close persists them like any other.
   A write refused while r/o shows as a sync error on the item
   (`.cannotSynchronize`); it uploads once the mount is r/w again.
+- Lost working-set changes are counted (prompts/162). A non-empty reply
+  logs, at `.error`, `workingSet.changes: +U -R [(more)] batch N anchor=A
+  from=F fromRebase=K rebaseMarked=M` when it arrives and
+  `workingSet.finished anchor=A` after `finishEnumeratingChanges` (empty
+  replies stay `.info`, in the old shape plus the anchors). A reply line with
+  no finished line from the same pid: the Provider died between them.
+  `FEED GAP W2 [W3] from=F built=B lost +U -R fromRebase=K`: fileproviderd
+  asked from an anchor before a reply it never got (W3 when that reply
+  carried rebase changes). `FEED LOST AT CRASH W3|pending +U -R
+  fromRebase=K domain=…`: the session died without a close owing those.
+  Go logs the same as `[session] feed reply …`, `FEED GAP (prompts/162 …)`,
+  `FEED LOST AT CRASH (prompts/162 …)`. Count them with
+  `go run ./cmd/feedloss -last 1d [-golog <writer-stderr.log>]` (from
+  `gokopiafp`; read-only, runs `/usr/bin/log show` itself, exit 1 on a hit).
+  Debug faults for a guest check (`$CONTAINER/faults.json`, one shot: the
+  Provider drops the exit keys (keeps `feedBatchSize`) and `_exit`s after the next non-empty reply
+  arrives): `{"exitAfterFeedReplyUntil": <epoch s>,
+  "exitAfterRebaseFeedReplyOnly": true, "feedBatchSize": 2}`.
 - Sessions outlive their Provider (prompts/156). `invalidate` detaches a
   writer session instead of closing it (Provider log `invalidate: detaching
   session N`; Go log `repo.detach: session N … stays open`; writer log
@@ -1882,6 +1900,7 @@ make vm-kopia ARGS='snapshot delete <manifest-id> --delete'
 make vm-kopia ARGS='maintenance run --full --safety=none'
 make vm-run CMD='"ls ~/Library/CloudStorage/KopiaBrowser-KopiaTest"'
 
+make vm-feedloss-check   # prompts/162: forced Provider deaths fire the W2/W3 detectors; ARGS='quiet w2 w3'
 make vm-restart          # in-place reboot; deployed app kept, fixture rebuilt
 make vm-fixture          # fresh repo + re-attached KopiaTest domain
 ```

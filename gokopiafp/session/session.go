@@ -158,6 +158,19 @@ type Session struct {
 	// forgot them because another client's snapshot removed them); the change
 	// feed reports these as didDeleteItems.
 	itemDel map[string]bool
+	// fromRebase holds the pending IDs a rebase marked (prompts/162: W3
+	// counts), guarded by muUpd.
+	fromRebase map[string]bool
+	// rebaseMarked counts the IDs rebases marked since the last feed reply
+	// (guarded by muUpd).
+	rebaseMarked int
+	// muOwed orders noteOwed's writes of metaFeedOwed; owedLast is the
+	// last value written.
+	muOwed   sync.Mutex
+	owedLast string
+	// lostAtCrash is what the previous session still owed fileproviderd when
+	// it died without a close (prompts/162), reported once by repo.open.
+	lostAtCrash *FeedLoss
 
 	// snapCtx scopes every snapshot upload to the session lifetime. A snapshot
 	// can block on a stalled repo backend; cancelling this on close (after a
@@ -274,7 +287,6 @@ func (s *Session) markItemsChanged(ids ...string) {
 	}
 
 	s.muUpd.Lock()
-	defer s.muUpd.Unlock()
 
 	if s.itemUpd == nil {
 		s.itemUpd = map[string]bool{}
@@ -283,6 +295,10 @@ func (s *Session) markItemsChanged(ids ...string) {
 	for _, id := range ids {
 		s.itemUpd[id] = true
 	}
+
+	s.muUpd.Unlock()
+
+	s.noteOwed() // prompts/162
 }
 
 // drainItemUpdates returns and clears the pending item-update set (sorted).
@@ -314,7 +330,6 @@ func (s *Session) markItemsRemoved(ids ...string) {
 	}
 
 	s.muUpd.Lock()
-	defer s.muUpd.Unlock()
 
 	if s.itemDel == nil {
 		s.itemDel = map[string]bool{}
@@ -324,6 +339,10 @@ func (s *Session) markItemsRemoved(ids ...string) {
 		s.itemDel[id] = true
 		delete(s.itemUpd, id) // a removed item must not also be reported as updated
 	}
+
+	s.muUpd.Unlock()
+
+	s.noteOwed() // prompts/162
 }
 
 // drainItemRemovals returns and clears the pending item-removal set (sorted).
@@ -696,7 +715,7 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 					return errResponse(CodeInvalidRequest, "workingset.changes args: %v", err)
 				}
 			}
-			ch, err := s.workingSetChangesBatch(ctx, a.BatchSize)
+			ch, err := s.workingSetChangesFrom(ctx, a.BatchSize, a.From)
 			if err != nil {
 				return errResponse(CodeOpFailed, "working set changes: %v", err)
 			}
@@ -942,7 +961,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		return errResponse(CodeOpFailed, "opening store: %v", err)
 	}
 
-	logColdStart(st)
+	graceful := logColdStart(st)
 
 	// prompts/091: persisted alongside baseManifest so CreateSnapshot
 	// (createsnapshot.go), which receives only *store.Store and has no
@@ -1043,6 +1062,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	// prompts/160: the working-set changes the previous session owed
 	// fileproviderd when it closed.
+	s.checkFeedLostAtOpen(graceful) // prompts/162, before the reload marks
 	s.loadPendingChanges()
 
 	// Recover a debounce lost to an earlier shutdown: if the store still holds
@@ -1084,6 +1104,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		"capsResync": s.capsResyncPending(),
 		// prompts/160: Swift signals the working set to deliver them.
 		"pendingChanges": s.hasPendingChanges(),
+		// prompts/162: what the previous session owed fileproviderd when it
+		// died without a close (lost). Swift logs it; measurement only.
+		"feedLostAtCrash": s.lostAtCrash,
 	})
 }
 
@@ -1224,6 +1247,7 @@ func (s *Session) closeNow(ctx context.Context) {
 	s.st.SetMetas(map[string]string{
 		metaLastGracefulCloseAt: time.Now().UTC().Format(time.RFC3339Nano),
 		metaPendingWorkingSet:   s.pendingChangesToPersist(),
+		metaFeedOwed:            "", // persisted above instead (prompts/162)
 	})
 
 	s.st.Close()      //nolint:errcheck
@@ -1236,11 +1260,11 @@ func (s *Session) closeNow(ctx context.Context) {
 // technique. The marker is cleared immediately after being read so that if
 // *this* session crashes before its own close(), the next open correctly
 // reports graceful=false rather than replaying a stale timestamp.
-func logColdStart(st *store.Store) {
+func logColdStart(st *store.Store) (graceful bool) {
 	last := st.GetMeta(metaLastGracefulCloseAt)
 	if last == "" {
 		log.Printf("[%s] cold start: graceful=false (no prior graceful-close marker found — first open, or the previous session did not close cleanly)", tag)
-		return
+		return false
 	}
 
 	st.SetMeta(metaLastGracefulCloseAt, "")
@@ -1248,10 +1272,12 @@ func logColdStart(st *store.Store) {
 	t, err := time.Parse(time.RFC3339Nano, last)
 	if err != nil {
 		log.Printf("[%s] cold start: graceful=true, but its timestamp %q failed to parse: %v", tag, last, err)
-		return
+		return true
 	}
 
 	log.Printf("[%s] cold start: graceful=true sinceLastShutdown=%.1fs", tag, time.Since(t).Seconds())
+
+	return true
 }
 
 func (m *Manager) opRepoClose(ctx context.Context, handle uint64) []byte {

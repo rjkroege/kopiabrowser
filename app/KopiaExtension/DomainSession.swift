@@ -77,6 +77,9 @@ final class DomainSession {
     /// The working-set feed owes fileproviderd changes from before this
     /// Provider (prompts/160): the opener signals the working set.
     let pendingChanges: Bool
+    /// What the previous session owed fileproviderd when it died without a
+    /// close (prompts/162, measurement only): the opener logs it.
+    let feedLostAtCrash: FeedLoss?
 
     var isReadOnly: Bool { readOnly }
     /// Non-nil for a session pinned to one historical manifest (prompts/054's
@@ -106,13 +109,14 @@ final class DomainSession {
     }
 
     private init(handle: UInt64, baseManifest: String, config: DomainConfig, readOnly: Bool, capsResync: Bool,
-                 pendingChanges: Bool, transport: KopiaTransport?) {
+                 pendingChanges: Bool, feedLostAtCrash: FeedLoss? = nil, transport: KopiaTransport?) {
         self.handle = handle
         self.baseManifest = baseManifest
         self.config = config
         self.readOnly = readOnly
         self.capsResync = capsResync
         self.pendingChanges = pendingChanges
+        self.feedLostAtCrash = feedLostAtCrash
         self.transport = transport
     }
 
@@ -179,7 +183,8 @@ final class DomainSession {
 
         return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config,
                              readOnly: readOnly, capsResync: result.capsResync ?? false,
-                             pendingChanges: result.pendingChanges ?? false, transport: transport)
+                             pendingChanges: result.pendingChanges ?? false,
+                             feedLostAtCrash: result.feedLostAtCrash, transport: transport)
     }
 
     func close() {
@@ -418,6 +423,13 @@ final class DomainSession {
         /// More batches of a capability re-report follow (prompts/135):
         /// finish with moreComing so fileproviderd asks again right away.
         let more: Bool?
+        /// prompts/162 (measurement only): the request came from an anchor
+        /// other than the newest one built, so the replies after it were lost.
+        let gap: FeedGap?
+        /// IDs a rebase marked since the last reply.
+        let rebaseMarked: Int?
+        /// How many of this reply's IDs a rebase marked.
+        let fromRebase: Int?
     }
 
     /// Working-set sync anchor: a generation counter that only advances when
@@ -441,13 +453,16 @@ final class DomainSession {
         /// (DirectoryEnumerator.resolvedSize). Bounds a capability re-report
         /// batch; Go falls back to 1000 without it (prompts/135).
         let batchSize: Int
+        /// The anchor fileproviderd asks from; Go reports a gap when it is
+        /// behind the newest one built (prompts/162).
+        let from: String?
     }
 
     /// Working-set change feed: pending upload-state transitions and
     /// rebase-driven additions/removals.
-    func workingSetChanges(batchSize: Int) throws -> WorkingSetChanges {
+    func workingSetChanges(batchSize: Int, from: String? = nil) throws -> WorkingSetChanges {
         try KopiaFFI.call(op: "workingset.changes", handle: handle, via: transport,
-                          args: WorkingSetChangesArgs(batchSize: batchSize))
+                          args: WorkingSetChangesArgs(batchSize: batchSize, from: from))
     }
 
     /// Lists snapshot manifests for `source` (defaults to this session's own

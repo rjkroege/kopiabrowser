@@ -73,7 +73,8 @@ func fakeSessionAt(t *testing.T, m *Manager, fake *fakeRepo, source, dir string,
 	s.emit = m.emit
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
-	s.loadPendingChanges() // as opRepoOpen does (prompts/160)
+	s.checkFeedLostAtOpen(logColdStart(st)) // as opRepoOpen does (prompts/162)
+	s.loadPendingChanges()                  // and prompts/160
 
 	m.mu.Lock()
 	m.next++

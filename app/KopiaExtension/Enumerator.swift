@@ -222,6 +222,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
 
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
         extLog.info("workingSet.enumerateChanges")
+        let from = String(data: anchor.rawValue, encoding: .utf8)
         DispatchQueue.global().async {
             if Faults.anchorExpired {
                 observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
@@ -234,10 +235,23 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 // finish, which the header calls a batch and caps at 100x the
                 // suggested size. moreComing makes fileproviderd ask again
                 // from this reply's anchor.
-                let batchSize = DirectoryEnumerator.resolvedSize(observer.suggestedBatchSize)
+                let batchSize = Faults.feedBatchSize ?? DirectoryEnumerator.resolvedSize(observer.suggestedBatchSize)
                 let session = try self.ext.session()
-                let changes = try session.workingSetChanges(batchSize: batchSize)
-                extLog.info("workingSet.changes: +\(changes.added?.count ?? 0) -\(changes.removed?.count ?? 0)\(changes.more == true ? " (more)" : "", privacy: .public) batch \(batchSize)")
+                let changes = try session.workingSetChanges(batchSize: batchSize, from: from)
+                // prompts/162: a non-empty reply and its finish are logged at
+                // .error (kept in a Release build), so cmd/feedloss counts
+                // a reply that never finished, and Go's gap report says which
+                // replies fileproviderd never got.
+                let line = FeedLog.reply(changes, batchSize: batchSize, from: from)
+                if let gap = changes.gap {
+                    extLog.error("\(FeedLog.gap(gap), privacy: .public)")
+                }
+                if FeedLog.isEmpty(changes) {
+                    extLog.info("\(line, privacy: .public)")
+                } else {
+                    extLog.error("\(line, privacy: .public)")
+                    Faults.exitAfterFeedReply(changes)
+                }
 
                 if let added = changes.added, !added.isEmpty {
                     for chunk in EnumerationPaging.chunks(added, size: batchSize) {
@@ -255,6 +269,9 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 WorkingSetAnchorWatermark.handOut(changes.anchor, domain: self.ext.domain.identifier.rawValue)
                 observer.finishEnumeratingChanges(
                     upTo: NSFileProviderSyncAnchor(Data(changes.anchor.utf8)), moreComing: changes.more ?? false)
+                if !FeedLog.isEmpty(changes) {
+                    extLog.error("\(FeedLog.finished(changes.anchor), privacy: .public)")
+                }
                 // No per-container signalEnumerator for rebase changes (044
                 // had one): NSFileProviderManager.h, "When using
                 // NSFileProviderReplicatedExtension, only call this method with
@@ -263,7 +280,7 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
                 // carries each changed item with its parent, which is what
                 // made 044's live check pass (prompts/147).
             } catch {
-                extLog.error("workingSet.enumerateChanges failed: \(error.localizedDescription, privacy: .public)")
+                extLog.error("workingSet.enumerateChanges failed: \(error.localizedDescription, privacy: .public) from=\(from ?? "-", privacy: .public)")
                 observer.finishEnumeratingWithError(Extension.mapError(error))
             }
         }
@@ -287,6 +304,42 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
             extLog.info("workingSet.currentSyncAnchor \(sig ?? "nil", privacy: .public)")
             completionHandler(sig.map { NSFileProviderSyncAnchor(Data($0.utf8)) })
         }
+    }
+}
+
+/// The working-set feed's measurement lines (prompts/162), one place so the
+/// counting tool (gokopiafp/cmd/feedloss) and its tests share the format.
+/// Every non-empty reply gets a `reply` line and, once
+/// finishEnumeratingChanges returns, a `finished` line, both at .error. A
+/// reply line with no finished line from the same process means the Provider
+/// died (or the observer call never returned) between the two.
+enum FeedLog {
+    static func isEmpty(_ c: DomainSession.WorkingSetChanges) -> Bool {
+        (c.added?.isEmpty ?? true) && (c.removed?.isEmpty ?? true)
+    }
+
+    /// The `workingSet.changes` line (runbook §0.1), with the anchors and
+    /// rebase counts appended.
+    static func reply(_ c: DomainSession.WorkingSetChanges, batchSize: Int, from: String?) -> String {
+        "workingSet.changes: +\(c.added?.count ?? 0) -\(c.removed?.count ?? 0)\(c.more == true ? " (more)" : "") batch \(batchSize)"
+            + " anchor=\(c.anchor) from=\(from ?? "-") fromRebase=\(c.fromRebase ?? 0) rebaseMarked=\(c.rebaseMarked ?? 0)"
+    }
+
+    static func finished(_ anchor: String) -> String {
+        "workingSet.finished anchor=\(anchor)"
+    }
+
+    /// W2 when the lost reply carried no rebase change, "W2 W3" when it did.
+    static func gap(_ g: FeedGap) -> String {
+        if g.ahead == true {
+            return "FEED GAP ahead from=\(g.from) built=\(g.built)"
+        }
+        return "FEED GAP \(g.fromRebase > 0 ? "W2 W3" : "W2") from=\(g.from) built=\(g.built)"
+            + " lost +\(g.updated) -\(g.removed) fromRebase=\(g.fromRebase)"
+    }
+
+    static func lostAtCrash(_ l: FeedLoss) -> String {
+        "FEED LOST AT CRASH \(l.fromRebase > 0 ? "W3" : "pending") +\(l.updated) -\(l.removed) fromRebase=\(l.fromRebase)"
     }
 }
 

@@ -47,7 +47,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e
+.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e vm-feedloss-check
 .PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
@@ -262,6 +262,9 @@ vm-package-roundtrip:
 # e2e.sh's live phases on the guest (prompts/141): ARGS='accept' or 'write-accept'.
 vm-e2e:
 	./tools/vm/e2e.sh $(ARGS)
+# prompts/162: W2/W3 detectors fire on a forced Provider death; ARGS='quiet', 'w2', 'w3'.
+vm-feedloss-check:
+	./tools/vm/feedloss-check.sh $(ARGS)
 vm-run:
 	./tools/vm/vm.sh run $(CMD)
 vm-kopia:

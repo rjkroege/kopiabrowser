@@ -368,6 +368,38 @@ final class DomainSessionTests: XCTestCase {
         XCTAssertEqual(afterSnapshot.dirty ?? false, false, "the item must be clean once its snapshot commits")
     }
 
+    /// prompts/162 (W2): a re-ask from the anchor before a reply that never
+    /// reached fileproviderd comes back with a gap naming the lost reply. A
+    /// private source, committed once (the clean transition is the reply).
+    func testWorkingSetChangesReportsGapOnReAskFromOldAnchor() throws {
+        let domain = try TestDomainHarness.makePrivateSourceDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let session = try DomainSession.open(domain: domain)
+        defer { session.close() }
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("w2".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        _ = try session.createItem(.init(parentID: "root", name: "swifttest-162-\(UUID().uuidString).txt", type: "f",
+                                         contentPath: scratch.path, modTime: Date()))
+        _ = try session.workingSetChanges(batchSize: 1000) // whatever the open owed
+        let from = try session.workingSetAnchor()
+        _ = try session.snapshotNow()
+
+        let lost = try session.workingSetChanges(batchSize: 1000, from: from)
+        XCTAssertNil(lost.gap)
+        let n = lost.added?.count ?? 0
+        XCTAssertGreaterThan(n, 0, "the commit's clean transition")
+
+        let again = try session.workingSetChanges(batchSize: 1000, from: from)
+        let gap = try XCTUnwrap(again.gap, "re-ask from \(from) after reply \(lost.anchor) was lost")
+        XCTAssertEqual(gap, FeedGap(from: from, built: lost.anchor, ahead: nil, updated: n, removed: 0, fromRebase: 0))
+        XCTAssertEqual(FeedLog.gap(gap), "FEED GAP W2 from=\(from) built=\(lost.anchor) lost +\(n) -0 fromRebase=0")
+
+        XCTAssertNil(try session.workingSetChanges(batchSize: 1000, from: again.anchor).gap)
+    }
+
     // MARK: read()
 
     func testReadFullFileByteComparesAgainstFixtureDisk() throws {

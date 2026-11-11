@@ -570,7 +570,14 @@ in-memory sets. Each reply drains at most the observer's
 `suggestedBatchSize` IDs (removed, then updated, sorted) and sets `more`
 while any stay pending, so Swift finishes with `moreComing` (prompts/161;
 the header calls one finish a batch and caps it at 100x that size). A crash still loses them, and so does a reply that never
-reaches fileproviderd (prompts/162).
+reaches fileproviderd (prompts/162). Both are counted, not prevented
+(`session/feedmeasure.go`): Swift passes the `from` anchor, and a request
+from an anchor older than the newest reply built is a lost reply (the header:
+fileproviderd asks only from the last requested or returned anchor), answered
+with a `gap`; meta `feedOwed` tracks what the pending sets hold (and how much
+a rebase marked), and an open after a non-graceful exit reports it as
+`feedLostAtCrash`. Whether to build 147's change journal is decided from
+those counts.
 
 **Session lifetime in KopiaWriter (prompts/156).** A writer session outlives
 its Provider: `invalidate()` sends `repo.detach`, not `repo.close`, and the

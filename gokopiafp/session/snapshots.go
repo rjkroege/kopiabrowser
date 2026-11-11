@@ -9,6 +9,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"sort"
 	"strconv"
@@ -340,6 +341,7 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 
 	s.markItemsChanged(append(append([]string(nil), res.Updated...), res.Added...)...)
 	s.markItemsRemoved(res.Removed...)
+	s.noteFromRebase(append(append(append([]string(nil), res.Updated...), res.Added...), res.Removed...)...)
 
 	for _, id := range res.Conflicts {
 		s.emit("conflict.detected", map[string]any{
@@ -383,11 +385,19 @@ func (s *Session) currentChangeAnchor() string {
 	return "0"
 }
 
-func (s *Session) bumpChangeAnchor() string {
+func (s *Session) bumpChangeAnchor(r feedReply) string {
 	gen, _ := strconv.ParseInt(s.st.GetMeta(metaChangeGen), 10, 64) //nolint:errcheck
 	gen++
 	v := strconv.FormatInt(gen, 10)
 	s.st.SetMeta(metaChangeGen, v)
+
+	// prompts/162: what this reply carries, for the gap report should it be
+	// lost (feedmeasure.go).
+	r.Anchor = v
+	if data, err := json.Marshal(r); err == nil {
+		s.st.SetMeta(metaFeedLastReply, string(data))
+	}
+
 	// The reply hands v to fileproviderd. Persist it first: a crash before
 	// the drain wrote it would reopen at an older anchor (I5, prompts/147).
 	s.st.Flush()
@@ -416,6 +426,13 @@ type WorkingSetChanges struct {
 	// one page (prompts/161), or a capability re-report (prompts/135,
 	// capsresync.go) has more batches.
 	More bool `json:"more,omitempty"`
+	// prompts/162 (measurement only, feedmeasure.go). Gap: this request
+	// came from an anchor other than the newest one built. RebaseMarked:
+	// IDs a rebase marked since the last reply. FromRebase: how many of
+	// this reply's IDs a rebase marked.
+	Gap          *FeedGap `json:"gap,omitempty"`
+	RebaseMarked int      `json:"rebaseMarked,omitempty"`
+	FromRebase   int      `json:"fromRebase,omitempty"`
 }
 
 // workingSetChanges fast-forwards the mutable top onto the source's latest
@@ -433,6 +450,9 @@ type workingSetChangesArgs struct {
 	// an absent or 0 value to its own default). It bounds the IDs one reply
 	// carries (prompts/161); 0 or absent means capsResyncBatch.
 	BatchSize int `json:"batchSize"`
+	// From is the anchor fileproviderd asks from (prompts/162: a gap means
+	// a lost reply). Empty when Swift has none.
+	From string `json:"from"`
 }
 
 // workingSetChangesBatch is workingSetChanges with each reply paged to at
@@ -442,16 +462,25 @@ type workingSetChangesArgs struct {
 // asks again. A reply is one finishEnumeratingChanges, which the header
 // calls a batch and caps at 100x suggestedBatchSize.
 func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (WorkingSetChanges, error) {
+	return s.workingSetChangesFrom(ctx, batch, "")
+}
+
+// workingSetChangesFrom is workingSetChangesBatch for a request from anchor
+// from, which it checks for a lost reply first (prompts/162).
+func (s *Session) workingSetChangesFrom(ctx context.Context, batch int, from string) (WorkingSetChanges, error) {
+	gap := s.checkFeedGap(from)
+
 	// A missing source is logged once, by noteBacking, not on every feed.
 	if rerr := s.rebaseToLatest(ctx); rerr != nil && !errors.Is(rerr, ErrSourceGone) {
 		log.Printf("[%s] rebase to latest failed: %v", tag, rerr)
 	}
 
-	out := WorkingSetChanges{}
+	out := WorkingSetChanges{Gap: gap, RebaseMarked: s.takeRebaseMarked()}
 	batch = resolveCapsBatch(batch)
 
 	upd, del, left := s.drainPendingPage(batch)
 	out.Removed = del
+	out.FromRebase = s.drainedFromRebase(upd, del)
 
 	// A package's descendants are invisible to fileproviderd
 	// (session/package.go): a change inside one is reported as the package.
@@ -513,8 +542,12 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 		log.Printf("[%s] workingset.changes: page of %d updated, %d removed (batch %d); more pending", tag, len(upd), len(del), batch)
 	}
 
+	s.noteOwed() // what the page left, flushed with the anchor below (prompts/162)
+
 	if len(out.Added) > 0 || len(out.Removed) > 0 {
-		out.Anchor = s.bumpChangeAnchor()
+		out.Anchor = s.bumpChangeAnchor(feedReply{Updated: len(out.Added), Removed: len(out.Removed), FromRebase: out.FromRebase})
+		log.Printf("[%s] feed reply anchor=%s from=%q +%d -%d fromRebase=%d rebaseMarked=%d more=%v",
+			tag, out.Anchor, from, len(out.Added), len(out.Removed), out.FromRebase, out.RebaseMarked, out.More)
 	} else {
 		out.Anchor = s.currentChangeAnchor()
 	}
