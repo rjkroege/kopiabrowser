@@ -738,6 +738,18 @@ which is kept longer. Any hit means fileproviderd does call it:
 /usr/bin/log show --last 30d --predicate 'subsystem == "org.liqui.kopiabrowser" AND eventMessage CONTAINS "dir.enumerateChanges called"'
 ```
 
+**Working-set starting list (prompts/164 decision 18).** It stays empty.
+`workingSet.enumerateItems called` logs at `.error` too. fileproviderd
+calls it after a `syncAnchorExpired` (and at a domain's first enumeration).
+Guest check, 2026-11-11: around 2,700 empty answers in 50 s (144's loop,
+forced with `faults.json` `anchorExpiredUntil`) left all 24 items in
+`snapshot fs`/`snapshot fp` (25 entries before and after) and fpstate's
+four-way report clean.
+
+```sh
+/usr/bin/log show --last 30d --predicate 'subsystem == "org.liqui.kopiabrowser" AND eventMessage CONTAINS "workingSet.enumerateItems called"'
+```
+
 ### Backing content gone from the repository (prompts/075)
 
 Retention and maintenance delete old snapshots, and `kopia snapshot delete`

@@ -202,8 +202,10 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         // Nothing to seed: the working set has no first-class items of its
-        // own since prompts/054 (only the change feed below).
-        extLog.info("workingSet.enumerateItems")
+        // own since prompts/054 (only the change feed below), and the
+        // starting list stays empty (prompts/164 decision 18). Logged at
+        // .error so the call is kept in the persisted log (prompts/150 D).
+        extLog.error("workingSet.enumerateItems called")
         DispatchQueue.global().async {
             do {
                 let session = try self.ext.session()
