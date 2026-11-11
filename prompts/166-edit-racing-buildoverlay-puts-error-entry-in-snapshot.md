@@ -37,9 +37,13 @@ dirty file by hard-linking its delta file into staging).
 ## Task
 
 Write a failing Go test that races `UpdateContent` against `BuildOverlay`'s
-freeze. Fix: on a failed link, re-read the record and link the current
-generation; or leave the item out of that commit (it stays dirty). Prefer
-the first, so the snapshot has the file.
+freeze. Fix (the user's choice, 2026-11-11, see Answers): make the hard
+links while holding the store lock. A store method walks the modified
+records and links each dirty file's current delta file into staging before
+it releases `s.mu`, so `UpdateContent`'s unlink of the old generation can't
+run in between. `captured[id]` is the generation that was linked. Measure
+the lock hold time with many dirty files; fall back to "re-read the record
+and link the current generation" only if it is too slow.
 
 ## Acceptance criteria
 
@@ -49,3 +53,101 @@ the first, so the snapshot has the file.
 ## Notes
 
 - Write-path/snapshot change: actionaudit is required (runbook §9).
+
+
+---
+
+> BuildOverlay freezes each dirty file by hard-linking its delta file into staging)
+
+why not use clonefile(2)? then it's unchanging in staging?
+
+confirm: 
+
+- i thought that fileprovidered handed the extension a path?
+- which process creates the hardlink that you mention
+- from the path (in the actual tree?) to the staging?
+
+explain the lifecycle of receiving a modifyItem / createItem request from fileprovider
+do not spew. specify precisely but tersely what happens along the way until the overlay is built.
+
+### Answers (2026-11-11)
+
+**Lifecycle of `modifyItem` with `.contents`, for a r/w domain (session in
+KopiaWriter):**
+
+1. fileproviderd calls Provider.appex `modifyItem(..., contents: URL)`. The
+   URL points at a temp file that fileproviderd owns, not at the file in
+   the user's tree. It is valid only until the completion handler runs.
+2. `Extension.swift:932` puts `url.path` into `ModifyArgs.contentPath`.
+3. `DomainSession.modifyItem` → `stageContent` →
+   `WriterClient.stageForWriter` (`WriterClient.swift:234`) clonefile()s
+   that temp file to `<AppGroup>/writer-incoming/<uuid>`, and copies it if
+   the clone fails. The sandboxed writer can't read fileproviderd's temp
+   dir.
+4. XPC `item.modify` goes to KopiaWriter, where `session/ops.go:1549` opens
+   the staged file and calls `store.UpdateContent`.
+5. `UpdateContent` (`store/store.go:1611`):
+   - Under `s.mu`, it reads the record and computes `gen = g+1`, then
+     releases the lock.
+   - `writeContent` copies the staged file into `delta/<id>.<g+1>` (with
+     io.Copy and fsync).
+   - Under `s.mu` again, it sets `ContentFile=<id>.<g+1>`, `Generation`,
+     `Dirty`, `Size` and `ModTime`, puts the record into bbolt, and unlinks
+     `delta/<id>.<g>`.
+6. The writer replies. Swift deletes the `writer-incoming` file and calls
+   the completion handler.
+
+if we error in the completion handler, fileproviderd tries again?
+
+7. Later, a snapshot (debounce or Snapshot Now) runs in KopiaWriter.
+   `BuildOverlay` (`overlay.go:98`) calls `ModifiedRecords()`, which takes
+   a copy of the dirty records; the store lock isn't held after that call.
+   For each dirty file, `freezeContent` (`overlay.go:199`) calls
+   `os.Link(delta/<id>.<g>, staging/<ns>/<id>)`. If the link fails, it
+   falls back to the delta path. The uploader then reads that path.
+
+`createItem` is the same through step 4. Go then calls `store.CreateFile`,
+which writes `delta/<id>.1` the same way (`store.go:1475`) but has no old
+generation to unlink.
+
+**Your three confirms:**
+
+- **fileproviderd hands the extension a path?** Yes, a URL to its own temp
+  copy (step 1). Nothing ever links or reads from the user's tree. Go only
+  ever sees the clone in `writer-incoming`, and copies its bytes into
+  `delta/`.
+- **Which process creates the hard link?** KopiaWriter, the process that
+  hosts the session and runs the snapshot. If the writer is unavailable the
+  session runs in-process in Provider.appex, but then it is forced
+  read-only and never snapshots.
+- **Linked from where to where?** Both ends are inside the session's state
+  directory: `<stateDir>/…/delta/<id>.<gen>` →
+  `<stateDir>/…/staging/<unixnano>/<id>` (`stagingRoot` = sibling of
+  `delta`). Neither end is in the user's tree.
+
+**Why not clonefile(2)?** A clone wouldn't fix this race:
+
+- A delta file is write-once. Every content change writes a new name
+  (`<id>.<gen+1>`) and never rewrites an old one, so the staged copy can't
+  change under the upload. The only thing that can happen to the source is
+  an unlink, and both a hard link and a clone survive an unlink once they
+  exist.
+- The 166 race is that the source is already unlinked before the
+  link/clone call. Between `ModifiedRecords()` and `os.Link`, a racing
+  `UpdateContent` swaps to `<id>.<g+1>` and unlinks `<id>.<g>`. clonefile
+  gets the same ENOENT.
+- A hard link is also cheaper: no new inode, and no copy-on-write
+  bookkeeping.
+
+So the fix is about ordering, not the copy primitive. One of:
+
+- On a link failure, re-read the record and link the current generation
+  (the Task's preferred fix; `captured[id]` must then hold the new gen).
+- Or do the links while holding the store lock, through a store method
+  that walks the modified records and links each one before releasing
+  `s.mu`, so `UpdateContent`'s unlink can't run in between.
+
+Do this second one.
+
+The second closes the window outright. I'd pick it unless holding `s.mu`
+across N link() calls proves too slow.

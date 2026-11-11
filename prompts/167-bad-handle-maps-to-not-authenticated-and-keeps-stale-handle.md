@@ -14,6 +14,15 @@ tags: [error-mapping, session, writer, lifecycle, 164]
 A request that loses its session to a close answers a retryable error, and
 the Provider reopens the session on the next request.
 
+a request where? 
+
+> **Answer:** a FileProvider request (enumerate, fetchContents, createItem,
+> modifyItem, and so on) that Provider.appex has started for this domain. It
+> got the `DomainSession` from `session()` (`Extension.swift:294`, under
+> `sessionLock`) and then makes its Go call (`item.modify`, ...) outside the
+> lock. Its handle is a number naming a Go session, either in KopiaWriter
+> or in-process.
+
 ## Context
 
 Found by group E (prompts/152 Findings), not fixed there. See design.md §3-Q1
@@ -26,6 +35,44 @@ Found by group E (prompts/152 Findings), not fixed there. See design.md §3-Q1
   `repo.closeDomain` closed it.
 - It isn't "item gone", but it tells fileproviderd the domain needs sign-in,
   and nothing resolves that error.
+
+when does this happen? between what processes?
+
+> **Answer:** a request took the handle, the session closed, and then the
+> request's call arrived. Go answers `bad-handle` ("no session with handle
+> N"), and `Extension.swift:1369` maps it to `.notAuthenticated`. There
+> are two ways in:
+>
+> 1. **Within Provider.appex only** (`reopenThroughWriter`,
+>    `Extension.swift:209`). The domain was running forced read-only
+>    in-process because the writer was down. When the writer comes back,
+>    one thread closes the in-process session. Another fileproviderd
+>    request thread in the same process still holds that `DomainSession`,
+>    and its next call reaches the in-process Go library, where the handle
+>    is gone. This happens after every writer outage that a r/w domain
+>    survives.
+> 2. **KopiaBrowser.app → KopiaWriter, with Provider.appex as the victim.**
+>    On domain removal, the app sends `repo.closeDomain`
+>    (`KopiaBrowserApp.swift:394` → `WriterClient.closeDomainSession`), and
+>    KopiaWriter closes the session (`lifecycle.go:245`). A Provider.appex
+>    request still in flight for that domain sends its handle to
+>    KopiaWriter, which no longer has it. The domain is being removed, so
+>    this one matters less.
+>
+> In case 1, `reopenThroughWriter` sets `cachedSession = nil` before it
+> closes the session. So only the requests already in flight fail, and the
+> next request opens a fresh session through the writer. The harm is the
+> error code: each in-flight request answers `.notAuthenticated` (sign-in
+> needed) when it should answer a retryable error.
+>
+> In case 2, the Provider really does keep the stale `cachedSession`,
+> because nothing tells it the writer closed the session. Every later
+> request gets `bad-handle` until the domain's removal tears the Provider
+> down.
+>
+> The title's "keeps the stale handle" is therefore true only for case 2.
+> The Task's fix (drop the cache on `bad-handle`, answer
+> `.serverUnreachable`) covers both cases.
 
 ## Task
 
