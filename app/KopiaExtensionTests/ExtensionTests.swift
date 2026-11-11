@@ -886,12 +886,11 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(answeredTags, ["Red\n6"])
     }
 
-    /// prompts/143 (121 item 5): a modification date on its own (`touch -t`)
-    /// is not stored, yet answered with nothing pending, so fileproviderd
-    /// puts the old date back on disk. Expected to fail until 143 is fixed;
-    /// XCTExpectFailure is strict, so this test fails once it passes, as a
-    /// reminder to drop the wrapper.
-    func testModifyDateAloneIsAnsweredAsStoredKnownGap143() throws {
+    /// prompts/143 (121 item 5, 164 decision 5): a modification date on its
+    /// own (`touch -t`) is stored and answered with nothing pending. Before
+    /// the fix it was dropped and answered as stored, so fileproviderd put
+    /// the old date back on disk.
+    func testModifyDateAloneIsStored143() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
         let ext = Extension(domain: domain)
@@ -908,8 +907,150 @@ final class ExtensionTests: XCTestCase {
         let touched = fileTemplate(id: created.ffi.id, name: name, mode: 0o600,
                                    modTime: Date(timeIntervalSince1970: 1_577_836_800))
         let (got, pending) = try modify(ext, touched, changedFields: [.contentModificationDate])
-        XCTExpectFailure("prompts/143: a date-only modifyItem is not stored but answered with nothing pending")
+        XCTAssertEqual(pending, [], "never a partial pending set (164 decision 5)")
         assertI6(touched, got, fields: [.contentModificationDate], pending: pending)
+
+        // fields=192 as fileproviderd sends it for `touch -t`: creationDate is
+        // not stored, and still nothing is pending.
+        let touchedAgain = fileTemplate(id: created.ffi.id, name: name, mode: 0o600,
+                                        modTime: Date(timeIntervalSince1970: 1_500_000_000))
+        let (again, pending192) = try modify(ext, touchedAgain, changedFields: [.creationDate, .contentModificationDate])
+        XCTAssertEqual(pending192, [])
+        assertI6(touchedAgain, again, fields: [.contentModificationDate], pending: pending192)
+    }
+
+    // MARK: reimport and deletion answers (prompts/154, 164 decisions 6, 7, 8)
+
+    /// createItem with options; returns the completion's item and error.
+    private func createWithOptions(_ ext: Extension, _ template: Item, fields: NSFileProviderItemFields = [],
+                                   contents: URL?, options: NSFileProviderCreateItemOptions) -> (NSFileProviderItem?, Error?) {
+        let exp = expectation(description: "createItem \(template.filename)")
+        var created: NSFileProviderItem?
+        var failure: Error?
+        _ = ext.createItem(basedOn: template, fields: fields, contents: contents, options: options,
+                           request: NSFileProviderRequest()) { item, _, _, error in
+            created = item
+            failure = error
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 5)
+        return (created, failure)
+    }
+
+    /// prompts/154: createItem, "In case the NSFileProviderCreateItemMayAlreadyExist
+    /// option is passed, the content may be nil if the item is found by the
+    /// system without any associated content. In that case, you should return
+    /// a nil item if you are not able to match the created item with an
+    /// existing item from the provider." Before the fix Go opened "" and the
+    /// answer was .serverUnreachable: retried forever.
+    func testReimportDatalessFileWithNoMatchAnswersNilItem154() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let name = "swifttest-154-dataless-\(UUID().uuidString).txt"
+        let (item, error) = createWithOptions(ext, template(name: name), fields: [.filename, .parentItemIdentifier],
+                                              contents: nil, options: [.mayAlreadyExist])
+        XCTAssertNil(error)
+        XCTAssertNil(item, "an unmatched dataless reimport answers no item")
+        XCTAssertThrowsError(try TestDomainHarness.resolveItemID(try ext.session(), path: name), "nothing was stored")
+    }
+
+    /// 164 decision 6: a reimport that is a clean record (same parent, name,
+    /// type, size and mtime to the second) answers that record: its ID and
+    /// version, nothing stored. A directory matches on name and type.
+    func testReimportMatchesTheExistingItem() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        let readmeID = try TestDomainHarness.resolveItemID(session, path: "README.txt")
+        let readme = try session.item(identifier: NSFileProviderItemIdentifier(readmeID))
+
+        let sent = Item(FFIItem(id: "template-reimport", parent: "root", name: "README.txt", type: "f", size: readme.size,
+                                modTime: readme.modTime.addingTimeInterval(0.25), dirty: nil, uploading: nil, version: "",
+                                underGit: nil, symlinkTarget: nil, packageType: nil))
+        let (item, error) = createWithOptions(ext, sent, fields: [.filename, .parentItemIdentifier, .contentModificationDate],
+                                              contents: nil, options: [.mayAlreadyExist])
+        XCTAssertNil(error)
+        let got = try XCTUnwrap(item as? Item)
+        XCTAssertEqual(got.itemIdentifier.rawValue, readmeID)
+        XCTAssertEqual(got.itemVersion.contentVersion, Data(readme.version.utf8))
+
+        let docsID = try TestDomainHarness.resolveItemID(session, path: "docs")
+        let (dir, dirError) = createWithOptions(ext, template(name: "docs", type: "d"), contents: nil, options: [.mayAlreadyExist])
+        XCTAssertNil(dirError)
+        XCTAssertEqual(dir?.itemIdentifier.rawValue, docsID)
+
+        let after = try session.item(identifier: NSFileProviderItemIdentifier(readmeID))
+        XCTAssertNotEqual(after.dirty, true, "a matched reimport stores nothing")
+    }
+
+    /// 164 decision 7: an item re-created with .deletionConflicted carries the
+    /// deleted item's ID in its template; it gets a new ID. Item IDs are never
+    /// reused.
+    func testDeletionConflictedCreateGetsANewID() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("edited locally".utf8).write(to: scratch)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+
+        let name = "swifttest-d7-\(UUID().uuidString).txt"
+        let (first, _) = try create(ext, template(name: name), fields: [], contents: scratch)
+        XCTAssertNil(delete(ext, first.itemIdentifier))
+
+        let recreated = Item(FFIItem(id: first.ffi.id, parent: "root", name: name, type: "f", size: 14,
+                                     modTime: Date(), dirty: nil, uploading: nil, version: "", underGit: nil,
+                                     symlinkTarget: nil, packageType: nil))
+        let (item, error) = createWithOptions(ext, recreated, fields: [.filename, .parentItemIdentifier, .contents],
+                                              contents: scratch, options: [.deletionConflicted])
+        XCTAssertNil(error)
+        let got = try XCTUnwrap(item)
+        XCTAssertNotEqual(got.itemIdentifier, first.itemIdentifier, "a deleted item's ID must not be reused")
+        XCTAssertNil(delete(ext, got.itemIdentifier))
+    }
+
+    /// 164 decision 8: deleteItem, "Error cases": fail "because the
+    /// baseVersion is out of date [...] with the NSFileProviderErrorDeletionRejected
+    /// error code which will cause the system to re-create the deleted item".
+    /// A clean file whose version is not the one fileproviderd deletes (a
+    /// rebase changed it) is refused, carrying the current item; the current
+    /// version deletes. On a private source: a missed refusal would commit.
+    func testDeleteWithOutOfDateBaseVersionIsRejected() throws {
+        let domain = try TestDomainHarness.makePrivateSourceDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        let seedID = try TestDomainHarness.resolveItemID(session, path: "seed.txt")
+        let seed = try session.item(identifier: NSFileProviderItemIdentifier(seedID))
+
+        func deleteAt(_ version: String) -> Error? {
+            let exp = expectation(description: "deleteItem at \(version)")
+            var result: Error?
+            _ = ext.deleteItem(identifier: NSFileProviderItemIdentifier(seedID),
+                               baseVersion: NSFileProviderItemVersion(contentVersion: Data(version.utf8), metadataVersion: Data()),
+                               options: [], request: NSFileProviderRequest()) { error in
+                result = error
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 5)
+            return result
+        }
+
+        let stale = deleteAt("k0123456789abcdef-an-older-version") as NSError?
+        XCTAssertEqual(stale?.domain, NSFileProviderErrorDomain)
+        XCTAssertEqual(stale?.code, NSFileProviderError.deletionRejected.rawValue)
+        let carried = stale?.userInfo.values.lazy.compactMap { $0 as? Item }.first
+        XCTAssertEqual(carried?.itemIdentifier.rawValue, seedID, "the rejection carries the current item")
+        let kept = try session.item(identifier: NSFileProviderItemIdentifier(seedID))
+        XCTAssertNotEqual(kept.dirty, true, "the refused delete stored nothing")
+
+        XCTAssertNil(deleteAt(seed.version))
     }
 
     // MARK: performAction
