@@ -477,6 +477,158 @@ final class ExtensionTests: XCTestCase {
         }
     }
 
+    // MARK: fetch versions and flags (prompts/163, decisions 9-11)
+
+    private struct PartialResult {
+        let url: URL?
+        let item: Item?
+        let range: NSRange
+        let flags: NSFileProviderMaterializationFlags
+        let error: Error?
+    }
+
+    private func fetchPartial(_ ext: Extension, _ identifier: NSFileProviderItemIdentifier,
+                              version: NSFileProviderItemVersion, range: NSRange, alignment: Int = 4096,
+                              options: NSFileProviderFetchContentsOptions = []) -> PartialResult {
+        let exp = expectation(description: "fetchPartialContents")
+        var result = PartialResult(url: nil, item: nil, range: NSRange(location: -1, length: -1), flags: [], error: nil)
+        _ = ext.fetchPartialContents(for: identifier, version: version, request: NSFileProviderRequest(),
+                                     minimalRange: range, aligningTo: alignment,
+                                     options: options) { url, item, range, flags, error in
+            result = PartialResult(url: url, item: item as? Item, range: range, flags: flags, error: error)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 10)
+        return result
+    }
+
+    private func isVersionNoLongerAvailable(_ error: Error?) -> Bool {
+        guard let error = error as NSError? else { return false }
+        return error.domain == NSFileProviderErrorDomain
+            && error.code == NSFileProviderError.versionNoLongerAvailable.rawValue
+    }
+
+    /// Decision 9: with .strictVersioning, a partial fetch whose item is no
+    /// longer at the requested content version fails with
+    /// .versionNoLongerAvailable ("any other content version than the
+    /// requested one will be discarded"), instead of serving other bytes.
+    /// The requested version itself, or no flag, still serves.
+    func testFetchPartialContentsStrictVersioningRefusesAnotherVersion() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+        let readme = NSFileProviderItemIdentifier(try TestDomainHarness.resolveItemID(session, path: "README.txt"))
+        let current = ext.makeItem(try session.item(identifier: readme), from: session).itemVersion
+        let whole = NSRange(location: 0, length: 4096)
+
+        let stale = fetchPartial(ext, readme, version: dummyVersion, range: whole, options: .strictVersioning)
+        XCTAssertTrue(isVersionNoLongerAvailable(stale.error), "stale strict fetch: \(String(describing: stale.error))")
+        XCTAssertNil(stale.url)
+        XCTAssertNil(stale.item)
+
+        let same = fetchPartial(ext, readme, version: current, range: whole, options: .strictVersioning)
+        XCTAssertNil(same.error)
+        XCTAssertEqual(same.item?.itemVersion.contentVersion, current.contentVersion)
+
+        // Without the flag (the first materialization of a dataless file),
+        // the current version is served.
+        let lax = fetchPartial(ext, readme, version: dummyVersion, range: whole)
+        XCTAssertNil(lax.error)
+        XCTAssertEqual(lax.item?.itemVersion.contentVersion, current.contentVersion)
+
+        // An edit landing during the read: the requested version was current
+        // when the fetch began, but the bytes on offer are now another
+        // version's.
+        try withDirtyFile(ext, content: Data(repeating: 0x31, count: 1000)) { item in
+            let requested = ext.makeItem(try session.item(identifier: item.itemIdentifier), from: session).itemVersion
+            try editOnceBeforeRead(ext, to: Data(repeating: 0x32, count: 10000))
+
+            let raced = fetchPartial(ext, item.itemIdentifier, version: requested, range: whole, options: .strictVersioning)
+            XCTAssertTrue(isVersionNoLongerAvailable(raced.error), "edited strict fetch: \(String(describing: raced.error))")
+            XCTAssertNil(raced.url)
+        }
+    }
+
+    /// Decision 10: fetchContents never answers .versionNoLongerAvailable.
+    /// Its requestedVersion is advisory (nullable, no strict option); we hold
+    /// only the current version and return it with its matching item.
+    func testFetchContentsServesTheCurrentVersionWhateverWasRequested() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        func fetch(_ identifier: NSFileProviderItemIdentifier, _ version: NSFileProviderItemVersion?) -> (URL?, Item?, Error?) {
+            let exp = expectation(description: "fetchContents")
+            var got: (URL?, Item?, Error?) = (nil, nil, nil)
+            _ = ext.fetchContents(for: identifier, version: version, request: NSFileProviderRequest()) { url, item, error in
+                got = (url, item as? Item, error)
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 10)
+            return got
+        }
+
+        let readme = NSFileProviderItemIdentifier(try TestDomainHarness.resolveItemID(session, path: "README.txt"))
+        let current = ext.makeItem(try session.item(identifier: readme), from: session).itemVersion
+        for version in [nil, dummyVersion, current] {
+            let (url, item, error) = fetch(readme, version)
+            XCTAssertNil(error)
+            XCTAssertFalse(isVersionNoLongerAvailable(error))
+            XCTAssertNotNil(url)
+            XCTAssertEqual(item?.itemVersion.contentVersion, current.contentVersion)
+        }
+
+        try withDirtyFile(ext, content: Data(repeating: 0x31, count: 1000)) { item in
+            let requested = ext.makeItem(try session.item(identifier: item.itemIdentifier), from: session).itemVersion
+            let v2 = Data(repeating: 0x32, count: 5000)
+            try editOnceBeforeRead(ext, to: v2)
+
+            let (url, returned, error) = fetch(item.itemIdentifier, requested)
+            XCTAssertNil(error)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(url)), v2)
+            XCTAssertNotEqual(returned?.itemVersion.contentVersion, requested.contentVersion)
+        }
+    }
+
+    /// Decision 11: .knownSparseRanges exactly when the reported range is
+    /// [0, size): the header ignores it otherwise, and with it the whole
+    /// file is marked materialized.
+    func testFetchPartialContentsKnownSparseRangesOnlyForTheWholeFile() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        // clean: README.txt is far under the prefetch window, so its region
+        // is the whole file
+        let readme = NSFileProviderItemIdentifier(try TestDomainHarness.resolveItemID(session, path: "README.txt"))
+        let size = Int(try session.item(identifier: readme).size)
+        let clean = fetchPartial(ext, readme, version: dummyVersion, range: NSRange(location: 0, length: 1))
+        XCTAssertNil(clean.error)
+        XCTAssertEqual(clean.range, NSRange(location: 0, length: size))
+        XCTAssertEqual(clean.flags, .knownSparseRanges)
+
+        // dirty: the reported range is exactly the aligned request
+        try withDirtyFile(ext, content: Data(repeating: 0x33, count: 10000)) { item in
+            let head = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: NSRange(location: 0, length: 4096))
+            XCTAssertNil(head.error)
+            XCTAssertEqual(head.range, NSRange(location: 0, length: 4096))
+            XCTAssertEqual(head.flags, [])
+
+            let tail = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: NSRange(location: 8192, length: 100))
+            XCTAssertNil(tail.error)
+            XCTAssertEqual(tail.range, NSRange(location: 8192, length: 10000 - 8192))
+            XCTAssertEqual(tail.flags, [])
+
+            let all = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: NSRange(location: 0, length: 10000))
+            XCTAssertNil(all.error)
+            XCTAssertEqual(all.range, NSRange(location: 0, length: 10000))
+            XCTAssertEqual(all.flags, .knownSparseRanges)
+        }
+    }
+
     // MARK: makeItem
 
     func testMakeItemReflectsDomainReadOnlyFlag() throws {
