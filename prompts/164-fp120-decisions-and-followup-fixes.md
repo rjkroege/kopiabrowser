@@ -462,6 +462,30 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
     Recommendation: don't use the private API; if wanted, a "Show Versions"
     custom action backed by a `version.list` op (not filed; the user's call).
     Leftover guest binary `~/Deploy/versionprobe` can be deleted.
+- **Main fix e0cf4607**: F's reimport path called `itemFromRecordLive` the
+  old way (J1 made it return an error); the session package didn't build
+  until this. `go vet ./...` and `make test` PASS after.
+- **Group J2 (decisions 18, 22)** merged (branch 0f9df7bb). Guest: fp120
+  `322 agree, 8 known-limit, 0 MISMATCH`, nothing pending, fpaudit exit 0.
+  - 18: starting list stays empty; `workingSet.enumerateItems called` at
+    `.error`. Forced re-enumeration (2,723 empty answers): dump counts
+    25/25/25 before and after, no stream reset, fpstate four-way all 0.
+  - 22: fileproviderd never syncs SYNCABLE+NO_EXPORT names
+    (`kMDItemWhereFroms`, `kMDItemFinderComment`, flags 0x9), set before or
+    after the first upload; `#S` (0x8) and `com.apple.TextEncoding` (0xa)
+    do sync. Documented in design.md Q5; xattr.txt `limits` set.
+  - **19: held back, needs the user.** Throwing NSFeatureUnsupportedError
+    for the trash container works (red/green Swift test, ext 205/1/0) and
+    changes nothing user-visible, but fileproviderd then keeps the trash
+    container in its pending set for good (throttled, Cocoa 3328), which
+    breaks fpaudit's quiescence check. Kept on local branch
+    `j2-decision-19-trash` (1b636f6a code; 3c357569 with docs). Untried:
+    `supportsSyncingTrash = false` on the domain.
+  - New bug **169**: NO_EXPORT xattrs are erased from the store on the next
+    modify with `.extendedAttributes`.
+  - Watch in the final gate: one fp120 run had 15 `materialized`
+    MISMATCHes (all files dataless, nothing pending); an immediate rerun was
+    clean.
 
 ## Notes
 
