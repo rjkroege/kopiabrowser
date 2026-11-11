@@ -166,11 +166,16 @@ func itemFromRecord(rec store.Record) Item {
 }
 
 // itemFromRecordLive is itemFromRecord plus UnderGit (prompts/049 tactic 2,
-// live-tree case). Production dir.enumerate/item.get call sites use this
-// instead of the bare itemFromRecord so Spotlight-visible live-tree items
-// get the same generic-content-type treatment already applied to the
-// historical tree.
-func (s *Session) itemFromRecordLive(ctx context.Context, rec store.Record) Item {
+// live-tree case) and a committed symlink's target. Production
+// dir.enumerate/item.get call sites use this instead of the bare
+// itemFromRecord so Spotlight-visible live-tree items get the same
+// generic-content-type treatment already applied to the historical tree.
+//
+// The error is a symlink target that couldn't be read from the repository
+// (errSymlinkTarget): the caller fails its op as retryable (op-failed)
+// rather than answer the symlink without its target, the prompts/065
+// failure shape (prompts/164 decision 21, 146 D2).
+func (s *Session) itemFromRecordLive(ctx context.Context, rec store.Record) (Item, error) {
 	it := itemFromRecord(rec)
 	it.UnderGit = s.underGitLive(rec.ParentID)
 
@@ -183,14 +188,38 @@ func (s *Session) itemFromRecordLive(ctx context.Context, rec store.Record) Item
 		} else if !rec.Dirty {
 			target, err := s.repo.ReadSymlink(ctx, rec.Base)
 			if err != nil {
-				log.Printf("[%s] symlink target read failed: id=%q name=%q: %v", tag, rec.ID, rec.Name, err)
-			} else {
-				it.SymlinkTarget = target
+				return Item{}, s.symlinkTargetErr(rec.ID, rec.Name, err)
 			}
+
+			it.SymlinkTarget = target
 		}
 	}
 
-	return it
+	return it, nil
+}
+
+// errSymlinkTarget marks a symlink whose target couldn't be read.
+var errSymlinkTarget = errors.New("symlink target unreadable")
+
+func (s *Session) symlinkTargetErr(id, name string, err error) error {
+	log.Printf("[%s] symlink target read failed: id=%q name=%q: %v; answering op-failed", tag, id, name, err)
+
+	return fmt.Errorf("%w: %q (%s): %v", errSymlinkTarget, name, id, err)
+}
+
+// liveItemResponse is the {"item": ...} answer for rec, or op-failed when
+// its symlink target can't be read (itemFromRecordLive).
+func (s *Session) liveItemResponse(ctx context.Context, rec store.Record, uploading bool) []byte {
+	it, err := s.itemFromRecordLive(ctx, rec)
+	if err != nil {
+		return errResponse(CodeOpFailed, "%v", err)
+	}
+
+	if uploading {
+		it = s.markUploading(it)
+	}
+
+	return okResponse(map[string]any{"item": it})
 }
 
 // underGitLive reports whether parentID (a live-tree directory item's ID, or
@@ -237,7 +266,7 @@ func (s *Session) underGitLiveDepth(parentID string, depth int) bool {
 // (prompts/065) — not present in de's own metadata fields. It must give the
 // same item as itemFromRecordLive on the new record, which item.get and
 // later listings return (prompts/120 I1, consistency_test.go).
-func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de *snapshot.DirEntry, dirEntryJSON []byte) Item {
+func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de *snapshot.DirEntry, dirEntryJSON []byte) (Item, error) {
 	it := Item{
 		ID:       id,
 		Parent:   parentID,
@@ -254,13 +283,13 @@ func (s *Session) itemFromDirEntry(ctx context.Context, id, parentID string, de 
 	if de.Type == snapshot.EntryTypeSymlink {
 		target, err := s.repo.ReadSymlink(ctx, dirEntryJSON)
 		if err != nil {
-			log.Printf("[%s] symlink target read failed: id=%q name=%q: %v", tag, id, de.Name, err)
-		} else {
-			it.SymlinkTarget = target
+			return Item{}, s.symlinkTargetErr(id, de.Name, err)
 		}
+
+		it.SymlinkTarget = target
 	}
 
-	return it
+	return it, nil
 }
 
 // ---------------------------------------------------------------- repo ops
@@ -654,7 +683,7 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 
 	s.rec.Record(stats.OpEvent{Op: "item.get"})
 
-	return okResponse(map[string]any{"item": s.markUploading(s.itemFromRecordLive(ctx, rec))})
+	return s.liveItemResponse(ctx, rec, true)
 }
 
 // opContentEnsure backs content.ensure (prompts/018-prefetch-cache.md): materialize
@@ -792,8 +821,26 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 	byName := map[string]Item{}
 	known := map[string]bool{}
 
+	// A symlink whose target can't be read fails the whole listing as
+	// retryable (prompts/164 decision 21). The rest still registers, so the
+	// retry lists from the store.
+	var itemErr error
+
+	keep := func(name string, it Item, err error) {
+		if err != nil {
+			if itemErr == nil {
+				itemErr = err
+			}
+
+			return
+		}
+
+		byName[name] = it
+	}
+
 	for _, kid := range s.st.ChildrenOf(a.ItemID) {
-		byName[kid.Name] = s.markUploading(s.itemFromRecordLive(ctx, kid))
+		it, ierr := s.itemFromRecordLive(ctx, kid)
+		keep(kid.Name, s.markUploading(it), ierr)
 		known[kid.Name] = true
 	}
 
@@ -801,11 +848,14 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 		// A package's mark comes back on its record (Store.Register), which
 		// also carries the package's content version.
 		if kid, ok := s.st.Get(id); ok && kid.PackageType != "" {
-			byName[de.Name] = s.itemFromRecordLive(ctx, kid)
+			it, ierr := s.itemFromRecordLive(ctx, kid)
+			keep(de.Name, it, ierr)
+
 			return
 		}
 
-		byName[de.Name] = s.itemFromDirEntry(ctx, id, a.ItemID, de, raw)
+		it, ierr := s.itemFromDirEntry(ctx, id, a.ItemID, de, raw)
+		keep(de.Name, it, ierr)
 	})
 	if source != "" {
 		s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: source})
@@ -813,6 +863,10 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 
 	if err != nil {
 		return errResponse(CodeOpFailed, "%v", err)
+	}
+
+	if itemErr != nil {
+		return errResponse(CodeOpFailed, "listing %q: %v", a.ItemID, itemErr)
 	}
 
 	// ChildrenOf can't report a store closed under it (prompts/152): an
@@ -1205,7 +1259,7 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 	rec, _ := s.st.Get(id)
 
-	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+	return s.liveItemResponse(ctx, rec, false)
 }
 
 // createEntry adds one file, directory or symlink named name under
@@ -1425,7 +1479,7 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 
 	rec, _ = s.st.Get(a.ItemID)
 
-	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+	return s.liveItemResponse(ctx, rec, false)
 }
 
 // modeForUserBits is the mode of a new item whose owner bits are user (from

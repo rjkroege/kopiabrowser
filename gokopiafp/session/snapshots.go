@@ -448,6 +448,8 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 	// (session/package.go): a change inside one is reported as the package.
 	reported := map[string]bool{}
 
+	var owed []string
+
 	for _, id := range s.drainItemUpdates() {
 		if root, ok := s.packageRootOf(id); ok {
 			id = root
@@ -471,8 +473,18 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 			continue
 		}
 
-		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(ctx, rec)))
+		it, err := s.itemFromRecordLive(ctx, rec)
+		if err != nil {
+			// A symlink whose target can't be read now (prompts/164
+			// decision 21): left out of this answer and still owed.
+			owed = append(owed, id)
+			continue
+		}
+
+		out.Added = append(out.Added, s.markUploading(it))
 	}
+
+	s.markItemsChanged(owed...)
 
 	out.Removed = s.drainItemRemovals()
 

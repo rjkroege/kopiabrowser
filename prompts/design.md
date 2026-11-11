@@ -628,6 +628,10 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   decrypted; `kfp_read` is already ranged. Needs macOS ≥ 12.3 — comfortably
   satisfied by Q11's macOS 26 target.
 - Symlinks: DirEntry supports them; map to `.symbolicLink` (fruitbasket shows how).
+  A committed symlink's target is read from the repository for every item
+  answer. If that read fails, the op answers `op-failed` (retried), never the
+  symlink without `symlinkTargetPath` (the prompts/065 failure); the
+  working-set feed leaves it out and keeps it owed (prompts/164 decision 21).
 
 ## 7. Write path (deltas → snapshots)
 

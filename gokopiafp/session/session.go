@@ -865,9 +865,14 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 			root, _ := prev.st.Get(store.RootID)
 
+			rootItem, err := prev.itemFromRecordLive(ctx, root)
+			if err != nil { // prompts/164 decision 21
+				return errResponse(CodeOpFailed, "root item: %v", err)
+			}
+
 			return okResponse(map[string]any{
 				"handle":       prevHandle,
-				"root":         prev.itemFromRecordLive(ctx, root),
+				"root":         rootItem,
 				"baseManifest": prev.st.GetMeta("baseManifest"),
 				"readOnly":     prev.readOnly,
 				"capsResync":   prev.capsResyncPending(),
@@ -1013,6 +1018,14 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		s.deb.schedule()
 	}
 
+	root, _ := st.Get(store.RootID)
+
+	rootItem, err := s.itemFromRecordLive(ctx, root)
+	if err != nil { // a symlink root whose target can't be read (prompts/164 decision 21)
+		s.close(ctx)
+		return errResponse(CodeOpFailed, "root item: %v", err)
+	}
+
 	m.mu.Lock()
 	m.next++
 	handle := m.next
@@ -1021,11 +1034,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	s.handle.Store(handle)
 	m.mu.Unlock()
 
-	root, _ := st.Get(store.RootID)
-
 	return okResponse(map[string]any{
 		"handle":       handle,
-		"root":         s.itemFromRecordLive(ctx, root),
+		"root":         rootItem,
 		"baseManifest": st.GetMeta("baseManifest"),
 		"readOnly":     a.ReadOnly,
 		// prompts/135: fileproviderd may hold the other mode's capabilities;
