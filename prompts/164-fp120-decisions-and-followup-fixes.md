@@ -246,7 +246,11 @@ user asked a question, the explanation it was decided on follows. The full propo
     counts before and after a forced re-enumeration). **Decided: yes to
     both.**
 19. **Trash enumerator fails with `NSFeatureUnsupportedError`**, after a
-    guest check. **Decided: yes.**
+    guest check. **Decided: yes**, then **reversed 2026-11-11: don't ship;
+    keep the empty trash answer.** The guest check (group J2) showed
+    fileproviderd then keeps the trash container pending for good (throttled
+    retry, Cocoa 3328) on every domain, with no visible change in Finder.
+    Branch `j2-decision-19-trash` kept for reference.
 
 ### Item builders (146) and Z (151)
 
@@ -474,7 +478,7 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
     (`kMDItemWhereFroms`, `kMDItemFinderComment`, flags 0x9), set before or
     after the first upload; `#S` (0x8) and `com.apple.TextEncoding` (0xa)
     do sync. Documented in design.md Q5; xattr.txt `limits` set.
-  - **19: held back, needs the user.** Throwing NSFeatureUnsupportedError
+  - **19: not shipped (user, 2026-11-11).** Throwing NSFeatureUnsupportedError
     for the trash container works (red/green Swift test, ext 205/1/0) and
     changes nothing user-visible, but fileproviderd then keeps the trash
     container in its pending set for good (throttled, Cocoa 3328), which
