@@ -1,11 +1,11 @@
 ---
 id: 152
 title: "item.get (and other ops) on a session that is closing answer not-found, which makes fileproviderd delete the item's disk copy"
-status: backlog
+status: review
 priority: high
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, not-found, session-close, writer, invariants, 120]
 ---
 
@@ -60,3 +60,89 @@ A request that is already running when its session closes must never answer
 - Not observed live. Read from code, plus a reproduction in a throwaway test.
 - Follow the 121/120 rules: failing test first; live check with the user
   before calling it done.
+
+## Findings
+
+Worked 2026-11-10 (group E of [[164-fp120-decisions-and-followup-fixes]]),
+branch `worktree-agent-aa7d09e1328f68177` from main 2862742f (after group A).
+Done as proposed.
+
+**What changed.**
+- `Session.inflight` (WaitGroup): `withSession` and `Manager.Read` count a
+  request under `Manager.mu` while the session is registered (`Manager.enter`).
+  Every close path (`repo.close`, `repo.closeDomain`, reconfigured
+  `repo.open`, `reapIdle`, `Manager.Close`) removes the session from the
+  table under `Manager.mu` first, so a later request gets `bad-handle` and no
+  count is added after the wait. `Session.close` then waits up to
+  `inflightCloseGrace` (15 s) before the debounce flush and store close.
+- `store.ErrClosed` and `Store.Lookup`/`Store.Err`: `Close` sets `closed`
+  first; `lookupLocked` answers `ErrClosed`, a read/decode error, or
+  `ErrUnknownItem` only for a real absence. `Register`, `Graft`,
+  `CreateFile/Symlink/Dir`, `Rename`, `DeletePurged` and `MarkEnumerated`
+  pass a closed/read error through instead of `ErrParentNotFound` /
+  `ErrUnknownItem` / nil.
+- Ops: every `not-found` from a store lookup goes through
+  `Session.lookupLive` (item.get, content.ensure, dir.enumerate,
+  hierarchy.evictable, debug.subtree, package.materialize,
+  history.putback.resolve, item.modify): not-found only for absence or a
+  tombstone, else `op-failed` (Swift default → `.serverUnreachable`).
+  item.create/rename answer op-failed via the store change; item.delete no
+  longer answers "already gone" success on a closed store. dir.enumerate
+  checks `Store.Err()` after listing (ChildrenOf can't report it; an empty
+  listing would read as every child deleted). `kfp_read` answers -5, not -3.
+- `Session.close` is idempotent (`closeOnce`). Found while writing the test:
+  a second close wrote meta to the closed store and hung in `Store.Flush`.
+- No Swift change: `op-failed` and `read--5` already map to
+  `.serverUnreachable`; `bad-handle` maps to `.notAuthenticated` (not "gone";
+  see New bugs).
+
+**Tests (failing first, then passing):** `session/closing_test.go`,
+`store/closed_test.go`. Before the fix (with stubs so they compile):
+```
+--- FAIL: TestOpsOnClosedSessionNeverAnswerNotFound
+    item.get on a closed session answered not-found (no item "i1")
+    dir.enumerate root ... not-found (no item "root")
+    content.ensure / hierarchy.evictable / debug.subtree / package.materialize ... not-found
+    item.create on a closed session answered not-found (creating item: "root": unknown parent)
+    item.modify rename / content ... not-found
+    item.delete on a closed session succeeded; want a transient error
+--- FAIL: TestCloseWaitsForInFlightRequest
+    repo.close returned while a dir.enumerate was still running on the session
+--- FAIL: TestCloseGivesUpOnStuckRequestWhichThenFailsTransiently
+    dir.enumerate on the store closed under it succeeded; want op-failed
+--- FAIL: TestLookupDistinguishesAbsentFromClosed
+    Lookup after Close = unknown item; want ErrClosed
+    CreateFile/CreateDir/CreateSymlink/Register on a closed store = "root": unknown parent
+    Delete on a closed store = item "i1": unknown item
+```
+(The last case of the third test is the enumeration hazard: an empty listing
+answered OK on a store closed mid-request.) After: all PASS; `make test`
+PASS (session 308 s); `go test -race ./session/ ./store/` PASS (session 917 s, no race reports).
+
+**Guest (build b4e9b2c4 = this branch):** `vm-test-swift ARGS=--fixture`
+ext 192 tests, 1 skipped, 0 failures; app 91, 0 failures. `vm-e2e` PASS
+(accept, write-accept). `actionaudit` on the writer log over a fresh
+create/modify/rename/delete window (15:54:41–15:55:25 PST, manifest
+213bf58b): 0 missing, 0 unexplained, 0 mismatch. No `still has requests
+running` or `answering op-failed, not not-found` line in the guest logs
+across the run (7 `repo.closeDomain` closes). `vm-fixture` restored.
+Not checked live: a request actually racing a close (it needs a request in
+flight at the close instant; the Go tests cover it).
+
+### New bugs
+
+- **`bad-handle` maps to `.notAuthenticated`, and the Provider keeps the
+  stale handle** (Swift, `Extension.mapError`). A request that took the
+  `DomainSession` before `reopenThroughWriter()` closed it (in-process r/o →
+  writer), or before `repo.closeDomain`/a reconfigured open closed a writer
+  session, reaches Go after the removal and gets `bad-handle`. That is not
+  "item gone", but `.notAuthenticated` tells fileproviderd the domain needs
+  sign-in, and nothing calls `signalErrorResolved` for it. For domain
+  removal it doesn't matter; for `reopenThroughWriter` the window is narrow
+  (cachedSession is already nil, so the next request reopens). Proposal: on
+  `bad-handle` for the cached session's handle, drop `cachedSession` and
+  answer `.serverUnreachable`. Not changed here (Swift, outside 152's scope).
+- **Adoption racing `repo.closeDomain`** (`opRepoOpen`): the adopt path
+  reads `prev` outside `Manager.mu` and isn't counted in flight, so an open
+  adopting a session that `closeDomain` is closing returns a handle that is
+  already gone (next request: `bad-handle`). Only during domain removal.
