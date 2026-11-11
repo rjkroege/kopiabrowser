@@ -181,38 +181,90 @@ final class EnumeratorTests: XCTestCase {
 
     // MARK: Pagination (prompts/073)
 
-    func testEnumerationPagingSlicesAndComputesNextPage() {
-        let items = Array(0..<(DirectoryEnumerator.defaultPageSize * 2 + 5))
+    /// Sorted names n00000, n00001, …
+    private static func names(_ count: Int) -> [String] {
+        (0..<count).map { String(format: "n%05d", $0) }
+    }
 
-        let (page1, next1) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.defaultPageSize)
-        XCTAssertEqual(page1.count, DirectoryEnumerator.defaultPageSize)
-        XCTAssertEqual(Array(page1), Array(0..<DirectoryEnumerator.defaultPageSize))
+    private static func page(_ items: [String], from page: NSFileProviderPage, pageSize: Int) -> (chunk: ArraySlice<String>, nextPage: NSFileProviderPage?) {
+        EnumerationPaging.page(items, name: { $0 }, from: page, pageSize: pageSize)
+    }
+
+    func testEnumerationPagingSlicesAndComputesNextPage() {
+        let size = DirectoryEnumerator.defaultPageSize
+        let items = Self.names(size * 2 + 5)
+
+        let (page1, next1) = Self.page(items, from: NSFileProviderPage(Data()), pageSize: size)
+        XCTAssertEqual(Array(page1), Array(items[0..<size]))
         guard let next1 else { return XCTFail("expected a next page after the first full page") }
 
-        let (page2, next2) = EnumerationPaging.page(items, from: next1, pageSize: DirectoryEnumerator.defaultPageSize)
-        XCTAssertEqual(page2.count, DirectoryEnumerator.defaultPageSize)
-        XCTAssertEqual(Array(page2), Array(DirectoryEnumerator.defaultPageSize..<(DirectoryEnumerator.defaultPageSize * 2)))
+        let (page2, next2) = Self.page(items, from: next1, pageSize: size)
+        XCTAssertEqual(Array(page2), Array(items[size..<(size * 2)]))
         guard let next2 else { return XCTFail("expected a next page after the second full page") }
 
-        let (page3, next3) = EnumerationPaging.page(items, from: next2, pageSize: DirectoryEnumerator.defaultPageSize)
-        XCTAssertEqual(Array(page3), Array((DirectoryEnumerator.defaultPageSize * 2)..<items.count))
+        let (page3, next3) = Self.page(items, from: next2, pageSize: size)
+        XCTAssertEqual(Array(page3), Array(items[(size * 2)...]))
         XCTAssertNil(next3, "the final, partial page must report no further continuation")
     }
 
     func testEnumerationPagingSmallerThanOnePageReturnsEverythingWithNilNextPage() {
-        let items = Array(0..<10)
-        let (chunk, next) = EnumerationPaging.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.defaultPageSize)
+        let items = Self.names(10)
+        let (chunk, next) = Self.page(items, from: NSFileProviderPage(Data()), pageSize: DirectoryEnumerator.defaultPageSize)
         XCTAssertEqual(Array(chunk), items)
         XCTAssertNil(next)
     }
 
     func testEnumerationPagingUnrecognizedPageStartsFromZero() {
-        let items = Array(0..<10)
-        // A page that isn't one of our own 8-byte offsets (e.g. the system's
-        // initial-page sentinels) must be treated as "start at 0", not crash
-        // or skip items.
-        let (chunk, _) = EnumerationPaging.page(items, from: NSFileProviderPage.initialPageSortedByName as NSFileProviderPage, pageSize: DirectoryEnumerator.defaultPageSize)
-        XCTAssertEqual(Array(chunk), items)
+        let items = Self.names(10)
+        // A page that isn't one of our own (the system's initial-page
+        // sentinels, an empty page, an offset page from a build before
+        // prompts/164 decision 16) starts at the beginning: it may repeat
+        // children, never skip one.
+        for page in [NSFileProviderPage.initialPageSortedByName as NSFileProviderPage,
+                     NSFileProviderPage.initialPageSortedByDate as NSFileProviderPage,
+                     NSFileProviderPage(Data()),
+                     NSFileProviderPage(withUnsafeBytes(of: Int64(3)) { Data($0) })] {
+            let (chunk, _) = Self.page(items, from: page, pageSize: DirectoryEnumerator.defaultPageSize)
+            XCTAssertEqual(Array(chunk), items, "page \(page.rawValue as NSData)")
+        }
+    }
+
+    /// prompts/164 decision 16: the page is the last name sent, so a list
+    /// that changed between pages resumes after that name. Before, the page
+    /// was an offset: a delete before it skipped a child, a create repeated
+    /// one.
+    func testEnumerationPagingResumesAfterTheLastNameSent() {
+        let items = ["a", "b", "c", "d", "e", "f"]
+        let (first, next) = Self.page(items, from: NSFileProviderPage(Data()), pageSize: 3)
+        XCTAssertEqual(Array(first), ["a", "b", "c"])
+        guard let next else { return XCTFail("expected a second page") }
+        XCTAssertLessThanOrEqual(next.rawValue.count, 500, "NSFileProviderEnumerating.h: a page should not exceed 500 bytes")
+
+        let cases: [(label: String, list: [String], want: [String])] = [
+            ("unchanged", items, ["d", "e", "f"]),
+            ("delete before the page", ["b", "c", "d", "e", "f"], ["d", "e", "f"]),
+            ("create before the page", ["0", "a", "b", "c", "d", "e", "f"], ["d", "e", "f"]),
+            ("the last name sent deleted", ["a", "b", "d", "e", "f"], ["d", "e", "f"]),
+            ("create after the page", ["a", "b", "c", "c2", "d", "e", "f"], ["c2", "d", "e"]),
+            ("everything after it deleted", ["a", "b", "c"], []),
+        ]
+        for c in cases {
+            XCTAssertEqual(Array(Self.page(c.list, from: next, pageSize: 3).chunk), c.want, c.label)
+        }
+    }
+
+    /// The order is the names' UTF-8 bytes, the order Go sorts by
+    /// (`opDirEnumerate`), not Swift's String order, so a resumed page agrees
+    /// with the list it resumes.
+    func testEnumerationPagingOrdersByUTF8Bytes() {
+        let unsorted = ["ü", "z", "E", "e\u{301}", ".metadata_never_index", "Z", "a"]
+        let sorted = unsorted.sorted(by: EnumerationPaging.byteOrder)
+        XCTAssertEqual(sorted, [".metadata_never_index", "E", "Z", "a", "e\u{301}", "z", "ü"])
+
+        let (first, next) = Self.page(sorted, from: NSFileProviderPage(Data()), pageSize: 4)
+        XCTAssertEqual(Array(first), [".metadata_never_index", "E", "Z", "a"])
+        guard let next else { return XCTFail("expected a second page") }
+        XCTAssertEqual(Array(Self.page(sorted, from: next, pageSize: 4).chunk), ["e\u{301}", "z", "ü"])
     }
 
     // MARK: EnumerationPaging.chunks (prompts/078)
@@ -393,14 +445,14 @@ final class EnumeratorTests: XCTestCase {
 
     // MARK: Paging guarantee (prompts/150, 120 B step 2)
     //
-    // Pages are offsets into the child list, sorted by name, which a
-    // DirectoryEnumerator fetches once and keeps for its lifetime. So within one
-    // instance every child is listed exactly once, as of the first page, even
-    // if the directory changes between pages. A new instance resumed from a
-    // saved page fetches a fresh list: unchanged, it resumes exactly; after a
-    // create or delete sorting before the offset, one child is repeated or
-    // skipped. The tests below pin both. prompts/150 Findings has the decision
-    // proposal (a name-keyed page).
+    // A DirectoryEnumerator fetches the child list once, sorts it by name
+    // (UTF-8 bytes) and keeps it for its lifetime. So within one instance
+    // every child is listed exactly once, as of the first page, even if the
+    // directory changes between pages. A page is the last name sent
+    // (prompts/164 decision 16; before, an offset), so a new instance resumed
+    // from a saved page fetches a fresh list and resumes after that name: a
+    // create or delete sorting before it neither repeats nor skips a child.
+    // The tests below pin both.
 
     /// A directory with children d0…d5.
     private func makeSixChildDir(_ session: DomainSession) throws -> FFIItem {
@@ -470,7 +522,7 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertNil(second.next)
     }
 
-    func testDirectoryEnumeratorRecreatedSkipsAChildAfterADeleteBeforeTheOffset() throws {
+    func testDirectoryEnumeratorRecreatedDoesNotSkipAChildAfterADeleteBeforeThePage() throws {
         let ext = try makeExtension()
         defer { TestDomainHarness.teardown(ext.domain) }
         let session = try ext.session()
@@ -484,11 +536,12 @@ final class EnumeratorTests: XCTestCase {
         try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
 
         let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
-        XCTAssertEqual(second.names, ["d4", "d5"],
-                       "offset 3 into the fresh list [d1…d5] skips d3: the hazard prompts/150 proposes fixing")
+        XCTAssertEqual(second.names, ["d3", "d4", "d5"],
+                       "resumed after d2 in the fresh list [d1…d5]: d3 not skipped (an offset page skipped it)")
+        XCTAssertNil(second.next)
     }
 
-    func testDirectoryEnumeratorRecreatedRepeatsAChildAfterACreateBeforeTheOffset() throws {
+    func testDirectoryEnumeratorRecreatedDoesNotRepeatAChildAfterACreateBeforeThePage() throws {
         let ext = try makeExtension()
         defer { TestDomainHarness.teardown(ext.domain) }
         let session = try ext.session()
@@ -502,8 +555,35 @@ final class EnumeratorTests: XCTestCase {
         _ = try session.createItem(.init(parentID: dir.id, name: "a-early", type: "d"))
 
         let second = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id)), from: next)
-        XCTAssertEqual(second.names, ["d2", "d3", "d4"],
-                       "offset 3 into the fresh list [a-early, d0…d5] repeats d2")
+        XCTAssertEqual(second.names, ["d3", "d4", "d5"],
+                       "resumed after d2 in the fresh list [a-early, d0…d5]: d2 not repeated (an offset page repeated it)")
+        XCTAssertNil(second.next)
+    }
+
+    /// Go appends a `.git` directory's `.metadata_never_index` sentinel after
+    /// the sorted children; the enumerator sorts it into place, so name pages
+    /// over a recreated instance list it, and every other child, once.
+    func testDirectoryEnumeratorRecreatedPagesAGitDirectoryWithItsSentinelOnce() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let top = try session.createItem(.init(parentID: "root", name: "swifttest-gitpage-\(UUID().uuidString)", type: "d"))
+        defer { try? session.deleteItem(top.id, recursive: true) }
+        let git = try session.createItem(.init(parentID: top.id, name: ".git", type: "d"))
+        for name in ["HEAD", "config", "hooks", "objects", "refs"] {
+            _ = try session.createItem(.init(parentID: git.id, name: name, type: "d"))
+        }
+
+        var names: [String] = []
+        var page = NSFileProviderPage(Data())
+        for _ in 0..<5 {
+            let got = pageOfThree(DirectoryEnumerator(ext: ext, container: DomainSession.fpID(git.id)), from: page)
+            names += got.names
+            guard let next = got.next else { break }
+            page = next
+        }
+
+        XCTAssertEqual(names, [".metadata_never_index", "HEAD", "config", "hooks", "objects", "refs"])
     }
 
     func testDirectoryEnumeratorEnumerateChangesIsANoOpEchoingTheAnchor() throws {
@@ -521,6 +601,40 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertEqual(spy.moreComing, false)
         XCTAssertTrue(spy.updated.isEmpty)
         XCTAssertTrue(spy.deletedIdentifiers.isEmpty)
+    }
+
+    /// prompts/164 decision 17: dir.enumerateChanges keeps answering "no
+    /// changes, same anchor" (changes reach fileproviderd through the working
+    /// set only), even when the directory did change, and never an error such
+    /// as .syncAnchorExpired (prompts/144). Whether the directory was listed
+    /// first or not, and for an anchor it never handed out.
+    func testDirectoryEnumeratorEnumerateChangesAnswersNoChangesAfterAChange() throws {
+        let ext = try makeExtension()
+        defer { TestDomainHarness.teardown(ext.domain) }
+        let session = try ext.session()
+        let dir = try makeSixChildDir(session)
+        defer { try? session.deleteItem(dir.id, recursive: true) }
+
+        let enumerator = DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))
+        _ = pageOfThree(enumerator, from: NSFileProviderPage(Data()))
+
+        _ = try session.createItem(.init(parentID: dir.id, name: "d-new", type: "d"))
+        try session.deleteItem(try childID(session, dir, "d0"), recursive: false)
+
+        for anchor in [NSFileProviderSyncAnchor(Data()), NSFileProviderSyncAnchor(Data("1".utf8))] {
+            for e in [enumerator, DirectoryEnumerator(ext: ext, container: DomainSession.fpID(dir.id))] {
+                let exp = expectation(description: "enumerateChanges")
+                let spy = ChangeObserverSpy(exp)
+                e.enumerateChanges(for: spy, from: anchor)
+                wait(for: [exp], timeout: 5)
+
+                XCTAssertNil(spy.error)
+                XCTAssertEqual(spy.finishedAnchor, anchor)
+                XCTAssertEqual(spy.moreComing, false)
+                XCTAssertTrue(spy.updated.isEmpty)
+                XCTAssertTrue(spy.deletedIdentifiers.isEmpty)
+            }
+        }
     }
 
     // MARK: WorkingSetEnumerator

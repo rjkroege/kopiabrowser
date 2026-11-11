@@ -502,3 +502,36 @@ func TestEnsureEmptyFileCreatesCacheFile(t *testing.T) {
 		t.Fatalf("expected no repository reads for an empty file, got %d", n)
 	}
 }
+
+// A DirEntry whose FileSize exceeds its object's length (repository
+// corruption) must fail the fetch, not record the full region with zeros
+// past the object's end (prompts/164 decision 14, from 149).
+func TestEnsureShortRepositoryReadFails(t *testing.T) {
+	c, _ := openTestCache(t, 1000, 64)
+	short := &fakeReader{size: 500}
+
+	// Whole file [0,1000) against an object of 500 bytes.
+	if _, region, err := c.Ensure(context.Background(), short, nil, "item1", "obj1", 1000, 0, 1000); err == nil {
+		t.Fatalf("Ensure over a short object succeeded with region %v, want an error", region)
+	}
+
+	// A range wholly past the object's end.
+	if _, region, err := c.Ensure(context.Background(), short, nil, "item2", "obj2", 1000, 600, 100); err == nil {
+		t.Fatalf("Ensure past a short object's end succeeded with region %v, want an error", region)
+	}
+
+	// Nothing was recorded: a correct reader for the same item fills it and
+	// the bytes are real.
+	full := &fakeReader{size: 1000}
+
+	path, region, err := c.Ensure(context.Background(), full, nil, "item1", "obj1", 1000, 0, 1000)
+	if err != nil {
+		t.Fatalf("Ensure with a full reader: %v", err)
+	}
+
+	if atomic.LoadInt64(&full.reads) == 0 {
+		t.Fatalf("the failed fetch left a region behind: no repository read for %v", region)
+	}
+
+	verifyBytes(t, path, 0, int(region.Width()))
+}

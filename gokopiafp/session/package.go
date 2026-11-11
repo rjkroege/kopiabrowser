@@ -309,5 +309,5 @@ func (s *Session) opPackageMaterialize(ctx context.Context, args json.RawMessage
 		return errResponse(CodeOpFailed, "materializing package: %v", err)
 	}
 
-	return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+	return s.liveItemResponse(ctx, rec, false)
 }

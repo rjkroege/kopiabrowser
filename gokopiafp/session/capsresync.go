@@ -108,7 +108,16 @@ func (s *Session) capsResyncNext(ctx context.Context, reported map[string]bool, 
 		}
 
 		reported[id] = true
-		items = append(items, s.markUploading(s.itemFromRecordLive(ctx, rec)))
+
+		it, err := s.itemFromRecordLive(ctx, rec)
+		if err != nil {
+			// Unreadable symlink target (prompts/164 decision 21): owed to
+			// the regular feed, which retries it.
+			s.markItemsChanged(id)
+			continue
+		}
+
+		items = append(items, s.markUploading(it))
 	}
 
 	if len(ids) < batch {

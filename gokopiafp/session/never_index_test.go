@@ -125,6 +125,80 @@ func TestNeverIndexSentinelModifyAndDeleteSucceed(t *testing.T) {
 	}
 }
 
+// TestNeverIndexSentinelOnlyUnderLiveGitDirectory pins prompts/164 decision
+// 20 (146 D1): item.get and item.modify answer the sentinel only while its
+// parent is a live directory named `.git`, the same rule dir.enumerate lists
+// it by, and `not-found` otherwise (I1, I3). Before, any
+// `<id>/.metadata_never_index` answered the sentinel.
+func TestNeverIndexSentinelOnlyUnderLiveGitDirectory(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	mkdir := func(parent, name string) string {
+		t.Helper()
+
+		return itemFrom(t, call(t, m, map[string]any{
+			"op": "item.create", "handle": handle,
+			"args": map[string]any{"parentID": parent, "name": name, "type": "d"},
+		})).ID
+	}
+
+	get := func(id string) map[string]any {
+		return map[string]any{"op": "item.get", "handle": handle, "args": map[string]any{"itemID": id}}
+	}
+
+	modify := func(id string) map[string]any {
+		return map[string]any{"op": "item.modify", "handle": handle, "args": map[string]any{"itemID": id, "newName": "x"}}
+	}
+
+	expectGone := func(label, parentID string) {
+		t.Helper()
+
+		id := neverIndexSentinelIDFor(parentID)
+		if _, ok := enumerateByID(t, m, handle, parentID)[neverIndexSentinelName]; ok {
+			t.Fatalf("%s: dir.enumerate still lists the sentinel", label)
+		}
+
+		callExpectError(t, m, get(id), CodeNotFound)
+		callExpectError(t, m, modify(id), CodeNotFound)
+	}
+
+	// Live `.git`: answered, and identical to the listing.
+	gitID := mkdir("root", ".git")
+	checkNeverIndexSentinelMetadata(t, "item.get", itemGet(t, m, handle, neverIndexSentinelIDFor(gitID)), gitID)
+
+	// A parent that never existed.
+	callExpectError(t, m, get(neverIndexSentinelIDFor("i-never-allocated")), CodeNotFound)
+	callExpectError(t, m, modify(neverIndexSentinelIDFor("i-never-allocated")), CodeNotFound)
+
+	// A live directory not named `.git` (the root, a plain directory).
+	expectGone("root", "root")
+	expectGone("plain directory", mkdir("root", "plain"))
+
+	// A file named `.git` (a git worktree's pointer file).
+	gitFile := itemFrom(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": mkdir("root", "wt"), "name": ".git", "type": "f", "contentPath": writeTemp(t, "gitdir: x")},
+	})).ID
+	callExpectError(t, m, get(neverIndexSentinelIDFor(gitFile)), CodeNotFound)
+	callExpectError(t, m, modify(neverIndexSentinelIDFor(gitFile)), CodeNotFound)
+
+	// `.git` renamed away.
+	call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": gitID, "newName": "was-git"},
+	})
+	expectGone("renamed away", gitID)
+
+	// `.git` deleted.
+	deadGit := mkdir(mkdir("root", "repo2"), ".git")
+	itemGet(t, m, handle, neverIndexSentinelIDFor(deadGit))
+	call(t, m, deleteItemReq(handle, deadGit, true))
+	callExpectError(t, m, get(neverIndexSentinelIDFor(deadGit)), CodeNotFound)
+	callExpectError(t, m, modify(neverIndexSentinelIDFor(deadGit)), CodeNotFound)
+}
+
 // TestOpWorkingSetDispatch drives the three "workingset.*" ops through
 // Manager.Call itself (not the Session methods directly), so the op-dispatch
 // wiring in session.go's Call switch is exercised — the successor to

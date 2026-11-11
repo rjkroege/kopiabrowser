@@ -57,7 +57,10 @@ func (s *Session) opDebugSubtree(ctx context.Context, args json.RawMessage) []by
 	items := []SubtreeItem{}
 	truncated := false
 
-	var walk func(p string, it Item, isDir bool)
+	var (
+		walk    func(p string, it Item, isDir bool)
+		walkErr error
+	)
 
 	walk = func(p string, it Item, isDir bool) {
 		if len(items) >= debugSubtreeLimit {
@@ -77,7 +80,17 @@ func (s *Session) opDebugSubtree(ctx context.Context, args json.RawMessage) []by
 		for _, kid := range kids {
 			kidPath := path.Join(p, kid.Name)
 			kidIsDir := kid.Type == string(snapshot.EntryTypeDirectory) && kid.PackageType == ""
-			walk(kidPath, s.markUploading(s.itemFromRecordLive(ctx, kid)), kidIsDir)
+			kidItem, err := s.itemFromRecordLive(ctx, kid)
+			if err != nil {
+				walkErr = err
+				return
+			}
+
+			walk(kidPath, s.markUploading(kidItem), kidIsDir)
+
+			if walkErr != nil {
+				return
+			}
 		}
 
 		if it.Name == ".git" {
@@ -85,8 +98,18 @@ func (s *Session) opDebugSubtree(ctx context.Context, args json.RawMessage) []by
 		}
 	}
 
-	walk(".", s.markUploading(s.itemFromRecordLive(ctx, rec)),
+	rootItem, err := s.itemFromRecordLive(ctx, rec)
+	if err != nil {
+		return errResponse(CodeOpFailed, "%v", err)
+	}
+
+	walk(".", s.markUploading(rootItem),
 		rec.Type == string(snapshot.EntryTypeDirectory) && rec.PackageType == "")
+
+	// An unreadable symlink target fails the walk (prompts/164 decision 21).
+	if walkErr != nil {
+		return errResponse(CodeOpFailed, "%v", walkErr)
+	}
 
 	return okResponse(map[string]any{
 		"rootPath":  s.recordPath(rec),

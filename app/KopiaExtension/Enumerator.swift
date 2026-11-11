@@ -7,21 +7,29 @@
 import FileProvider
 
 /// `NSFileProviderPage` is a system- or provider-defined opaque cursor
-/// (`NSFileProviderEnumerating.h`: max 500 bytes). We encode a plain byte
-/// offset into whatever array is being paged. Anything that doesn't decode
-/// to exactly 8 bytes — including the system's `initialPageSortedByDate`/
-/// `initialPageSortedByName` sentinels — means "start at 0" (mirrors
-/// fruitbasket-example's `NSFileProviderPage(_:)`/`toInt64()`).
+/// (`NSFileProviderEnumerating.h`: max 500 bytes). Ours is the last name a
+/// page sent, as UTF-8 bytes after a prefix (prompts/164 decision 16; it was
+/// an offset). Anything else (the system's `initialPageSortedByDate`/
+/// `initialPageSortedByName`, an empty page, an offset page from an older
+/// build) means "start at the beginning", which can repeat children but
+/// never skips one.
 extension NSFileProviderPage {
-    init(offset: Int) {
-        self.init(withUnsafeBytes(of: Int64(offset)) { Data($0) })
+    private static let afterNamePrefix = Data("kfp-after:".utf8)
+    /// Room for the prefix under the header's 500 bytes. A name is at most
+    /// 255 bytes on APFS; a longer one is cut, which resumes at the cut
+    /// prefix: that name is repeated, nothing skipped.
+    private static let maxNameBytes = 500 - afterNamePrefix.count
+
+    init(afterName name: String) {
+        self.init(Self.afterNamePrefix + Data(name.utf8.prefix(Self.maxNameBytes)))
     }
 
-    func offset() -> Int {
-        guard rawValue.count == MemoryLayout<Int64>.size else { return 0 }
-        var v: Int64 = 0
-        _ = withUnsafeMutableBytes(of: &v) { rawValue.copyBytes(to: $0) }
-        return Int(v)
+    /// The name this page resumes after, as UTF-8 bytes, or nil to start at
+    /// the beginning.
+    func afterName() -> Data? {
+        let prefix = Self.afterNamePrefix
+        guard rawValue.count > prefix.count, rawValue.starts(with: prefix) else { return nil }
+        return rawValue.dropFirst(prefix.count)
     }
 }
 
@@ -30,16 +38,38 @@ extension NSFileProviderPage {
 /// no server-side pageToken — the whole child list always comes back from
 /// Go/the store in one round trip (cheap: local, already-registered data,
 /// not a fresh repo walk) — so this slices client-side, per design.md §6's
-/// "page in the Swift layer if a directory is huge", which had never been
-/// implemented (prompts/073). A directory mutated between two page fetches
-/// of the same enumeration could in principle see an item skipped or
-/// repeated once — no worse a guarantee than the unbounded single-call
-/// version had, which offered no atomicity either.
+/// "page in the Swift layer if a directory is huge" (prompts/073).
+///
+/// Pages are keyed by name (prompts/164 decision 16): `items` must be sorted
+/// by `byteOrder` of their names, which are unique (one directory), and a
+/// page resumes at the first name after the last one sent. A list that
+/// changed between pages (a new `DirectoryEnumerator` resumed from a saved
+/// page) then neither repeats nor skips a child, whatever was created or
+/// deleted before the page.
 enum EnumerationPaging {
-    static func page<T>(_ items: [T], from page: NSFileProviderPage, pageSize: Int) -> (chunk: ArraySlice<T>, nextPage: NSFileProviderPage?) {
-        let start = min(page.offset(), items.count)
-        let end = min(start + pageSize, items.count)
-        let next = end < items.count ? NSFileProviderPage(offset: end) : nil
+    /// Names in UTF-8 byte order: Go's order (`opDirEnumerate` sorts by
+    /// string bytes), and a total order on what a page stores. Swift's own
+    /// String `<` compares normalized scalars, which can disagree.
+    static func byteOrder(_ a: String, _ b: String) -> Bool {
+        a.utf8.lexicographicallyPrecedes(b.utf8)
+    }
+
+    static func page<T>(_ items: [T], name: (T) -> String, from page: NSFileProviderPage, pageSize: Int) -> (chunk: ArraySlice<T>, nextPage: NSFileProviderPage?) {
+        var start = 0
+        if let after = page.afterName() {
+            // First index whose name sorts after `after` (binary search).
+            var hi = items.count
+            while start < hi {
+                let mid = (start + hi) / 2
+                if after.lexicographicallyPrecedes(name(items[mid]).utf8) {
+                    hi = mid
+                } else {
+                    start = mid + 1
+                }
+            }
+        }
+        let end = min(start + max(pageSize, 1), items.count)
+        let next = end < items.count ? NSFileProviderPage(afterName: name(items[end - 1])) : nil
         return (items[start..<end], next)
     }
 
@@ -112,7 +142,7 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
     }
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-        extLog.info("dir.enumerateItems start container=\(self.container.rawValue, privacy: .public) offset=\(page.offset())")
+        extLog.info("dir.enumerateItems start container=\(self.container.rawValue, privacy: .public) resume=\(page.afterName() != nil)")
         queue.async {
             do {
                 let items: [FFIItem]
@@ -122,10 +152,14 @@ final class DirectoryEnumerator: NSObject, NSFileProviderEnumerator {
                     items = cached.items
                 } else {
                     session = try self.ext.session()
+                    // Sorted here, not trusted from Go: Go appends a `.git`
+                    // directory's sentinel after its sorted children, and name
+                    // pages need the list in byteOrder (prompts/164 decision 16).
                     items = try session.enumerate(container: self.container)
+                        .sorted { EnumerationPaging.byteOrder($0.name, $1.name) }
                     self.cachedItems = (session, items)
                 }
-                let (chunk, nextPage) = EnumerationPaging.page(items, from: page, pageSize: Self.pageSize(for: observer))
+                let (chunk, nextPage) = EnumerationPaging.page(items, name: \.name, from: page, pageSize: Self.pageSize(for: observer))
                 if !chunk.isEmpty {
                     observer.didEnumerate(chunk.map { self.ext.makeItem($0, from: session) })
                 }
