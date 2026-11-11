@@ -72,6 +72,10 @@ type fakeRepo struct {
 	// enough for a concurrent cancellation to reach it. Zero value (nil) never
 	// changes behavior for any existing test.
 	blockReadDir chan struct{}
+	// releaseReadDir, when set with blockReadDir, makes the blocked ReadDir
+	// wait for it (or ctx) instead, then continue normally; the block is
+	// one-shot (prompts/152's close-while-in-flight tests).
+	releaseReadDir chan struct{}
 
 	// readDirCalls counts ReadDir invocations per directory ObjectID, so tests
 	// can assert a repo round trip was (or wasn't) skipped — the regression
@@ -177,14 +181,26 @@ func sortedNames(m map[string][]byte) []string {
 
 func (f *fakeRepo) ReadDir(ctx context.Context, dirEntryJSON []byte) ([][]byte, error) {
 	f.mu.Lock()
-	block := f.blockReadDir
+	block, release := f.blockReadDir, f.releaseReadDir
+	if release != nil {
+		f.blockReadDir, f.releaseReadDir = nil, nil
+	}
 	f.mu.Unlock()
 
 	if block != nil {
 		close(block)
-		<-ctx.Done()
 
-		return nil, ctx.Err()
+		if release == nil {
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		}
+
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 
 	de, err := gokopiafp.DecodeDirEntry(dirEntryJSON)

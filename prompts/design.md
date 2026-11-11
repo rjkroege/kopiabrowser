@@ -542,6 +542,17 @@ configuration, on exit (SIGTERM), and when no Provider has held it for 30
 minutes and it has nothing to commit (uncommitted edits or an upload keep it
 open; records stuck failing commit don't).
 
+**Close ordering (prompts/152).** Every close first removes the session from
+the Manager's handle table, so a later request gets `bad-handle`; then waits
+(up to 15 s) for the requests already running on it, counted in
+`withSession`/`Read`; then flushes the debounce, persists the pending sets
+and closes the store. A request still running after the wait, or holding a
+stale session, meets a closed store: `store.Lookup` and the mutations answer
+`store.ErrClosed`, never "no such record", and the ops answer `op-failed`
+(Swift: `.serverUnreachable`). Only a real absence is `not-found`
+(`.noSuchItem`, which makes fileproviderd delete the item's disk copy), and
+only a real absence makes `item.delete` report success.
+
 **Packages (prompts/074).** fileproviderd may treat a bundle directory (seen
 live: an old-style `.nib` written by `git clone`) as one document-like item:
 `createItem`/`modifyItem` arrive once, with a contents URL that is the whole

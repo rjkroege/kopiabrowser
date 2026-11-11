@@ -84,8 +84,12 @@ const MaxAncestorDepth = 1 << 16
 // one (kopia has no moves: an external rename is a remove plus an add with a
 // new ID), so a cycle can only come from the request itself: refuse it.
 func (s *Store) checkMoveLocked(itemID, newParentID string) (Record, error) {
-	rec, ok := s.getLocked(itemID)
-	if !ok || rec.Tombstone {
+	rec, err := s.lookupLocked(itemID)
+	if err != nil && !errors.Is(err, ErrUnknownItem) {
+		return Record{}, err // closed or unreadable, not missing (prompts/152)
+	}
+
+	if err != nil || rec.Tombstone {
 		return Record{}, errors.Errorf("unknown item %q", itemID)
 	}
 
@@ -93,8 +97,12 @@ func (s *Store) checkMoveLocked(itemID, newParentID string) (Record, error) {
 		return Record{}, errors.Wrap(ErrInvalidMove, "cannot move the root")
 	}
 
-	parent, ok := s.getLocked(newParentID)
-	if !ok {
+	parent, err := s.lookupLocked(newParentID)
+	if err != nil && !errors.Is(err, ErrUnknownItem) {
+		return Record{}, err // closed or unreadable, not missing (prompts/152)
+	}
+
+	if err != nil {
 		return Record{}, errors.Wrapf(ErrParentNotFound, "%q", newParentID)
 	}
 

@@ -642,9 +642,9 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
 	}
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
 	}
 
 	s.rec.Record(stats.OpEvent{Op: "item.get"})
@@ -688,9 +688,9 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		return errResponse(CodeInvalidRequest, "content.ensure needs itemID, offset, length")
 	}
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
 	}
 
 	if rec.Type != string(snapshot.EntryTypeFile) {
@@ -762,9 +762,9 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 		return errResponse(CodeInvalidRequest, "dir.enumerate needs itemID")
 	}
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
 	}
 
 	// A document has no children (prompts/150, 120 B step 3). fileproviderd
@@ -808,6 +808,12 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 
 	if err != nil {
 		return errResponse(CodeOpFailed, "%v", err)
+	}
+
+	// ChildrenOf can't report a store closed under it (prompts/152): an
+	// empty listing then would read as "every child deleted".
+	if err := s.st.Err(); err != nil {
+		return errResponse(CodeOpFailed, "listing %q: %v", a.ItemID, err)
 	}
 
 	items := make([]Item, 0, len(byName))
@@ -935,14 +941,14 @@ func (s *Session) opHierarchyEvictable(args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "hierarchy.evictable needs itemID")
 	}
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
 	}
 
 	if pkgID, inside := s.packageRootOf(a.ItemID); inside {
-		if rec, ok = s.st.Get(pkgID); !ok || rec.Tombstone {
-			return errResponse(CodeNotFound, "no package %q", pkgID)
+		if rec, errRes = s.lookupLive(pkgID); errRes != nil {
+			return errRes
 		}
 	}
 
@@ -1276,9 +1282,9 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
 	}
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
 	}
 
 	if a.NewName != "" || a.NewParentID != "" {

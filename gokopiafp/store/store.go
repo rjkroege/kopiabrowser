@@ -396,6 +396,13 @@ var ErrInvalidMove = errors.New("invalid move")
 // (prompts/153).
 var ErrDeleteRoot = errors.New("cannot delete the root")
 
+// ErrClosed: the store was closed (or is closing) under the caller
+// (prompts/152). Not "no such record": the session answers it with a
+// transient error, because not-found makes fileproviderd delete the item's
+// disk copy. Lookups and the mutations that would report a missing item or
+// parent return it once Close has started.
+var ErrClosed = errors.New("store closed")
+
 // Store is the metadata/delta store for one domain.
 type Store struct {
 	db       *bolt.DB
@@ -421,6 +428,9 @@ type Store struct {
 
 	drainDisabled bool // test hook: simulate crash before persistence
 	closing       bool
+	// closed is set when Close starts (prompts/152): every lookup from then
+	// on answers ErrClosed, never "no such record".
+	closed bool
 
 	wg sync.WaitGroup
 
@@ -561,13 +571,28 @@ func (s *Store) load() error {
 // ---------------------------------------------------------------- reads
 
 // getLocked returns a copy of the record: pending overlay first, then bbolt.
+// false covers a closed store and a read error too; callers that answer
+// "missing" to the outside use lookupLocked instead (prompts/152).
 func (s *Store) getLocked(itemID string) (Record, bool) {
+	rec, err := s.lookupLocked(itemID)
+
+	return rec, err == nil
+}
+
+// lookupLocked is getLocked with the reason for a miss: ErrUnknownItem
+// (wrapped) when there is no such record, ErrClosed once Close has started,
+// or the read error.
+func (s *Store) lookupLocked(itemID string) (Record, error) {
+	if s.closed {
+		return Record{}, ErrClosed
+	}
+
 	if p, ok := s.pendingRecords[itemID]; ok {
 		if p.deleted {
-			return Record{}, false
+			return Record{}, errors.Wrapf(ErrUnknownItem, "item %q", itemID)
 		}
 
-		return *p.rec, true
+		return *p.rec, nil
 	}
 
 	var rec Record
@@ -588,11 +613,26 @@ func (s *Store) getLocked(itemID string) (Record, bool) {
 
 		return nil
 	})
-	if err != nil || !found {
-		return Record{}, false
+	if err != nil {
+		return Record{}, errors.Wrapf(err, "reading item %q", itemID)
 	}
 
-	return rec, true
+	if !found {
+		return Record{}, errors.Wrapf(ErrUnknownItem, "item %q", itemID)
+	}
+
+	return rec, nil
+}
+
+// requireParentLocked: nil when parentID has a record; ErrParentNotFound only
+// when it has none, else ErrClosed or the read error (prompts/152).
+func (s *Store) requireParentLocked(parentID string) error {
+	_, err := s.lookupLocked(parentID)
+	if errors.Is(err, ErrUnknownItem) {
+		return errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	}
+
+	return err
 }
 
 func childKey(parentID, name string) string {
@@ -953,8 +993,13 @@ func (s *Store) Flush() {
 	}
 }
 
-// Close flushes and closes the store.
+// Close flushes and closes the store. Lookups answer ErrClosed from the
+// start of Close; the mutations made before it are still flushed.
 func (s *Store) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+
 	s.Flush()
 
 	s.mu.Lock()
@@ -979,6 +1024,7 @@ func (s *Store) DisableDrainForTesting() {
 // CloseAbruptlyForTesting closes the database without draining the queue.
 func (s *Store) CloseAbruptlyForTesting() error {
 	s.mu.Lock()
+	s.closed = true
 	s.closing = true
 	s.drainDisabled = true
 	s.qcond.Broadcast()
@@ -1258,8 +1304,8 @@ func (s *Store) Register(parentID string, dirEntryJSON []byte) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.getLocked(parentID); !ok {
-		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	if err := s.requireParentLocked(parentID); err != nil {
+		return "", err
 	}
 
 	if id, ok := s.childIDLocked(parentID, de.Name); ok {
@@ -1314,8 +1360,8 @@ func (s *Store) Graft(parentID string, dirEntryJSON []byte) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.getLocked(parentID); !ok {
-		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	if err := s.requireParentLocked(parentID); err != nil {
+		return "", err
 	}
 
 	if _, ok := s.childIDLocked(parentID, de.Name); ok {
@@ -1343,9 +1389,9 @@ func (s *Store) Graft(parentID string, dirEntryJSON []byte) (string, error) {
 func (s *Store) CreateFile(parentID, name string, content io.Reader, mode os.FileMode, modTime time.Time) (string, error) {
 	s.mu.Lock()
 
-	if _, ok := s.getLocked(parentID); !ok {
+	if err := s.requireParentLocked(parentID); err != nil {
 		s.mu.Unlock()
-		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+		return "", err
 	}
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
@@ -1396,8 +1442,8 @@ func (s *Store) CreateSymlink(parentID, name, target string, modTime time.Time) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.getLocked(parentID); !ok {
-		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	if err := s.requireParentLocked(parentID); err != nil {
+		return "", err
 	}
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
@@ -1424,8 +1470,8 @@ func (s *Store) CreateDir(parentID, name string, mode os.FileMode, modTime time.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, ok := s.getLocked(parentID); !ok {
-		return "", errors.Wrapf(ErrParentNotFound, "%q", parentID)
+	if err := s.requireParentLocked(parentID); err != nil {
+		return "", err
 	}
 
 	if _, ok := s.childIDLocked(parentID, name); ok {
@@ -1689,8 +1735,14 @@ func (s *Store) DeletePurged(itemID string, recursive bool) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rec, ok := s.getLocked(itemID)
-	if !ok || rec.Tombstone {
+	rec, err := s.lookupLocked(itemID)
+	if err != nil && !errors.Is(err, ErrUnknownItem) {
+		// Closed or unreadable: item.delete must not answer "already gone"
+		// (prompts/152).
+		return nil, err
+	}
+
+	if err != nil || rec.Tombstone {
 		return nil, errors.Wrapf(ErrUnknownItem, "item %q", itemID)
 	}
 
@@ -1767,6 +1819,32 @@ func (s *Store) purgeChildrenLocked(parentID string, visible bool, purged *[]str
 }
 
 // ---------------------------------------------------------------- queries
+
+// Lookup is Get with the reason for a miss: ErrUnknownItem (wrapped) when
+// there is no such record, ErrClosed once Close has started, or the read
+// error. Only ErrUnknownItem may be answered as not-found (prompts/152).
+func (s *Store) Lookup(itemID string) (Record, error) {
+	waitStart := time.Now()
+	s.mu.Lock()
+	s.recordLockWait(time.Since(waitStart))
+	defer s.mu.Unlock()
+
+	return s.lookupLocked(itemID)
+}
+
+// Err is ErrClosed once Close has started, else nil. A caller that built an
+// answer from reads that can't report it (ChildrenOf) checks Err after: the
+// flag never clears, so nil then means every earlier read saw an open store.
+func (s *Store) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return ErrClosed
+	}
+
+	return nil
+}
 
 // Get returns a copy of the record.
 func (s *Store) Get(itemID string) (Record, bool) {
@@ -2179,9 +2257,15 @@ func (s *Store) MarkEnumerated(itemID, objectID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rec, ok := s.getLocked(itemID)
-	if !ok {
-		return nil
+	rec, err := s.lookupLocked(itemID)
+	if err != nil {
+		if errors.Is(err, ErrUnknownItem) {
+			return nil
+		}
+
+		// Closed under a dir.enumerate: its listing can't be trusted
+		// (prompts/152).
+		return err
 	}
 
 	rec.EnumeratedObjectID = objectID

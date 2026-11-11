@@ -190,6 +190,70 @@ type Session struct {
 	// (prompts/149). One lock for every package of the session: packages are
 	// rare and replacing one is quick.
 	muPackage sync.RWMutex
+
+	closeOnce sync.Once
+
+	// inflight counts the requests running on the session (prompts/152).
+	// withSession and Read add under Manager.mu while the session is
+	// registered; every close path removes it from Manager.sessions under
+	// Manager.mu first, so no Add follows close's Wait.
+	inflight sync.WaitGroup
+}
+
+// inflightCloseGrace bounds how long close waits for running requests. One
+// stuck past it (a stalled repository read) then meets a closed store, which
+// answers store.ErrClosed: op-failed, never not-found. var for tests.
+var inflightCloseGrace = 15 * time.Second
+
+// lookupLive returns itemID's live record, or the error response: not-found
+// only when the store has no such record or holds a tombstone. A closed
+// store or a read error is op-failed, which Swift maps to the transient
+// .serverUnreachable: fileproviderd reads not-found (.noSuchItem) as "the
+// item is gone" and deletes its disk copy (prompts/152).
+func (s *Session) lookupLive(itemID string) (store.Record, []byte) {
+	rec, err := s.st.Lookup(itemID)
+
+	switch {
+	case errors.Is(err, store.ErrUnknownItem):
+		return rec, errResponse(CodeNotFound, "no item %q", itemID)
+	case err != nil:
+		log.Printf("[%s] lookup %q: %v; answering op-failed, not not-found", tag, itemID, err)
+		return rec, errResponse(CodeOpFailed, "looking up %q: %v", itemID, err)
+	case rec.Tombstone:
+		return rec, errResponse(CodeNotFound, "no item %q", itemID)
+	}
+
+	return rec, nil
+}
+
+// enter returns handle's session counted as in flight, or false. Callers
+// must call s.inflight.Done().
+func (m *Manager) enter(handle uint64) (*Session, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sessions[handle]
+	if ok {
+		s.inflight.Add(1)
+	}
+
+	return s, ok
+}
+
+// waitInflight waits up to inflightCloseGrace for the requests running on s.
+func (s *Session) waitInflight() {
+	done := make(chan struct{})
+
+	go func() {
+		s.inflight.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(inflightCloseGrace):
+		log.Printf("[%s] close: session %d still has requests running after %v; closing anyway (they answer op-failed)", tag, s.handle.Load(), inflightCloseGrace)
+	}
 }
 
 // snapshotContext returns the session-scoped snapshot context, falling back to
@@ -606,10 +670,11 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 }
 
 func (m *Manager) withSession(handle uint64, fn func(*Session) []byte) []byte {
-	s, ok := m.session(handle)
+	s, ok := m.enter(handle)
 	if !ok {
 		return errResponse(CodeBadHandle, "no session with handle %d", handle)
 	}
+	defer s.inflight.Done()
 
 	return fn(s)
 }
@@ -640,17 +705,22 @@ func (m *Manager) opRequestCancel(args json.RawMessage) []byte {
 // `fetch` stats event (§9.1) — this is what lets the runbook verify that a
 // preview of a large asset stayed ranged instead of materializing it.
 func (m *Manager) Read(handle uint64, itemID string, offset int64, buf []byte) int64 {
-	s, ok := m.session(handle)
+	s, ok := m.enter(handle)
 	if !ok {
 		return ReadErrBadHandle
 	}
+	defer s.inflight.Done()
 
 	if _, ok := isNeverIndexSentinelID(itemID); ok {
 		return 0 // synthetic zero-byte sentinel, live `.git` directory
 	}
 
-	rec, ok := s.st.Get(itemID)
-	if !ok || rec.Tombstone {
+	rec, err := s.st.Lookup(itemID)
+	if err != nil && !errors.Is(err, store.ErrUnknownItem) {
+		return ReadErrIO // closed or unreadable, not missing (prompts/152)
+	}
+
+	if err != nil || rec.Tombstone {
 		return ReadErrNotFound
 	}
 
@@ -1063,6 +1133,16 @@ func isUnreachable(err error) bool {
 const snapshotCloseGrace = 15 * time.Second
 
 func (s *Session) close(ctx context.Context) {
+	// A second close would write meta to the closed store, whose Flush then
+	// waits forever for a drain that has stopped (prompts/152).
+	s.closeOnce.Do(func() { s.closeNow(ctx) })
+}
+
+func (s *Session) closeNow(ctx context.Context) {
+	// Requests already running finish against an open store first
+	// (prompts/152).
+	s.waitInflight()
+
 	if s.deb != nil {
 		// flushAndClose snapshots any pending edits and waits for a running
 		// upload (Q7). Bound that wait: if it exceeds the grace, cancel the

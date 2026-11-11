@@ -70,9 +70,9 @@ func (s *Session) opPutBackResolve(args json.RawMessage) []byte {
 		return errResponse(CodeInvalidRequest, "history.putback.resolve needs itemID")
 	}
 
-	rec, ok := s.st.Get(a.ItemID)
-	if !ok || rec.Tombstone {
-		return errResponse(CodeNotFound, "no item %q", a.ItemID)
+	rec, errRes := s.lookupLive(a.ItemID)
+	if errRes != nil {
+		return errRes
 	}
 
 	if rec.Base == nil {
