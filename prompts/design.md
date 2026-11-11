@@ -612,10 +612,12 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
     (prompts/150).
 - Pagination: kopia directories are read whole per directory (kopia has
   `fs.Directory.IterateEntries`); page in the Swift layer if a directory is huge.
-  Pages are offsets into the name-sorted list one `DirectoryEnumerator`
-  fetched, so one instance lists each child once. A new instance resumed from
-  a saved page repeats or skips one child per create or delete that sorts
-  before the offset (pinned in `EnumeratorTests`, prompts/150).
+  One `DirectoryEnumerator` fetches the list once and sorts it by name
+  (UTF-8 bytes, Go's order), so one instance lists each child once. A page is
+  the last name sent (prompts/164 decision 16; it was an offset, prompts/150),
+  so a new instance resumed from a saved page continues after that name: a
+  create or delete sorting before it neither repeats nor skips a child. A
+  page we don't recognise starts over (pinned in `EnumeratorTests`).
   `enumerateChanges` on a directory answers "no changes, same anchor"
   (prompts/164 decision 17): changes reach fileproviderd through the working set only.
 - `item(for:)` → metadata store lookup (fault from repo if missing).
