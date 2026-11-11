@@ -1,11 +1,11 @@
 ---
 id: 159
 title: "Finder tags are stored in fileproviderd's tagData encoding (NSKeyedArchiver) as the _kMDItemUserTags xattr, so snapshots and restores carry tags Finder can't read"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, tags, xattrs, metadata, restore, 120]
 ---
 

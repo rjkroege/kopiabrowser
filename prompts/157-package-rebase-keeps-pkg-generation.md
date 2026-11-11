@@ -1,11 +1,11 @@
 ---
 id: 157
 title: "A rebase that changes a package's tree keeps its pkg:<gen> contentVersion, so fileproviderd never refetches the new package contents"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [fileprovider, packages, item-version, rebase, 120]
 ---
 

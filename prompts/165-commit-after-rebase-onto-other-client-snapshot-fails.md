@@ -1,7 +1,7 @@
 ---
 id: 165
 title: "A commit after a rebase onto another client's snapshot fails with \"object not found\" and stays stuck: the upload handle isn't refreshed for a whole-kTLD domain"
-status: in-progress
+status: done
 priority: high
 type: bug
 created: 2026-11-10

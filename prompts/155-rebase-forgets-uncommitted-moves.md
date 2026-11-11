@@ -1,11 +1,11 @@
 ---
 id: 155
 title: "Rebase forgets or corrupts uncommitted moves and renames: a moved record is not Dirty, so rebaseDir treats it as clean and drops or re-bases it (data loss)"
-status: backlog
+status: done
 priority: high
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-10
 tags: [rebase, data-loss, rename, reparent, second-writer, store, 120]
 ---
 

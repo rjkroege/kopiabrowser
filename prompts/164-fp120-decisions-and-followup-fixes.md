@@ -388,7 +388,28 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   refreshed for a whole-kTLD domain). Fix on group B's branch (0b48623d).
 - **New bug 166** (found by group C): a content edit racing BuildOverlay's
   freeze puts an error entry in that snapshot. Backlog; not in a group yet.
-- **Group E (152)** started from 2862742f.
+- **Group B (155, 157 + 12, 165)** merged **b152c20d** (branch d6713ec4,
+  7d911fd0, a2955bf0, 0b48623d, 48074c04). Conflict in
+  `enumerate_property_test.go` (C's parking vs B's uncommitted moves):
+  resolved; the merged property test passes with `KFP_PROP_SEEDS=300`.
+  Guest: vm-test-swift ext 190/1/0, app 91/0; vm-e2e PASS; move+rebase
+  exercise lands commit 2593236f with both moves and both external adds;
+  actionaudit 0 unexplained, 3 MISSING (new-dir descendants), 1 MISMATCH
+  from the test's own `rsync` rewriting mtimes (rebase counts metadata-only
+  updates, the diff doesn't). Decision 12 needed no behaviour change (pinned
+  by tests). `make test` PASS.
+- **Group E (152)** merged **d40759fd** (branch b4e9b2c4, 33640385). Conflict
+  in `store.go`: C moved `Rename` into `store/rename.go`; E's "closed is not
+  missing" lookup ported into `checkMoveLocked` for the item and the new
+  parent. `make test` PASS. Guest: vm-test-swift ext 192/1/0, app 91/0;
+  vm-e2e PASS; actionaudit 0/0/0. 152 left at `review`: its live check needs
+  the user. New bugs **167** (bad-handle → .notAuthenticated, stale handle)
+  and **168** (adopt races `repo.closeDomain`).
+- **Group D (159)** merged (branch 7c9daa53, bee95d14), Swift only. Guest:
+  vm-test-swift ext 200/1/0 (11 failures before the fix), app 91/0; fp120
+  `tagged.txt` agrees, 1 MISMATCH left (xattr.txt, decision 22);
+  `kopia restore` + `mdls` shows the tag. Old snapshots keep the archived
+  form (can't be rewritten; 159 Findings).
 
 ## Notes
 
