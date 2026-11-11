@@ -75,8 +75,8 @@ afterwards, from the numbers, and goes in a separate issue.
 ## Findings
 
 Group H of [[164-fp120-decisions-and-followup-fixes]] (decision 4), branch
-`worktree-agent-a0ad7a0c55f003dd3` from main 54573725, commits 1b444c8f and
-96511241.
+`worktree-agent-a0ad7a0c55f003dd3` from main 54573725, commits 1b444c8f, 96511241,
+82746d22 and 9b274156.
 
 **Detectors (Task 1).**
 - W2: Swift passes the `from` anchor to `workingset.changes`. The header
@@ -119,29 +119,68 @@ After the fix, all of these pass:
 - `go test ./session/` alone: 487 s.
 
 The full `make test` timed out at 10 min in `session` under host load, with
-no FAIL lines. Swift: `testFeedLogLineFormats` and
-`testWorkingSetChangesReportsGapOnReAskFromOldAnchor` have not run yet
-(guest).
+no FAIL lines. Swift (`make vm-test-swift ARGS=--fixture`, build
+82746d22): ext 206 tests, 1 skipped, 0 failures; app 91, 0 failures. The new
+tests `testFeedLogLineFormats` and
+`testWorkingSetChangesReportsGapOnReAskFromOldAnchor` pass.
 
-**Guest check (Task 3): NOT RUN YET.** It is waiting for the VM token. When
-the token is granted, run:
-- `make vm-deploy`, `make vm-health`;
-- `make vm-test-swift ARGS=--fixture`;
-- `make vm-feedloss-check`. Its phases:
-  - `quiet`: a paged commit, expect 0 hits;
-  - `w2`: a Debug fault makes the Provider `_exit` after a commit's reply
-    arrives, expect `FEED GAP W2`;
-  - `w3`: the writer is off, KopiaTest is r/o in-appex, and an external
-    snapshot is paged by 2 with the Provider exiting after page 1. Expect
-    `FEED LOST AT CRASH W3` and `FEED GAP W2 W3`.
-- `make vm-e2e`, then run feedloss over its window (expect 0);
-- `make vm-fixture`.
+**Guest check (Task 3): done, 2026-11-10, guest macOS 27.2, build
+9b274156 (`make vm-health` healthy).** `make vm-feedloss-check` (quiet, w2,
+w3) passed. feedloss over the run:
 
-The fault exists in Debug builds only. The script refuses any target that
-isn't a VM other than this Mac.
+```
+W2 hits: 2 (2 IDs) of 53 non-empty replies (3.77%)
+W3 hits: 2 (2 IDs) of 1 rebases (200.00%)
+lost at a non-graceful exit: 1 time(s), 1 IDs (W3 ones are in the W3 line)
+replies: 53 non-empty (55 IDs, 49 from a rebase), 51 finished; rebases marked 50 IDs
+unfinished replies: 2   (both the forced exits: "process logged nothing after it")
+other: 0 gap(s) ahead, 1 enumerateChanges failure(s), 2 forced fault exit(s)
+```
 
-**Host-day procedure (after the guest check passes; the deploy needs the
-user's go-ahead).**
+- **quiet**: a commit of 5 files, paged by 2. No gap, so no false hit
+  across a paged run.
+- **w2**: a write committed by the debounce. The Provider exited on the
+  fault after the reply `+1 -0 anchor=4 from=3` arrived. The next Provider
+  (writer session adopted) got the request from 3:
+  `FEED GAP W2 from=3 built=4 lost +1 -0 fromRebase=0`.
+- **w3**: another client's snapshot added 40 files at the root and deleted
+  one. The feed paged by 1. The Provider exited on the first rebase page
+  (`+0 -1 (more) batch 1 … fromRebase=1 rebaseMarked=…`). The next Provider
+  logged `FEED GAP W2 W3 … lost +0 -1 fromRebase=1`. Then the session host
+  was SIGKILLed with pages still pending, and the reopen logged `FEED LOST
+  AT CRASH W3 +… fromRebase=…`. Afterwards the mount listed **39 of the 40
+  added files**, so the loss is real and visible in fileproviderd's view.
+  The kill landed late in the page run, so only 1 ID was pending.
+- Rates in a forced run mean nothing: the "200%" is two hits on one
+  rebase.
+- `-golog` counts cover the whole log file, not the window, so they include
+  earlier runs.
+- **vm-e2e** (accept, write-accept) on 9b274156: PASS. feedloss over its
+  window: 0 W2, 0 W3, 0 unfinished, 2 replies (1 rebase). No false hit.
+  `make vm-fixture` afterwards; healthy.
+- 161's known W3 (one reply over 20,000 IDs crashing the Provider) should
+  count 0 on this build: paging keeps every reply at `batch` IDs. Its
+  20,100-file run wasn't repeated. The quiet and w3 paged runs, with no
+  false gap, are the evidence that paging and the detector agree.
+
+**How the W3 phase changed.** The first try turned the KopiaWriter off
+(`--writer-unregister`), so KopiaTest would reopen read-only inside the
+Provider (147's exact W3). It didn't: after the writer's SIGTERM, the
+Provider logged `KopiaWriter went away` and then no request reached it for
+2.5 min, so nothing reopened the session (poll-now and `ls` of the mount
+included). That was not pursued further (not this issue; it may be what
+runbook §0.1 says, that turning the writer off sends no signal). The phase
+now SIGKILLs the session host (the KopiaWriter) on the guest instead. The
+failure is the same: AdvanceBase is persisted and the changes exist only in
+memory. The fault now keeps `feedBatchSize` when it fires, so the pages
+after the exit stay small.
+
+The fault exists in Debug builds only (`#if DEBUG`). The script refuses any
+target that isn't a VM other than this Mac (`kern.hv_vmm_present`, platform
+UUID).
+
+**Host-day procedure: ready to start. The deploy needs the user's
+go-ahead.**
 1. Build: main with this branch merged, as the normal host Release (`make
    release` / the usual deploy). Release writes no Go log, and its faults
    are compiled out. The `.error` Swift lines are the data.
