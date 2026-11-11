@@ -586,18 +586,44 @@ final class EnumeratorTests: XCTestCase {
 
         try session.snapshotNow()
 
+        // prompts/161: each reply (one finish) carries at most the batch
+        // size and says moreComing until the pending changes are drained;
+        // fileproviderd then asks again from the anchor it was handed.
         let enumerator = WorkingSetEnumerator(ext: ext)
-        let anchor = NSFileProviderSyncAnchor(Data())
-        let exp = expectation(description: "enumerateChanges")
-        let spy = PagedChangeObserverSpy(exp, suggestedBatchSize: 3)
-        enumerator.enumerateChanges(for: spy, from: anchor)
-        wait(for: [exp], timeout: 10)
+        var anchor = NSFileProviderSyncAnchor(Data())
+        var seen = Set<String>()
+        var replies = 0
+        var lastAnchor: Int64 = -1
+        while true {
+            replies += 1
+            guard replies <= 100 else { return XCTFail("moreComing never ended") }
+            let exp = expectation(description: "enumerateChanges \(replies)")
+            let spy = PagedChangeObserverSpy(exp, suggestedBatchSize: 3)
+            enumerator.enumerateChanges(for: spy, from: anchor)
+            wait(for: [exp], timeout: 10)
 
-        XCTAssertNil(spy.error)
-        XCTAssertTrue(spy.didUpdateCallCounts.allSatisfy { $0 <= 3 },
-                       "no single didUpdate call may exceed the observer's suggestedBatchSize of 3, got \(spy.didUpdateCallCounts)")
-        XCTAssertGreaterThan(spy.didUpdateCallCounts.count, 1,
-                              "more than 3 pending changes (created \(childCount) + their parent) must be delivered across multiple didUpdate calls, not one")
+            XCTAssertNil(spy.error)
+            XCTAssertTrue(spy.didUpdateCallCounts.allSatisfy { $0 <= 3 },
+                          "no single didUpdate call may exceed the observer's suggestedBatchSize of 3, got \(spy.didUpdateCallCounts)")
+            XCTAssertLessThanOrEqual(spy.updated.count + spy.deletedIdentifiers.count, 3,
+                                     "reply \(replies) exceeds the suggestedBatchSize of 3")
+            for item in spy.updated { seen.insert(item.itemIdentifier.rawValue) }
+            guard let finished = spy.finishedAnchor, let more = spy.moreComing else {
+                return XCTFail("reply \(replies) didn't finish")
+            }
+            if !spy.updated.isEmpty || !spy.deletedIdentifiers.isEmpty {
+                let a = Int64(String(decoding: finished.rawValue, as: UTF8.self)) ?? -1
+                XCTAssertGreaterThan(a, lastAnchor, "reply \(replies)'s anchor must move forward")
+                lastAnchor = a
+            }
+            anchor = finished
+            if !more { break }
+        }
+
+        XCTAssertGreaterThan(replies, 1,
+                             "more than 3 pending changes (created \(childCount) + their parent) must be delivered across several replies, not one")
+        XCTAssertTrue(seen.contains(DomainSession.fpID(dir.id).rawValue), "the created directory was never reported")
+        XCTAssertGreaterThanOrEqual(seen.count, childCount + 1, "every created item is reported: got \(seen.count)")
     }
 
     func testWorkingSetEnumeratorCurrentSyncAnchorMatchesSession() throws {

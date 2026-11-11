@@ -380,8 +380,9 @@ type WorkingSetChanges struct {
 	Added   []Item   `json:"added"`
 	Removed []string `json:"removed"`
 	Anchor  string   `json:"anchor"`
-	// More asks Swift to pass moreComing: a capability re-report
-	// (prompts/135, capsresync.go) has more batches.
+	// More asks Swift to pass moreComing: the pending sets had more than
+	// one page (prompts/161), or a capability re-report (prompts/135,
+	// capsresync.go) has more batches.
 	More bool `json:"more,omitempty"`
 }
 
@@ -397,13 +398,17 @@ func (s *Session) workingSetChanges(ctx context.Context) (WorkingSetChanges, err
 // workingSetChangesArgs are workingset.changes' optional args.
 type workingSetChangesArgs struct {
 	// BatchSize is the change observer's suggestedBatchSize (Swift resolves
-	// an absent or 0 value to its own default). It bounds the capability
-	// re-report batch; 0 or absent means capsResyncBatch (prompts/135).
+	// an absent or 0 value to its own default). It bounds the IDs one reply
+	// carries (prompts/161); 0 or absent means capsResyncBatch.
 	BatchSize int `json:"batchSize"`
 }
 
-// workingSetChangesBatch is workingSetChanges with the capability re-report
-// batch bounded by batch (0: capsResyncBatch).
+// workingSetChangesBatch is workingSetChanges with each reply paged to at
+// most batch IDs (0: capsResyncBatch), prompts/161: removed, then updated,
+// then the capability re-report, in sorted order. The rest stays pending and
+// the reply sets More, so Swift finishes with moreComing and fileproviderd
+// asks again. A reply is one finishEnumeratingChanges, which the header
+// calls a batch and caps at 100x suggestedBatchSize.
 func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (WorkingSetChanges, error) {
 	// A missing source is logged once, by noteBacking, not on every feed.
 	if rerr := s.rebaseToLatest(ctx); rerr != nil && !errors.Is(rerr, ErrSourceGone) {
@@ -411,12 +416,16 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 	}
 
 	out := WorkingSetChanges{}
+	batch = resolveCapsBatch(batch)
+
+	upd, del, left := s.drainPendingPage(batch)
+	out.Removed = del
 
 	// A package's descendants are invisible to fileproviderd
 	// (session/package.go): a change inside one is reported as the package.
 	reported := map[string]bool{}
 
-	for _, id := range s.drainItemUpdates() {
+	for _, id := range upd {
 		if root, ok := s.packageRootOf(id); ok {
 			id = root
 		}
@@ -442,13 +451,22 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 		out.Added = append(out.Added, s.markUploading(s.itemFromRecordLive(ctx, rec)))
 	}
 
-	out.Removed = s.drainItemRemovals()
-
 	// prompts/135: after a mode change, re-report every item so
-	// fileproviderd drops the old mode's capabilities.
-	resync, more := s.capsResyncNext(ctx, reported, batch)
-	out.Added = append(out.Added, resync...)
-	out.More = more
+	// fileproviderd drops the old mode's capabilities. It gets what the
+	// page leaves; a full page defers it to the next reply.
+	out.More = left
+
+	if room := batch - len(upd) - len(del); room > 0 {
+		resync, more := s.capsResyncNext(ctx, reported, room)
+		out.Added = append(out.Added, resync...)
+		out.More = out.More || more
+	} else if s.capsResyncPending() {
+		out.More = true
+	}
+
+	if left {
+		log.Printf("[%s] workingset.changes: page of %d updated, %d removed (batch %d); more pending", tag, len(upd), len(del), batch)
+	}
 
 	if len(out.Added) > 0 || len(out.Removed) > 0 {
 		out.Anchor = s.bumpChangeAnchor()
