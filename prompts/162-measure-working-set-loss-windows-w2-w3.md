@@ -1,11 +1,11 @@
 ---
 id: 162
 title: "Measure whether working-set loss windows W2 and W3 happen in practice; decide on actions only from the measurement"
-status: backlog
+status: review
 priority: medium
 type: research
 created: 2026-11-10
-updated: 2026-11-10
+updated: 2026-11-11
 tags: [fileprovider, working-set, sync-anchor, measurement, 120]
 ---
 

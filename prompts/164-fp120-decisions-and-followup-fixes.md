@@ -490,6 +490,39 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   - Watch in the final gate: one fp120 run had 15 `materialized`
     MISMATCHes (all files dataless, nothing pending); an immediate rerun was
     clean.
+- **Group H (162, decision 4)** merged (branch 1b444c8f, 96511241, 82746d22,
+  9b274156, ff74289f). W2/W3 detectors (`.error` lines, kept by Release),
+  `cmd/feedloss`, `make vm-feedloss-check` (guest-only; the forced-death
+  fault is Debug-only). Guest: the detectors fired on forced deaths (2 W2,
+  2 W3, 1 crash loss) and gave 0 hits on quiet/paged runs and over vm-e2e.
+  162 at `review`: **the host day is ready but not started** (it needs a
+  host Release deploy of main; the user's go-ahead). Procedure in 162.
+- **Main fix 24322756** (found by the final gate): reimport mtime match is
+  "less than a second apart", not "same truncated second"; the Swift
+  reimport test failed when the fixture README's mtime fraction was ≥ .75.
+- **Final gate (runbook §10), main 24322756, 2026-11-11:**
+  - `make test`: all 16 packages PASS; `go vet ./...` clean.
+  - vm-deploy, vm-health: healthy, guest revision 24322756.
+  - `vm-test-swift ARGS=--fixture`: ext 213 tests, 1 skipped, 0 failures;
+    app 91, 0 failures (the first run, on f4d60e52, failed the reimport
+    test above).
+  - vm-ui-smoke PASS; vm-package-roundtrip PASS; vm-e2e PASS (accept,
+    write-accept); vm-fixture done, health healthy.
+  - fp120 (`fp120-20261111T070728Z`): **325 agree, 5 known-limit,
+    0 MISMATCH**, nothing pending, fpaudit exit 0. The 158 and 159
+    MISMATCHes are gone, and decision 22's xattr limit is recorded.
+  - actionaudit over that window: 0 UNEXPLAINED, 0 MISMATCH, 19 MISSING,
+    all understood: 16 descendants of the new scenario directory (SnapshotDiff
+    doesn't recurse into added subtrees) and 3 date-only directory changes
+    (i8 twice, i9). fileproviderd sends a date-only modify for a directory
+    each time a child changes (about ten for the scenario directory here);
+    since group F they are stored, and fold into the same commits (4
+    uploads, as before F). actionaudit compares ObjectIDs only, so a
+    metadata-only change shows as MISSING.
+- **Open for the user:** the 162 host day; 152, 154, 143, 162 at `review`;
+  bugs 166, 167, 168, 169 in the backlog; G's per-page rebase cost; I's
+  "Show Versions" idea (163). Nothing pushed. The agent worktrees under
+  `.claude/worktrees/` are merged and can be removed.
 
 ## Notes
 
