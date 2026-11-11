@@ -1181,9 +1181,15 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 			// reimported one by one.
 			log.Printf("[%s] item.create reimport matched: parent=%q name=%q type=%q id=%q", tag, a.ParentID, a.Name, a.Type, rec.ID)
 
+			it, err := s.itemFromRecordLive(ctx, rec)
+			if err != nil {
+				// An unreadable symlink target (decision 21): retryable.
+				return errResponse(CodeOpFailed, "%v", err)
+			}
+
 			outcome = "duplicate"
 
-			return okResponse(map[string]any{"item": s.itemFromRecordLive(ctx, rec)})
+			return okResponse(map[string]any{"item": it})
 		}
 
 		if a.Type == string(snapshot.EntryTypeFile) && a.ContentPath == "" {
