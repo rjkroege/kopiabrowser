@@ -24,7 +24,7 @@ nest/a/b/leaf.txt	f	5	6	-	-	-	none	none	-	yes	-
 link	l	-	-	-	-	-	-	-	small.txt	-	-
 Gap151.nib	pkg	-	-	-	-	-	-	-	-	yes	-
 tagged.txt	f	7	6	-	-	-	none	Red	-	yes	-
-xattr.txt	f	6	6	-	-	-	com.apple.metadata:kMDItemWhereFroms	none	-	yes	xattrs=Q5: fileproviderd never syncs a name flagged XATTR_FLAG_NO_EXPORT (kMDItemWhereFroms is 0x9), at create or after (164 decision 22)
+xattr.txt	f	6	6	-	-	-	com.apple.metadata:kMDItemWhereFroms	none	-	yes	-
 exec.sh	f	21	7	-	-	-	none	none	-	yes	-
 mtime.txt	f	6	6	2020-01-02T03:04:05Z	-	-	none	none	-	yes	mtime=143: touch -m alone is answered as accepted but not stored, and the mount reverts it
 btime.txt	f	6	6	-	2020-01-02T03:04:05Z	-	none	none	-	yes	btime=Q5: a plain file's birth time is never reported by fileproviderd, so not stored (113)

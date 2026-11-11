@@ -47,7 +47,8 @@ final class ItemMetadataTests: XCTestCase {
             Item.userTagsXattr: tags,
         ]
 
-        // fileproviderd removed WhereFroms and added a #S name; tags unchanged.
+        // fileproviderd removed WhereFroms (synced through the Info.plist
+        // list, prompts/169) and added a #S name; tags unchanged.
         let merged = Item.mergedXattrs(current: current, extendedAttributes: ["org.liqui.x#S": Data("s".utf8)],
                                        tagData: nil, fields: .extendedAttributes)
 
@@ -57,6 +58,36 @@ final class ItemMetadataTests: XCTestCase {
             "com.apple.FinderInfo": finderInfo,
             Item.userTagsXattr: tags,
         ])
+    }
+
+    /// prompts/169: fileproviderd never sends a SYNCABLE+NO_EXPORT name
+    /// unless the extension's Info.plist lists it under
+    /// NSExtensionFileProviderAdditionalSyncableExtendedAttributes. Listed
+    /// (WhereFroms, FinderComment): synced, so a modify without one removed
+    /// it. Unlisted: never sent, so it is kept like any unsynced name.
+    func testNoExportNameIsKeptUnlessListed() {
+        let flags: xattr_flags_t = 0x0008 | 0x0001 // XATTR_FLAG_SYNCABLE | XATTR_FLAG_NO_EXPORT
+        guard let c = xattr_name_with_flags("org.liqui.noexport", flags) else {
+            return XCTFail("xattr_name_with_flags")
+        }
+        let unlisted = String(cString: c)
+        free(c)
+        XCTAssertNotEqual(xattr_preserve_for_intent(unlisted, xattr_operation_intent_t(XATTR_OPERATION_INTENT_SYNC)), 0,
+                          "the system rule alone would count \(unlisted) as synced")
+
+        XCTAssertFalse(Item.fileProviderSyncs(unlisted))
+        XCTAssertTrue(Item.fileProviderSyncs("com.apple.metadata:kMDItemWhereFroms"))
+        XCTAssertTrue(Item.fileProviderSyncs("com.apple.metadata:kMDItemFinderComment"))
+        XCTAssertTrue(Item.fileProviderSyncs("org.liqui.x#S"))
+
+        let merged = Item.mergedXattrs(current: [unlisted: Data("u".utf8)],
+                                       extendedAttributes: ["org.liqui.x#S": Data("s".utf8)],
+                                       tagData: nil, fields: .extendedAttributes)
+        XCTAssertEqual(merged, [unlisted: Data("u".utf8), "org.liqui.x#S": Data("s".utf8)],
+                       "a modify can't remove a name fileproviderd never sends")
+
+        let item = Item(ffi(xattrs: [unlisted: Data("u".utf8), "com.apple.metadata:kMDItemWhereFroms": Data("w".utf8)]))
+        XCTAssertEqual(item.extendedAttributes, ["com.apple.metadata:kMDItemWhereFroms": Data("w".utf8)])
     }
 
     func testMergeTagData() {

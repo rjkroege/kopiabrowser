@@ -24,6 +24,11 @@
 	<string>$(KOPIA_GIT_REVISION)</string>
 	<key>NSExtension</key>
 	<dict>
+		<key>NSExtensionFileProviderAdditionalSyncableExtendedAttributes</key>
+		<array>
+			<string>com.apple.metadata:kMDItemWhereFroms</string>
+			<string>com.apple.metadata:kMDItemFinderComment</string>
+		</array>
 		<key>NSExtensionFileProviderSupportsEnumeration</key>
 		<true/>
 		<key>NSExtensionPointIdentifier</key>

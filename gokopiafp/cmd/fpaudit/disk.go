@@ -4,7 +4,8 @@ package main
 #include <stdlib.h>
 #include <xattr_flags.h>
 static int syncs(const char *name) {
-	return xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SYNC) != 0;
+	return xattr_preserve_for_intent(name, XATTR_OPERATION_INTENT_SYNC) != 0 &&
+		(xattr_flags_from_name(name) & XATTR_FLAG_NO_EXPORT) == 0;
 }
 */
 import "C"
@@ -33,11 +34,26 @@ var carriedElsewhere = map[string]bool{
 	"com.apple.FinderInfo": true, userTagsXattr: true, "com.apple.lastuseddate#PS": true, "com.apple.ResourceFork": true,
 }
 
-// fileProviderSyncs is Item.swift's fileProviderSyncs: the system's sync
-// rule, minus the xattrs carried some other way.
+// additionalSyncable is Item.swift's additionalSyncableXattrs: the names
+// app/Provider/Info.plist lists under
+// NSExtensionFileProviderAdditionalSyncableExtendedAttributes (prompts/169).
+// TestAdditionalSyncableMatchesInfoPlist keeps the three lists equal.
+var additionalSyncable = map[string]bool{
+	"com.apple.metadata:kMDItemWhereFroms":    true,
+	"com.apple.metadata:kMDItemFinderComment": true,
+}
+
+// fileProviderSyncs is Item.swift's fileProviderSyncs: the names the
+// Info.plist lists, else the system's sync rule minus NO_EXPORT names
+// (fileproviderd never sends those, 164 decision 22), minus the xattrs
+// carried some other way.
 func fileProviderSyncs(name string) bool {
 	if carriedElsewhere[name] {
 		return false
+	}
+
+	if additionalSyncable[name] {
+		return true
 	}
 
 	cs := C.CString(name)
