@@ -1,11 +1,11 @@
 ---
 id: 143
 title: "touch -t on a mounted file is undone: modifyItem drops a metadata-only modification date"
-status: review
+status: done
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-10
+updated: 2026-11-11
 tags: [fileprovider, write, metadata, mtime]
 related: [080, 112]
 ---
@@ -106,3 +106,6 @@ ccd8014e (fix). Details of the run also in
   shows in the diff (the same for a chmod). A tool limit, not a lost write.
 - Not run: `fpstate-probe.sh rows` (the absence of a second `fields=192`
   showed nothing was looping).
+- **Live on the host (2026-11-11, Release c28b6ef0):** the user set a
+  file's date with `touch` in a r/w mount and confirmed it kept the
+  correct time. Done.
