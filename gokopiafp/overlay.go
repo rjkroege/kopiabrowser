@@ -215,7 +215,7 @@ func (ov *overlay) freezeContent(stageBase string, rec store.Record) error {
 		path = linkPath
 	}
 
-	ov.frozen[rec.ID] = frozenContent{path: path, size: rec.Size, mode: rec.Mode, mtime: rec.ModTime}
+	ov.frozen[rec.ID] = frozenContent{path: path, size: rec.Size, mode: rec.Mode, mtime: rec.EffectiveModTime()}
 
 	return nil
 }
@@ -323,6 +323,11 @@ func withLocalMetadata(rec store.Record, de *snapshot.DirEntry) *snapshot.DirEnt
 		de.Permissions = snapshot.Permissions(m)
 	}
 
+	if t, ok := rec.LocalModTime(); ok {
+		// A date set on its own (prompts/143).
+		de.ModTime = fs.UTCTimestamp(t.UnixNano())
+	}
+
 	de.Attributes = EffectiveAttributes(rec)
 
 	return de
@@ -426,7 +431,7 @@ type dirtyFile struct {
 
 func (f *dirtyFile) Name() string       { return f.rec.Name }
 func (f *dirtyFile) Size() int64        { return f.rec.Size }
-func (f *dirtyFile) ModTime() time.Time { return f.rec.ModTime }
+func (f *dirtyFile) ModTime() time.Time { return f.rec.EffectiveModTime() }
 func (f *dirtyFile) IsDir() bool        { return false }
 func (f *dirtyFile) Sys() any           { return nil }
 func (f *dirtyFile) Mode() os.FileMode {
@@ -483,7 +488,7 @@ type dirtySymlink struct {
 
 func (l *dirtySymlink) Name() string       { return l.rec.Name }
 func (l *dirtySymlink) Size() int64        { return int64(len(l.rec.SymlinkTarget)) }
-func (l *dirtySymlink) ModTime() time.Time { return l.rec.ModTime }
+func (l *dirtySymlink) ModTime() time.Time { return l.rec.EffectiveModTime() }
 func (l *dirtySymlink) IsDir() bool        { return false }
 func (l *dirtySymlink) Sys() any           { return nil }
 func (l *dirtySymlink) Mode() os.FileMode {
@@ -538,7 +543,7 @@ func (d *overlayDir) ModTime() time.Time {
 		return d.baseDE.ModTime.ToTime()
 	}
 
-	return d.rec.ModTime
+	return d.rec.EffectiveModTime()
 }
 
 func (d *overlayDir) Owner() fs.OwnerInfo {
@@ -696,6 +701,7 @@ func (ov *overlay) entryForRecord(rec store.Record) (fs.Entry, error) {
 			path = fz.path
 			rec.Size = fz.size
 			rec.ModTime = fz.mtime
+			rec.MetaModTime = time.Time{} // fz.mtime is the effective one
 
 			if fz.mode != 0 {
 				rec.Mode = fz.mode

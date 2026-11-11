@@ -216,3 +216,99 @@ func TestFaultedInPackageKeepsItsMark(t *testing.T) {
 		}
 	}
 }
+
+const baseWithMtime = `{"name":"m.txt","type":"f","mode":"0644","mtime":"2026-01-02T03:04:05Z","obj":"kaaaa",` +
+	`"attrs":{"x":{"org.liqui.keep":"a2VlcA=="}}}`
+
+// prompts/143: a date set on its own is local metadata. It keeps the Base's
+// mode and xattrs, makes the record metadata-modified (not dirty), goes away
+// when set back to the Base's date, stays when it changes mid-upload, and
+// gives way to a content edit's own date.
+func TestSetModTimeIsLocalMetadata(t *testing.T) {
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	id, err := s.Register(RootID, []byte(baseWithMtime))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseTime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	when := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if changed, _ := s.SetModTime(id, baseTime); changed {
+		t.Error("setting the Base's own date reported a change")
+	}
+
+	if changed, err := s.SetModTime(id, when); err != nil || !changed {
+		t.Fatalf("SetModTime: changed=%v err=%v", changed, err)
+	}
+
+	rec, _ := s.Get(id)
+	if !rec.Modified() || rec.Dirty || rec.ContentFile != "" || !rec.EffectiveModTime().Equal(when) {
+		t.Fatalf("after touch: modified=%v dirty=%v contentFile=%q mtime=%v", rec.Modified(), rec.Dirty, rec.ContentFile, rec.EffectiveModTime())
+	}
+
+	if rec.EffectiveMode() != 0o644 || string(rec.EffectiveXattrs()["org.liqui.keep"]) != "keep" {
+		t.Fatalf("after touch: mode=%#o xattrs=%v; want the Base's kept", rec.EffectiveMode(), rec.EffectiveXattrs())
+	}
+
+	// Back to the Base's date: clean again.
+	if _, err := s.SetModTime(id, baseTime); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec, _ = s.Get(id); rec.Modified() || !rec.EffectiveModTime().Equal(baseTime) {
+		t.Fatalf("set back: modified=%v mtime=%v; want clean at the Base's date", rec.Modified(), rec.EffectiveModTime())
+	}
+
+	// Touched again while an upload of the earlier touch runs: the newer
+	// date stays for the next commit.
+	if _, err := s.SetModTime(id, when); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, _ = s.Get(id)
+	captured := rec.MetaGeneration
+
+	later := when.Add(time.Hour)
+	if _, err := s.SetModTime(id, later); err != nil {
+		t.Fatal(err)
+	}
+
+	uploaded := `{"name":"m.txt","type":"f","mode":"0644","mtime":"2020-01-01T00:00:00Z","obj":"kaaaa","attrs":{"x":{"org.liqui.keep":"a2VlcA=="}}}`
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: json.RawMessage(uploaded)}, nil,
+		map[string]uint64{id: captured}, "manifest-2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec, _ = s.Get(id); !rec.Modified() || !rec.EffectiveModTime().Equal(later) {
+		t.Fatalf("after commit: modified=%v mtime=%v; want still modified at %v", rec.Modified(), rec.EffectiveModTime(), later)
+	}
+
+	// Committed with no later change: folded into the Base.
+	uploaded = strings.Replace(uploaded, "2020-01-01T00:00:00Z", later.Format(time.RFC3339), 1)
+
+	if err := s.CommitSnapshot(map[string]json.RawMessage{id: json.RawMessage(uploaded)}, nil,
+		map[string]uint64{id: rec.MetaGeneration}, "manifest-3", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec, _ = s.Get(id); rec.Modified() || !rec.MetaModTime.IsZero() || !rec.EffectiveModTime().Equal(later) {
+		t.Fatalf("after second commit: modified=%v metaModTime=%v mtime=%v", rec.Modified(), rec.MetaModTime, rec.EffectiveModTime())
+	}
+
+	// A content edit carries its own date and drops the touched one.
+	if _, err := s.SetModTime(id, when); err != nil {
+		t.Fatal(err)
+	}
+
+	edited := time.Date(2025, 5, 5, 5, 5, 5, 0, time.UTC)
+	if err := s.UpdateContent(id, strings.NewReader("new"), edited); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec, _ = s.Get(id); !rec.MetaModTime.IsZero() || !rec.EffectiveModTime().Equal(edited) || rec.MetaModified {
+		t.Fatalf("after content edit: metaModTime=%v mtime=%v metaModified=%v", rec.MetaModTime, rec.EffectiveModTime(), rec.MetaModified)
+	}
+}

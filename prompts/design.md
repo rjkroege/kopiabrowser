@@ -472,6 +472,24 @@ Transitions:
 - **`item.create`** → **Created**; **`item.modify`** with content → **Content-modified**;
   **`item.modify`** with a rename/reparent → **Moved/renamed** (and a **Tombstone**
   is planted at the old base placement if the record still occupied it).
+- **`item.modify` with a date alone** (`touch -t`: `.contentModificationDate`
+  without `.contents`, fields=192) stores it as local metadata
+  (`Record.MetaModTime`, `Store.SetModTime`), like a chmod: metadata-modified,
+  not dirty, content version unchanged; the next commit writes the date
+  (prompts/143). Fields we don't store (`creationDate`, `lastUsedDate`,
+  `favoriteRank`, `typeAndCreator`, hidden) are answered as stored;
+  `stillPendingFields` is always empty, never a partial set, which would ask
+  fileproviderd to retry (164 decision 5).
+- **Reimport** (`createItem` with `.mayAlreadyExist`, 164 decision 6): the
+  item is first matched, cheapest checks first, to the record it may
+  already be: same parent, name and type; a file also needs the same size
+  and mtime (to the second) as a **Clean** record; a directory matches on
+  name and type (its children come one by one). A match answers that
+  record's ID and version and stores nothing. No match and no contents (a
+  dataless file) answers a nil item, as the header asks (prompts/154);
+  otherwise it is an ordinary create. Symlinks and packages never match.
+  No content hashing. `.deletionConflicted` re-creates get a new ID like
+  any create: item IDs are never reused (decision 7).
   A move must keep invariant I2: one under the item itself or a descendant,
   under a file, or under a deleted directory is refused (`refused` →
   `.cannotSynchronize`, prompts/153; deleting the root is `refused` →
@@ -493,7 +511,11 @@ Transitions:
   delete purges registered descendants and reports them as `didDeleteItems`
   on the next working-set feed (the header: "the provider should take care
   of reporting the deletion of all the deleted items through the working
-  set"); a package's descendants are never reported.
+  set"); a package's descendants are never reported. A delete whose
+  `baseVersion` is out of date is refused (`refused` → `.deletionRejected`
+  with the current item, so fileproviderd puts it back): a plain file, not
+  edited locally, whose content version a rebase changed after the version
+  fileproviderd deletes (164 decision 8). Modify keeps last-writer-wins (Q8).
 - **Snapshot commit** (`CommitSnapshot`, after a successful upload): every
   Created / Content-modified / Moved record gets a fresh `Base` at its current
   placement, `Dirty` clears, and its delta content is released → back to

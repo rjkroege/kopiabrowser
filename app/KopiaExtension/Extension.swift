@@ -812,7 +812,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // Folders never come with contents; a directory that does is a
             // package handed over whole (prompts/074).
             let packageType = isDir && url != nil ? (itemTemplate.contentType?.identifier ?? UTType.package.identifier) : nil
-            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil) queue_wait_ms=\(queueWaitMs)")
+            let mayAlreadyExist = options.contains(.mayAlreadyExist)
+            // .deletionConflicted: the template carries the ID of the item we
+            // deleted; the re-created item gets a new ID like any create.
+            // Item IDs are never reused (prompts/164 decision 7).
+            let deletionConflicted = options.contains(.deletionConflicted)
+            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil) mayAlreadyExist=\(mayAlreadyExist) deletionConflicted=\(deletionConflicted) templateID=\(itemTemplate.itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 let session = try self.session()
@@ -827,11 +832,28 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     packageType: packageType)
                 Self.applyMetadata(from: itemTemplate, fields: fields, current: [:],
                                    xattrs: &args.xattrs, userMode: &args.userMode)
+                if mayAlreadyExist {
+                    args.mayAlreadyExist = true
+                    let size: NSNumber? = itemTemplate.documentSize ?? nil
+                    args.size = size?.int64Value
+                }
 
-                let ffi = try session.createItem(args)
+                guard let ffi = try session.createOrMatchItem(args) else {
+                    // A reimport of a file without contents (dataless on
+                    // disk) that matches no item: the header asks for a nil
+                    // item, with no error (prompts/154).
+                    let elapsedMs = Self.elapsedMs(since: reqStart)
+                    extLog.info("createItem done name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) reimport unmatched, no item queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                    completionHandler(nil, [], false, nil)
+                    progress.completedUnitCount = 1
+                    return
+                }
 
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                // stillPendingFields is always empty: every field is stored or
+                // answered as stored, never a partial pending set (164
+                // decision 5).
                 completionHandler(self.makeItem(ffi, from: session), [], false, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
@@ -881,6 +903,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     args.contentPath = path
                     args.modTime = item.contentModificationDate ?? nil
                     args.packageType = item.contentType?.identifier
+                } else if changedFields.contains(.contentModificationDate) {
+                    // A date alone (`touch -t`, fields=192): Go stores it on
+                    // its own. Dropped before, so the answer carried the old
+                    // date and fileproviderd put it back on disk (prompts/143).
+                    args.modTime = item.contentModificationDate ?? nil
                 }
                 // The xattr merge keeps the xattrs fileproviderd never sees,
                 // so it needs what is stored now.
@@ -892,6 +919,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let ffi = try session.modifyItem(args)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("modifyItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                // stillPendingFields is always empty, never a partial set: a
+                // strict subset asks fileproviderd to retry those fields
+                // (the 119 loop shape); only the whole changedFields means
+                // "unsupported". Fields we don't store (creationDate,
+                // lastUsedDate, favoriteRank, typeAndCreator, hidden) are
+                // answered as stored (164 decision 5).
                 completionHandler(self.makeItem(ffi, from: session), [], false, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
@@ -920,13 +953,21 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
             let itemID = DomainSession.storeID(itemIdentifier)
             let recursive = options.contains(.recursive)
-            extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs)")
+            // The version fileproviderd deletes: when a rebase has changed a
+            // clean file since, Go refuses (.deletionRejected), so another
+            // client's edit isn't dropped by a stale delete (prompts/164
+            // decision 8). A fault-injected version (Debug) isn't ours.
+            var baseVersion: String? = String(decoding: version.contentVersion, as: UTF8.self)
+            if baseVersion == "fault-stale" {
+                baseVersion = nil
+            }
+            extLog.info("deleteItem start item=\(itemID, privacy: .public) recursive=\(recursive) baseVersion=\(baseVersion ?? "-", privacy: .public) queue_wait_ms=\(queueWaitMs)")
 
             var session: DomainSession?
             do {
                 let s = try self.session()
                 session = s
-                try s.deleteItem(itemID, recursive: recursive)
+                try s.deleteItem(itemID, recursive: recursive, baseVersion: baseVersion)
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("deleteItem done item=\(itemID, privacy: .public) recursive=\(recursive) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                 completionHandler(nil)
