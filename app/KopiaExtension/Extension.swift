@@ -309,6 +309,10 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         extLog.info("session opened, handle \(s.handle) via \(s.viaWriter ? "KopiaWriter" : (s.isReadOnly ? "in-process (read-only)" : "in-process"), privacy: .public)\(s.isForcedReadOnly ? "; retrying the writer every \(Int(Self.writerRetryInterval)) s" : "", privacy: .public)")
         cachedSession = s
         Self.noteSession(s, opened: true)
+        if let lost = s.feedLostAtCrash {
+            // prompts/162: measurement only; the changes are gone.
+            extLog.error("\(FeedLog.lostAtCrash(lost), privacy: .public) domain=\(self.domain.identifier.rawValue, privacy: .public)")
+        }
         if s.capsResync {
             noteModeChanged(s)
         } else if s.pendingChanges {
@@ -1385,6 +1389,16 @@ enum Faults {
         var fetchError: [String]?
         var staleVersion: [String]?
         var anchorExpiredUntil: Double?
+        /// prompts/162 guest check: the Provider exits (`_exit`) right after
+        /// a non-empty working-set reply arrives, before it is handed to
+        /// fileproviderd, until this time (epoch seconds). One shot: it
+        /// deletes faults.json first. With exitAfterRebaseFeedReplyOnly, only
+        /// a reply carrying rebase changes.
+        var exitAfterFeedReplyUntil: Double?
+        var exitAfterRebaseFeedReplyOnly: Bool?
+        /// prompts/162 guest check: pass this batch size to Go instead of the
+        /// observer's suggestedBatchSize, so a small change pages.
+        var feedBatchSize: Int?
     }
 
     static var config: Config? {
@@ -1409,6 +1423,25 @@ enum Faults {
         }
         extLog.error("FAULT anchorExpired (workingSet.enumerateChanges)")
         return true
+    }
+
+    static var feedBatchSize: Int? {
+        guard let n = config?.feedBatchSize, n > 0 else { return nil }
+        return n
+    }
+
+    static func exitAfterFeedReply(_ c: DomainSession.WorkingSetChanges) {
+        guard let cfg = config, let until = cfg.exitAfterFeedReplyUntil, Date().timeIntervalSince1970 < until else {
+            return
+        }
+        if cfg.exitAfterRebaseFeedReplyOnly == true && (c.fromRebase ?? 0) == 0 {
+            return
+        }
+        if let url = Shared.containerURL?.appendingPathComponent("faults.json") {
+            try? FileManager.default.removeItem(at: url)
+        }
+        extLog.error("FAULT exitAfterFeedReply anchor=\(c.anchor, privacy: .public): exiting before the reply reaches fileproviderd")
+        _exit(1)
     }
 
     private static func hit(_ ids: [String]?, _ id: String, _ what: String) -> Bool {

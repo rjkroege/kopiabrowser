@@ -354,6 +354,29 @@ public struct RepoOpenResult: Decodable {
     /// went to a Provider that has gone (prompts/160). The opener signals
     /// the working set.
     public let pendingChanges: Bool?
+    /// prompts/162: what the previous session owed fileproviderd when it
+    /// died without a close. Measurement only; nothing is redelivered.
+    public let feedLostAtCrash: FeedLoss?
+}
+
+/// Working-set changes lost at a non-graceful exit (prompts/162). fromRebase
+/// of them came from a rebase (W3).
+public struct FeedLoss: Codable, Equatable {
+    public let updated: Int
+    public let removed: Int
+    public let fromRebase: Int
+}
+
+/// A working-set request from an anchor other than the newest one built
+/// (prompts/162). Behind: the replies after `from` were lost (W2; W3 too
+/// when the lost reply carried rebase changes). Ahead: a store reset.
+public struct FeedGap: Codable, Equatable {
+    public let from: String
+    public let built: String
+    public let ahead: Bool?
+    public let updated: Int
+    public let removed: Int
+    public let fromRebase: Int
 }
 
 public struct RepoValidateArgs: Encodable {

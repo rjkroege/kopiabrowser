@@ -955,4 +955,30 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertEqual(spy.finishedAnchor, anchor)
         XCTAssertEqual(spy.moreComing, false)
     }
+
+    // MARK: prompts/162 measurement lines
+
+    /// The exact lines gokopiafp/cmd/feedloss parses (its testdata uses the
+    /// same strings): change one, change both.
+    func testFeedLogLineFormats() throws {
+        let json = #"{"added":[],"removed":["i1","i2"],"anchor":"7","more":true,"rebaseMarked":3,"fromRebase":2}"#
+        let c = try JSONDecoder().decode(DomainSession.WorkingSetChanges.self, from: Data(json.utf8))
+        XCTAssertFalse(FeedLog.isEmpty(c))
+        XCTAssertEqual(FeedLog.reply(c, batchSize: 200, from: "6"),
+                       "workingSet.changes: +0 -2 (more) batch 200 anchor=7 from=6 fromRebase=2 rebaseMarked=3")
+        XCTAssertEqual(FeedLog.finished("7"), "workingSet.finished anchor=7")
+        XCTAssertEqual(FeedLog.gap(FeedGap(from: "5", built: "7", ahead: nil, updated: 0, removed: 2, fromRebase: 2)),
+                       "FEED GAP W2 W3 from=5 built=7 lost +0 -2 fromRebase=2")
+        XCTAssertEqual(FeedLog.gap(FeedGap(from: "9", built: "7", ahead: true, updated: 0, removed: 0, fromRebase: 0)),
+                       "FEED GAP ahead from=9 built=7")
+        XCTAssertEqual(FeedLog.lostAtCrash(FeedLoss(updated: 1, removed: 2, fromRebase: 2)),
+                       "FEED LOST AT CRASH W3 +1 -2 fromRebase=2")
+        XCTAssertEqual(FeedLog.lostAtCrash(FeedLoss(updated: 1, removed: 0, fromRebase: 0)),
+                       "FEED LOST AT CRASH pending +1 -0 fromRebase=0")
+
+        let empty = try JSONDecoder().decode(DomainSession.WorkingSetChanges.self, from: Data(#"{"anchor":"7"}"#.utf8))
+        XCTAssertTrue(FeedLog.isEmpty(empty))
+        XCTAssertEqual(FeedLog.reply(empty, batchSize: 200, from: nil),
+                       "workingSet.changes: +0 -0 batch 200 anchor=7 from=- fromRebase=0 rebaseMarked=0")
+    }
 }
