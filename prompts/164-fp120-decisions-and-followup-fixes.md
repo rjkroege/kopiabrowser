@@ -435,6 +435,33 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
     feed holds that item back and re-marks it (accepted interpretation).
   - Watch in the final gate: one ext test took 1,116 s right after a fixture
     rebuild (3.5 s alone).
+- **Group F (154 + decisions 5–8)** merged (branch 98589295, ccd8014e,
+  1e55dd4a). 154 and 143 at `review` (a real reimport wasn't reproducible
+  on the guest). Guest: vm-test-swift red run 9 failures, then ext 204/1/0,
+  app 91/0; vm-e2e PASS; `touch -t` sends one `fields=192` modify, not
+  repeated, and the date lands in the commit; 0 date-only modifies on
+  directories in the window; actionaudit 0/0, 2 MISSING (new-dir
+  descendant; an mtime-only change, which SnapshotDiff can't see).
+  - 5: date-only modify stored as local metadata (`MetaModTime`);
+    stillPendingFields always empty.
+  - 6: reimport matching (parent/name/type, then size+mtime vs a Clean
+    record; dirs on name/type); no match and no contents → nil item (154).
+    Accepted interpretations: only Clean records match; symlinks and
+    packages never match; only registered records are searched.
+  - 7: no change needed; pinned by a test.
+  - 8: a stale `baseVersion` delete of a clean plain file answers `refused`
+    → `.deletionRejected` with the current item.
+- **Group I (163; decisions 9, 10, 11, 15)** merged (branch ce44af15,
+  0ac67752, bdf91e61, 30048c33), Swift only. Guest: red run 7 failures, then
+  ext 203/1/0, app 91/0.
+  - 9: `.strictVersioning` honoured in `fetchPartialContents`.
+  - 10: already true; pinned.
+  - 11: `.knownSparseRanges` exactly for `[0, size)`.
+  - 15 (research): no public API; a private `_NSFileProviderVersionListing`
+    exists. On the mount, nonlocal versions answer "feature not supported".
+    Recommendation: don't use the private API; if wanted, a "Show Versions"
+    custom action backed by a `version.list` op (not filed; the user's call).
+    Leftover guest binary `~/Deploy/versionprobe` can be deleted.
 
 ## Notes
 

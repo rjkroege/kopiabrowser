@@ -1,7 +1,7 @@
 ---
 id: 163
 title: "Research: can a file's kopia snapshot history appear as macOS document versions, and what do .strictVersioning and .versionNoLongerAvailable mean for us"
-status: backlog
+status: done
 priority: medium
 type: research
 created: 2026-11-10
