@@ -217,3 +217,13 @@ go-ahead.**
 ### New bugs
 
 - None.
+
+**Host deploy for the host day (2026-11-11 07:55 local).**
+- **Build:** main c28b6ef0 as Release (`make release`), Developer ID,
+  notarized and stapled; `spctl` says accepted. This includes 166 and 169.
+- **dmg:** signing failed again on the duplicate Developer ID
+  certificates. The app itself is fine.
+- **Registration:** the ArchiveIntermediates copy was unregistered.
+  pluginkit resolves the Provider to `dist/export`.
+- **Domains:** none were mounted at deploy, so the user remounts. T for
+  step 2 is the remount time, not the deploy time.
