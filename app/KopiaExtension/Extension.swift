@@ -776,7 +776,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             xattrs = merged
             let receivedNames = (received ?? [:]).keys.sorted().joined(separator: ",")
             let tagPrefix = tagData.map { String(decoding: $0.prefix(6), as: UTF8.self) } ?? "-"
-            extLog.info("item metadata fields=\(fields.rawValue) xattrs=\(fields.contains(.extendedAttributes)) received=\(receivedNames, privacy: .public) tagData=\(fields.contains(.tagData)) tagBytes=\(tagData?.count ?? 0) tagPrefix=\(tagPrefix, privacy: .public) stored=\(merged.keys.sorted().joined(separator: ","), privacy: .public)")
+            extLog.info("item metadata fields=\(fields.rawValue) xattrs=\(fields.contains(.extendedAttributes)) received=\(receivedNames, privacy: .public) tagData=\(fields.contains(.tagData)) tagBytes=\(tagData?.count ?? 0) storedTagBytes=\(merged[Item.userTagsXattr]?.count ?? 0) tagPrefix=\(tagPrefix, privacy: .public) stored=\(merged.keys.sorted().joined(separator: ","), privacy: .public)")
         }
 
         if fields.contains(.fileSystemFlags), let flags = item.fileSystemFlags ?? nil {

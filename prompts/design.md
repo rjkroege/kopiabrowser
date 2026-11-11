@@ -695,6 +695,14 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
     `NSFileProviderItemFields.tagData`, and must be echoed back by
     `item(for:)` or Finder forgets them. **favoriteRank** stays declined
     (Finder tolerates that).
+    - **Two encodings (prompts/159).** fileproviderd sends `tagData` as an
+      NSKeyedArchiver plist `{v: 1, t: [[name, color], …]}` (guest macOS
+      27.2); the xattr is a binary plist array of `"name\ncolor"` strings.
+      kopia stores the xattr's encoding (`Item.tagXattr`), so a restore
+      outside the mount carries tags Finder reads. `tagData` out is the
+      stored xattr's bytes, which the header documents as valid input; a tag
+      stored in the archive before 159 reads back converted and is rewritten
+      on the item's next metadata change. Old snapshots keep the archive.
   - **Thumbnails (follow-on work):** without `fetchThumbnails`, Finder derives
     thumbnails by materializing content — acceptable in v1 because partial
     fetch (Q6) keeps that cheap for media formats whose preview data sits near

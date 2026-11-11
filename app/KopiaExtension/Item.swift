@@ -137,14 +137,60 @@ final class Item: NSObject, NSFileProviderItemProtocol {
         (ffi.xattrs ?? [:]).filter { Self.fileProviderSyncs($0.key) }
     }
 
-    /// Finder tags, stored in kopia as the on-disk tag xattr.
-    var tagData: Data? { ffi.xattrs?[Self.userTagsXattr] }
+    /// Finder tags, stored in kopia as the on-disk tag xattr and handed to
+    /// fileproviderd as those bytes: "the system supports the value of the
+    /// `com.apple.metadata:_kMDItemUserTags` xattr as a valid `tagData` blob
+    /// input" (NSFileProviderItem.h). A tag stored before prompts/159 holds
+    /// fileproviderd's archive; it is read as the xattr encoding.
+    var tagData: Data? { ffi.xattrs?[Self.userTagsXattr].flatMap(Self.tagXattr(fromTagData:)) }
+
+    /// The com.apple.metadata:_kMDItemUserTags value for a tagData blob
+    /// (prompts/159). The header calls tagData "an abstract data blob"; what
+    /// fileproviderd sends on modifyItem (guest macOS 27.2) is an
+    /// NSKeyedArchiver plist of {v: 1, t: [[name, color], ...]}, while Finder,
+    /// `kopia restore` and every other reader of the xattr expect a binary
+    /// plist array of "name\ncolor" strings. The archive is converted; any
+    /// other blob (already the xattr's encoding, or a shape this doesn't know)
+    /// is kept as it came. nil when the archive holds no tags.
+    static func tagXattr(fromTagData data: Data) -> Data? {
+        guard let names = tagNames(fromArchive: data) else {
+            return data
+        }
+        if names.isEmpty {
+            return nil
+        }
+        return try? PropertyListSerialization.data(fromPropertyList: names, format: .binary, options: 0)
+    }
+
+    /// The xattr's "name\ncolor" strings held in fileproviderd's tagData
+    /// archive, or nil when data isn't that archive.
+    private static func tagNames(fromArchive data: Data) -> [String]? {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              plist["$archiver"] as? String == "NSKeyedArchiver",
+              let root = try? NSKeyedUnarchiver.unarchivedObject(
+                  ofClasses: [NSDictionary.self, NSArray.self, NSString.self, NSNumber.self], from: data) as? [String: Any],
+              let tags = root["t"] as? [Any] else {
+            return nil
+        }
+
+        var names: [String] = []
+        for tag in tags {
+            guard let pair = tag as? [Any], let name = pair.first as? String else {
+                return nil
+            }
+            let color = pair.count > 1 ? (pair[1] as? NSNumber)?.intValue ?? 0 : 0
+            names.append("\(name)\n\(color)")
+        }
+        return names
+    }
 
     /// The full xattr set to store after fileproviderd sent the fields in
     /// fields: the names it syncs come from extendedAttributes (absent ones were
     /// removed), the tags from tagData, and every other xattr kopia holds is
-    /// kept, because fileproviderd never sees those. nil when neither field
-    /// changed.
+    /// kept, because fileproviderd never sees those. Tags are stored in the
+    /// xattr's own encoding (tagXattr, prompts/159), and a tag stored earlier
+    /// in fileproviderd's archive is rewritten that way. nil when neither
+    /// field changed.
     static func mergedXattrs(current: [String: Data], extendedAttributes: [String: Data]?, tagData: Data?,
                              fields: NSFileProviderItemFields) -> [String: Data]? {
         let syncsXattrs = fields.contains(.extendedAttributes)
@@ -163,10 +209,12 @@ final class Item: NSObject, NSFileProviderItemProtocol {
 
         if syncsTags {
             if let tagData, !tagData.isEmpty {
-                merged[userTagsXattr] = tagData
+                merged[userTagsXattr] = tagXattr(fromTagData: tagData)
             } else {
                 merged[userTagsXattr] = nil
             }
+        } else if let stored = merged[userTagsXattr] {
+            merged[userTagsXattr] = tagXattr(fromTagData: stored)
         }
 
         return merged
