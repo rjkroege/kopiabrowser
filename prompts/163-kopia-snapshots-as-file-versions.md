@@ -236,7 +236,39 @@ protocol without the underscore.
 
 #### VM runs
 
-_(filled in below once the VM token is held)_
+Guest goldenmac, macOS 27.2, 2026-11-10.
+
+- **Red, on ce44af15 (tests only):** ext had 203 tests, 1 skipped, 7
+  failures, all in the two new tests:
+  - `testFetchPartialContentsStrictVersioningRefusesAnotherVersion`:
+    `stale strict fetch: nil` (no error; the url and item were served),
+    and `edited strict fetch: nil`;
+  - `testFetchPartialContentsKnownSparseRangesOnlyForTheWholeFile`:
+    flags `rawValue: 0`, expected `rawValue: 1`, for README `[0,size)`
+    and for the dirty `[0,10000)`.
+
+  The decision-10 pin test passed, as expected: the behaviour was
+  already right. app had 91 tests, 0 failures.
+- **Green, on bdf91e61 (fix):** `vm-deploy` deployed bdf91e613ad2;
+  `vm-health` was healthy. In `vm-test-swift ARGS=--fixture`, ext had 203
+  tests, 1 skipped, 0 failures; app had 91 tests, 0 failures. `vm-fixture`
+  ran after.
+- **NSFileVersion on the KopiaTest mount** (the scratchpad tool
+  `versionprobe`, on a new `versionprobe-163/doc.txt` and on `README.txt`):
+  - `getNonlocalVersionsOfItem` fails with
+    `NSCocoaErrorDomain 3328` (`NSFeatureUnsupportedError`, "the feature is
+    not supported"), on both files. On a local file the error was
+    "No valid file provider found". So on a mount the request does reach
+    the FileProvider machinery, which answers "unsupported" for our
+    provider: we don't adopt the private `_NSFileProviderVersionListing`.
+  - Local versions work on the mount: `addOfItem` stored one in
+    `/System/Volumes/Data/.DocumentRevisions-V100/…` (`docid:164530`), and
+    `otherVersionsOfItem` listed it. It was removed again afterwards.
+    These are versions an app saves on this Mac (NSDocument autosave).
+    They don't come from kopia, and they aren't in the snapshots.
+  - Not checked: the Browse All Versions UI in TextEdit, because the guest
+    screen was locked (the coordinator said to skip it). Going by the API
+    results, it would show only this Mac's local versions.
 
 ### New bugs
 
