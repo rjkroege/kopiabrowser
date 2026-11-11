@@ -625,8 +625,10 @@ func cloneFile(src, dst string) error {
 // growTo reads [from,to) through r and writes it directly into the item's
 // sparse cache file at the matching offsets — no intermediate scratch file,
 // the sparse file *is* the destination for every repository read this
-// mechanism performs. A short/EOF read stops early rather than erroring,
-// same convention as DomainSession.read.
+// mechanism performs. A read that reaches the object's end before `to` is an
+// error (prompts/164 decision 14): growthTarget clamps `to` to the
+// DirEntry's FileSize, so an object shorter than that is corrupt, and the
+// region must not be recorded as holding real bytes.
 //
 // The file is created even when [from,to) is empty: Ensure returns its path
 // and the caller clones it, so it must exist. A 0-byte item grows to the
@@ -657,7 +659,10 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 		}
 
 		if n == 0 {
-			break // EOF short of expectation
+			// The object ends before the DirEntry's FileSize said it would
+			// (repository corruption). Recording [from,to) anyway would
+			// serve zeros past the object's end as content.
+			return errors.Errorf("short repository read: object ends at %d, wanted bytes up to %d", pos, to)
 		}
 
 		if _, err := f.WriteAt(buf[:n], pos); err != nil {
