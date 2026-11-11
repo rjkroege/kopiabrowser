@@ -453,6 +453,14 @@ after the third it fails with `.serverUnreachable` (`kept changing during 3 read
 `fetchPartialContents` passes the minimal range and alignment to
 `content.ensure` as given, and Go aligns, clamps and trims the reported
 region (`session/partialrange.go`).
+With `.strictVersioning` set, a partial fetch of an item no longer at the
+requested content version logs
+`fetchPartialContents item=<id> strict version mismatch (have <version>); versionNoLongerAvailable`
+and fails with `.versionNoLongerAvailable` (fileproviderd then treats it as
+a remote update and asks again). `fetchContents` never fails that way: it
+serves the current version. A partial fetch whose region is the whole file,
+`[0, size)`, returns `.knownSparseRanges`, so fileproviderd marks the file
+fully materialized (prompts/163).
 
 A caller that reads through a lazily-materialized file sequentially in small
 blocks (`tar xzf` is the motivating case) drives `fetchPartialContents`

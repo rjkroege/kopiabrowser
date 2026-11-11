@@ -517,6 +517,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         return (start, end)
     }
 
+    /// Serves the current version whatever `requestedVersion` names, and
+    /// never fails with `.versionNoLongerAvailable` (prompts/163, decision
+    /// 10): the header leaves requestedVersion nullable and has no strict
+    /// option here, and we hold only the current version. The item returned
+    /// is the one the bytes belong to (fetchConsistently).
     public func fetchContents(for itemIdentifier: NSFileProviderItemIdentifier,
                               version requestedVersion: NSFileProviderItemVersion?,
                               request: NSFileProviderRequest,
@@ -644,6 +649,21 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let (fetched, ffi) = try self.fetchConsistently(
                     "fetchPartialContents", session: session, identifier: itemIdentifier, resultURL: { $0.url }
                 ) { ffi -> PartialFetch in
+                    // .strictVersioning: "any other content version than the
+                    // requested one will be discarded. If the provider cannot
+                    // supply this version, it should fail with
+                    // NSFileProviderErrorVersionNoLongerAvailable" (prompts/163,
+                    // decision 9). We hold only the current version, so a
+                    // mismatch fails before reading. An edit during the read
+                    // makes fetchConsistently start over, and the next attempt
+                    // fails here. Without the flag (the first materialization
+                    // of a dataless file) the current version is served.
+                    if options.contains(.strictVersioning),
+                       self.makeItem(ffi, from: session).itemVersion.contentVersion != requestedVersion.contentVersion {
+                        extLog.info("fetchPartialContents item=\(itemIdentifier.rawValue, privacy: .public) strict version mismatch (have \(ffi.version, privacy: .public)); versionNoLongerAvailable")
+                        throw NSFileProviderError(.versionNoLongerAvailable)
+                    }
+
                     // Align the requested range outward, clamped to the file;
                     // a request at or past EOF becomes the last aligned block
                     // up to EOF. Mirrors Go's alignedRequest (session/partialrange.go),
@@ -698,9 +718,15 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.info("fetchPartialContents done item=\(ffi.name, privacy: .public) aligned=[\(start), \(end)) region=[\(reportedStart), \(reportedStart + reportedLength)) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
 
+                // .knownSparseRanges marks the whole file materialized; the
+                // header ignores it unless the range is [0, EOF], so it is set
+                // exactly then (prompts/163, decision 11).
+                let flags: NSFileProviderMaterializationFlags =
+                    reportedStart == 0 && reportedLength == ffi.size ? .knownSparseRanges : []
+
                 completionHandler(url, self.makeItem(ffi, from: session),
                                   NSRange(location: Int(reportedStart), length: Int(reportedLength)),
-                                  [], nil)
+                                  flags, nil)
             } catch {
                 let elapsedMs = Self.elapsedMs(since: reqStart)
                 extLog.error("fetchPartialContents failed item=\(itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs) error=\(error.localizedDescription, privacy: .public)")
