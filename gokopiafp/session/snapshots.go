@@ -15,10 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kopia/kopia/snapshot"
 	"github.com/pkg/errors"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 // neverIndexSentinelName/neverIndexSuffix: a synthetic, always-present,
@@ -77,6 +79,36 @@ func isNeverIndexSentinelID(id string) (parentID string, ok bool) {
 	}
 
 	return "", false
+}
+
+// neverIndexSentinelParentErr answers whether parentID still has a sentinel
+// (prompts/164 decision 20, 146 D1): only a live, non-package directory
+// named `.git`, the rule opDirEnumerate lists it by. nil means it does;
+// otherwise the response to give for the sentinel itself, `not-found` (the
+// sentinel is gone, so fileproviderd deletes its disk copy) or, for a store
+// that can't be read, `op-failed` (prompts/152).
+func (s *Session) neverIndexSentinelParentErr(parentID string) []byte {
+	sentinelID := neverIndexSentinelIDFor(parentID)
+
+	rec, err := s.st.Lookup(parentID)
+
+	switch {
+	case errors.Is(err, store.ErrUnknownItem):
+		return errResponse(CodeNotFound, "no item %q", sentinelID)
+	case err != nil:
+		log.Printf("[%s] lookup %q: %v; answering op-failed, not not-found", tag, parentID, err)
+		return errResponse(CodeOpFailed, "looking up %q: %v", parentID, err)
+	}
+
+	if rec.Tombstone || rec.Name != ".git" || rec.Type != string(snapshot.EntryTypeDirectory) || rec.PackageType != "" {
+		return errResponse(CodeNotFound, "no item %q", sentinelID)
+	}
+
+	if _, inside := s.packageRootOf(parentID); inside {
+		return errResponse(CodeNotFound, "no item %q", sentinelID)
+	}
+
+	return nil
 }
 
 // pollSnapshots re-lists the source's manifests, diffs against the last-known

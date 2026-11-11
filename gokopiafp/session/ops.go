@@ -638,7 +638,12 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 	if parentID, ok := isNeverIndexSentinelID(a.ItemID); ok {
 		// A live `.git` directory's synthetic `.metadata_never_index` child
 		// (prompts/053) — no store record, so intercept before the normal
-		// lookup below.
+		// lookup below. Only while that `.git` directory is live
+		// (prompts/164 decision 20).
+		if errRes := s.neverIndexSentinelParentErr(parentID); errRes != nil {
+			return errRes
+		}
+
 		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
 	}
 
@@ -1278,6 +1283,11 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		// most likely) touches its attributes. Not a genuine write, and not
 		// an AlreadyExists collision either, but "the store already
 		// reflects what was asked for" is exactly "duplicate"'s meaning.
+		// A sentinel whose `.git` is gone is not-found, as in item.get.
+		if errRes := s.neverIndexSentinelParentErr(parentID); errRes != nil {
+			return errRes
+		}
+
 		outcome = "duplicate"
 		return okResponse(map[string]any{"item": neverIndexSentinelItemFor(parentID)})
 	}
