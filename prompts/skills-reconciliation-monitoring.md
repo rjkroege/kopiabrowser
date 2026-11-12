@@ -91,8 +91,8 @@ grep itemNotFound dump.txt | grep -c '🛑'          # actively throttled/pendin
 ```
 Every benign episode this session (routine deletes, a CPU-pegging
 bulk-delete script, a 12k-entry photo-library enumeration spike) showed the
-`🛑` count pinned at 1 (one long-lived, slowly-backing-off known issue — see
-"Known permanent floor" below) while `expired` climbed into the hundreds.
+`🛑` count pinned at 1 (at the time, one long-lived, slowly-backing-off known
+issue, since fixed — see "Known permanent floor" below) while `expired` climbed into the hundreds.
 An actual storm would show `🛑` count climbing and *not* expiring.
 
 ## Storm vs. benign checklist
@@ -143,13 +143,18 @@ library with thousands of small sidecar files):
 
 ## Known permanent floor — don't expect 0
 
-A domain's reconciliation count has a structural floor above zero, not
-just transient churn: `.snapshots`'s materialization is currently broken on
-a fresh domain (permanent `itemNotFound(.snapshots)`, backs off but never
-resolves — see `prompts/054`), which alone accounted for ~60 permanently
-`⧗parentCreation`-blocked entries on a domain that had done nothing else
-yet. Establish a fresh per-domain baseline (dump twice, ~90s apart, right
-after domain creation) rather than assuming a "clean" domain reads 0.
+A domain's reconciliation count can sit above zero without a storm.
+Establish a fresh per-domain baseline (dump twice, ~90s apart, right after
+domain creation) rather than assuming a "clean" domain reads 0.
+
+The floor causes recorded here before are fixed (updated 2026-11-12):
+- `.snapshots` permanent `itemNotFound` (~60 `⧗parentCreation`-blocked
+  entries): `.snapshots` removed by `prompts/054` (8c00479d).
+- `<id>/.metadata_never_index` `update-item` itemNotFound, one per `.git`
+  directory: `opItemModify` now answers the sentinel (085, eb79ba28; loop
+  fix 119, e14ac0a9); sentinel only under a live `.git` (164 decision 20).
+  See `prompts/058`.
+So a lasting `🛑` entry on either of those is a regression, not the floor.
 
 ## Long-run watch pattern (multi-hour/day)
 
