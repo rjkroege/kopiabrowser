@@ -1,7 +1,7 @@
 ---
 id: 081
 title: "Make Spotlight indexing of KopiaBrowser domains performant — including reverse-engineering how iCloud Drive's own FileProvider extension handles it"
-status: backlog
+status: done
 priority: medium
 type: research
 created: 2026-09-04
@@ -275,3 +275,4 @@ implementation issue rather than doing it here.
 - Drained (2026-11-12, slow sampler every 10 min, build/idx081-run3-slow.log): flat 101,330 until 09:41, then 98,530 (09:51) → 86,530 (10:41), then 0 at 10:51 and still 0 at 11:12. Dump at 11:12: `enabled: yes`, `indexing: no`, `needs-indexing: no`, `errors: 0`, pending 0, total 101,899, `batch-indexed` 6,332. fileproviderd ~35–45% CPU throughout the tail. So ~100k small files took ~4 h 15 min from Download Now (06:35) to an empty queue, with no intervention, no errors and no stream reset.
 - The -2001 question is answered: `CSDonationProgressFailedIndexes` names only `~/Pictures/Photos Library.photoslibrary/database/search/Spotlight`, i.e. the system-wide donation-progress query fails on the Photos index, not on our domain. It did not stop our pending count from draining. (iCloud Drive's stuck 23,293 is its own `enabled: no` indexer.)
 - Reading: option (c) holds for this workload. The queue is large but self-draining and non-blocking; the slow tail is Spotlight's importer (`mds_stores`/`corespotlightd`), not fileproviderd or the extension. Not measured: the production-scale (millions of items) case and repo-content cost while "a" is mounted.
+- Resolution (2026-11-12, user): closed as option (c) — the queue is large but drains on its own and blocks nothing. The speculative "replace fileproviderd" idea is 175.
