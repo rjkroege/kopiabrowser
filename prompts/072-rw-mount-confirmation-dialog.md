@@ -5,8 +5,9 @@ status: backlog
 priority: medium
 type: feature
 created: 2026-08-31
-updated: 2026-08-31
+updated: 2026-11-12
 tags: [ui, snapshotpickerview, domainmodel, confirmation, data-safety]
+related: [173, 092]
 ---
 
 ## Goal
@@ -96,3 +97,9 @@ mounting actually does) and from
 repository-content drift). This issue is the first one in the tracker about
 a read-write mount's side effects on the *target source's own* snapshot/
 retention history, as opposed to KopiaBrowser's local bookkeeping.
+
+## Update 2026-11-12
+
+- Stays backlog, medium (user). The dialog is wanted regardless of the mount-alone commit: any small change (tag, autosave, stray drag) in a r/w mount of a source this Mac doesn't own adds a snapshot and advances kopia retention.
+- Mount-alone mechanism may be gone: the trash is now fileproviderd's container (answered empty, `fpdb.TrashID`), no `.Trash` record is created in the store, and `.DS_Store` never reaches the extension. 173 part 1 checks it live. Word the dialog after that: only claim "even without editing files" if 173 shows it still happens.
+- Code moved (092 picker rework): `readWriteBinding` is now `app/KopiaBrowser/SnapshotPickerView.swift:541`, the toggle at :461; the `:260-272` reference above is stale.
