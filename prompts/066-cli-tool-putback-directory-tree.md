@@ -1,7 +1,7 @@
 ---
 id: 066
 title: "CLI tool: put back a directory tree (no hydration) from a pinned domain into a read-write domain, without going through Finder/XPC at all"
-status: backlog
+status: done
 priority: low
 type: feature
 created: 2026-08-28
@@ -160,3 +160,4 @@ read-write session in one process.
 
 - Premise of the central open question changed: since 124 (4b076df5) every r/w session runs in one KopiaWriter process, which holds every r/w store, so a tree graft into a mounted domain could be a writer-side `Store.Graft` + one commit instead of option (a) or a per-domain XPC shim (124 "With the writer").
 - 124 C task 2 (an issue for writer-brokered grafts / "Copy into…") is not yet filed; no `gokopiafp/cmd` tree-put-back tool exists.
+- Resolution (2026-11-12, user): closed, obsolete and unnecessary. A directory Put Back already grafts the whole tree as one base-backed entry with no hydration (`Store.Graft`; `TestPutBackDirectoryIsLazy`, 062), so Finder Put Back covers the goal; the per-item walk design is worse, and the live-store question is moot since 124 (KopiaWriter holds every r/w store). A scripted front end, if ever wanted, is a new small issue (one directory put-back through the writer). Put Back UI under the writer: 173.
