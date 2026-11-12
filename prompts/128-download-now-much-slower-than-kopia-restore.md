@@ -5,7 +5,7 @@ status: open
 priority: high
 type: bug
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-12
 tags: [performance, download, fetchContents, writer, prefetch]
 related: [124, 129, 132]
 ---
@@ -125,3 +125,8 @@ per-byte overhead (the sequential 4 MB fill of the prefetch cache file, then the
   the VM download benchmark.
 - The prefetch cache is bounded by file count, not bytes
   (`prefetch.DefaultMaxFiles = 64`); found in 124 B4, not filed.
+
+## Update 2026-11-12
+
+- Side finding fixed: the prefetch cache is now byte-capped (132 done, `007f4c14`, `prefetch.DefaultMaxBytes` = 2 GiB), so a 13 GB Download Now no longer leaves 13 GB in `store/prefetch`; with the writer the clone is Go-side into the App Group (`28035bed`).
+- Core gap unchanged: none of the four measurements made; `prefetch.Cache.growTo` still a sequential 4 MB `growChunk` loop (only change: errors on a short read, `dea9d9af`).

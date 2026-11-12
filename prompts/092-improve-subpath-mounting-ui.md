@@ -5,7 +5,7 @@ status: backlog
 priority: low
 type: refactor
 created: 2026-09-16
-updated: 2026-09-18
+updated: 2026-11-12
 tags: [ui, domain-model, sub-path-mount]
 ---
 
@@ -232,6 +232,13 @@ behavior (mounting, disjointness rejection, removal-with-cleanup).
   copies, the domain's state directory), and what is not recoverable by
   re-mounting. Consider showing the count of pending (uncommitted) edits and
   naming the source/slice being unmounted.
+
+## Update 2026-11-12
+
+- Shipped in `7f9c95b2` (2026-09-19), in every build since: bordered destructive "Unmount" button with a confirmation dialog in `subpathDomainRow`, slice rows ordered under their source (`SnapshotPickerView.swift` `filteredSources` ordering), full-source toggle fix (`DomainModel.fullSourceReadWriteDomain`).
+- Confirmation dialog now offers "Loss Check and Unmount" / "Force Unmount" (116, `787908c5`); its wording is still the reassuring text the 2026-09-20 note asks to reword.
+- Disjointness rule narrowed by 125 (`355ba778`): only r/w slices are checked for overlap; r/o subdomains mount beside anything.
+- Still open: Finder-sidebar Unmount (no such action in `app/Provider/Info.plist`), claimed-dir hints while browsing, unlabeled `folder.badge.plus` trigger, breadcrumb, cancel, search, multi-slice without reopening.
 
 ---
 

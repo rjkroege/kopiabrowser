@@ -5,7 +5,7 @@ status: open
 priority: low
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-12
 tags: [fileprovider, enumeration, working-set, anchor]
 related: [080, 044, 054]
 ---
@@ -53,3 +53,9 @@ been fileproviderd's own anchor reset rather than ours.
   during the window still lands. Remove `faults.json` and
   `make vm-fixture` after.
 - The full runbook §10 list before merging.
+
+## Update 2026-11-12
+
+- Task 3 half done: fpstate flags the FP_item_jobs type 5 / bit 21 rows (65fc5145, `fpdb/backlog.go` `anchorExpiredCondition`, `AnchorExpired`); no enumerateChanges-rate detector yet.
+- Task 1 partly done: the "don't answer .syncAnchorExpired without a backoff" comment is at `DirectoryEnumerator.enumerateChanges` (7baaac4e), not yet at `WorkingSetEnumerator.enumerateChanges` or `Extension.mapError`. 147/150/160/162 all say never to answer it.
+- Guest re-run 2026-11-11 (runbook.md, 164 decision 18): ~2,700 empty `workingSet.enumerateItems` answers in 50 s under `anchorExpiredUntil`; all 24 items survived and fpstate was clean. The loop is still there but caused no damage. Task 2 is still open.

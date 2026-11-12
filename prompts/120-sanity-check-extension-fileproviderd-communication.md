@@ -1,11 +1,11 @@
 ---
 id: 120
 title: "Sanity-check every fileproviderd↔extension interaction: inventory each payload, then prove we never hand fileproviderd inconsistent answers"
-status: in-progress
+status: done
 priority: high
 type: research
 created: 2026-11-03
-updated: 2026-11-09
+updated: 2026-11-12
 tags: [fileprovider, consistency, invariants, enumeration, working-set, sync-anchor, item-version, testing, debugexercise, audit]
 ---
 
@@ -1040,3 +1040,21 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
   **Pending:** `actionaudit` for the write-path changes.
 - Candidate 2 (change feed lost on appex recycle): **mostly fixed for r/w**
   by the writer move; residual cases in the drift check, owned by 147.
+
+## Update 2026-11-12
+
+- Status → done. Acceptance met: inventory drift-checked (11-09); every
+  candidate confirmed+filed or refuted (Findings, 121); the four required
+  decisions recorded in 164 (journal → 162; `local:N` → decision 13 no;
+  `stillPendingFields` → 5; `.mayAlreadyExist` → 6); Z run on
+  debugexercise done 2026-11-10 with every MISMATCH filed (158, 159,
+  xattr → decision 22), all fixed; final fp120 on the guest 0 MISMATCH;
+  the "Pending: actionaudit" above was done in 164 step 0.
+- Remaining work, tracked: 152, 154 (review, live check); 162 (review,
+  host day, then the journal decision); 144 (open,
+  `.syncAnchorExpired` loop); 167, 168 (backlog).
+- Not done, not filed: sub-prompt M (optional; property tests in
+  `enumerate_property_test.go` cover part of it); a host fp120 rerun on
+  the fixed build. Known I6 break "no-read file reported readable" is in
+  148's table but not in design.md Q5.
+- The user's `/a` cleanup (164 decision 26) is unverified here.

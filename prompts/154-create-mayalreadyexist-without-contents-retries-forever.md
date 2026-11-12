@@ -5,7 +5,7 @@ status: review
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-10
+updated: 2026-11-12
 tags: [fileprovider, createItem, mayAlreadyExist, error-mapping, 120]
 ---
 
@@ -113,3 +113,8 @@ Tests (red at 98589295, green at ccd8014e):
 
 - None found. (actionaudit can't see metadata-only changes, noted in 143;
   group B saw the same for rebases.)
+
+## Update 2026-11-12
+
+- After these Findings, 24322756 (2026-11-11) changed `reimportMatch`'s mtime test (ops.go) to "less than 1 s apart" instead of "same truncated second", after a flaky guest test; the 164 final gate passed with it. In host Release c28b6ef0 (dd4e66ec).
+- Live check left (user): only a real reimport (after a stream reset or a domain re-add over existing state) tests this. Check the log for a `createItem start ... mayAlreadyExist=true` line (logged at .info) with no endless retry, then mark it done.

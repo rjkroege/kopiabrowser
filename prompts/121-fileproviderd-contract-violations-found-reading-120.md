@@ -1,11 +1,11 @@
 ---
 id: 121
 title: "Fix the fileproviderd contract violations found while writing 120: unknown-item delete retries forever, lost change feed, ignored container signals, unstored fields answered as accepted, and more"
-status: backlog
+status: done
 priority: high
 type: bug
 created: 2026-11-03
-updated: 2026-11-09
+updated: 2026-11-12
 tags: [fileprovider, contract, error-mapping, working-set, sync-anchor, item-version, modifyItem, deleteItem]
 ---
 
@@ -171,3 +171,19 @@ non-bugs get a one-line refutation with the evidence.
 - 2: mostly fixed by the writer move; residual windows W1-W4 in 147, the
   graceful-exit case filed as [[156-invalidate-closes-writer-session]];
   stage 1 is [[160-persist-pending-working-set-changes-on-close]], batching is [[161-page-working-set-feed-by-suggested-batch-size]], W2/W3 measurement (journal decision after it) is [[162-measure-working-set-loss-windows-w2-w3]].
+
+## Update 2026-11-12
+
+- Status → done. Every item has a result; the remaining work is tracked
+  in named issues.
+- 1: 148 (4998f974). 2: writer move + 156/160 (stage 1, group A a2e8704d)
+  + 161 (paging, 3142e79f); journal (stage 2) decided from 162's numbers
+  (162 review). 3: 147 (9e2391c5, 44d03433). 4: 147 (70489009). 5: 143 +
+  164 decision 5 (group F 31803d01): mtime stored alone,
+  `stillPendingFields` always empty; unstored fields documented in
+  design.md §5.2. 6: 050 (76ad85de). 7: refuted (146). 8: 146 (b2083d92).
+  9: 135. 10: 148 (4998f974). 11: 164 decisions 6 (`.mayAlreadyExist`
+  matching) and 8 (stale delete → `.deletionRejected`), group F
+  31803d01; modify stays LWW (Q8); live reimport check pending in 154
+  (review). 12: 146 (fca0588b).
+- Unfixed and untracked: none.

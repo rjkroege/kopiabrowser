@@ -5,7 +5,7 @@ status: open
 priority: medium
 type: bug
 created: 2026-10-15
-updated: 2026-10-15
+updated: 2026-11-12
 tags: [actionaudit, logging, keychain, verification, tooling]
 ---
 
@@ -69,3 +69,8 @@ the mount and the snapshot.
 - prompts/097 — CLI for what is mounted where.
 - runbook.md §9 — actionaudit mandatory-use policy.
 - `gokopiafp/cmd/actionaudit`.
+
+## Update 2026-11-12
+
+- Since 124 (`4b076df5`) r/w sessions run in KopiaWriter, whose Go log is `writer-stderr.log` (`Shared.writerLogPath`) and is also silenced in release (`app/Writer/main.swift`, `setLoggingEnabled(false)`). Item 1 now covers both processes, and `actionaudit -log` must read the writer log for r/w domains.
+- Item 2 unchanged: `actionaudit` still requires `-config` (`cmd/actionaudit/main.go`). Partial log-free alternatives exist for release builds: `fpstate` (145), `fpaudit` (151).

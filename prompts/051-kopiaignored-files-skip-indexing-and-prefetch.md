@@ -5,7 +5,7 @@ status: backlog
 priority: low
 type: research
 created: 2026-08-17
-updated: 2026-08-17
+updated: 2026-11-12
 tags: [kopiaignore, prefetch, spotlight, performance]
 ---
 
@@ -69,3 +69,8 @@ Spotlight's separate indexing pass over already-enumerated items)?
 Deliberately scoped low-priority/research — this is a "make sure we're not
 doing pointless extra work" cleanup, not a correctness bug like 011 or a
 measured cost like 050.
+
+## Update 2026-11-12
+
+- Third Task bullet (050's prefetch seeding must skip kopiaignore'd records) is moot: 050 closed 2026-11-07 via the persisted content version (76ad85de); seeding (`prefetch.Cache.Adopt`) was never built.
+- Spotlight/enumeration half unchanged and unverified; the broader Spotlight lead is 081 (backlog).

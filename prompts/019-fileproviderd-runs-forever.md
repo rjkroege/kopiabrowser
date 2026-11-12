@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: bug
 created: 2026-08-05
-updated: 2026-08-25
+updated: 2026-11-12
 tags: [fileproviderd, reconciliation, investigation]
 ---
 
@@ -131,3 +131,9 @@ larger domain + same per-item cost" alone explains a 7-day (vs 11-hour) tail,
 or whether something is actively preventing convergence the way it did in
 the 2026-08-05 incident above. `nettop` correlation (Q3's suggested next
 step) still not done.
+
+## Update 2026-11-12
+
+- Q3 answered by 006's close-out (2026-09-14): `stats lock` p50 0µs vs `stats dispatch` `item.get` gaps up to ~17 min — the slow tail is fileproviderd's own pacing, not our store or the network.
+- Q4 confirmed as a real risk: a plain `make app` while Provider ran caused `stream reset: yes` (~380K entries) on 2026-08-15 (045 Notes); guarded by the kopiabrowser-deployment skill since.
+- 080 (done) found a ~2.86M-item `FPSpotlightIndexer` queue on production; that Spotlight lead lives in 081 (backlog). Q1 still unknown.

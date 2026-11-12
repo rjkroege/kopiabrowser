@@ -5,7 +5,7 @@ status: backlog
 priority: low
 type: feature
 created: 2026-08-28
-updated: 2026-08-28
+updated: 2026-11-12
 tags: [putback, cli, tooling, bulk, no-hydration]
 ---
 
@@ -155,3 +155,8 @@ read-write session in one process.
 - No live testing implications for this issue by itself — a CLI tool
   against the P0 test repo fixture, not the production repository, the
   same way every other `gokopiafp/cmd/*` tool is developed and tested.
+
+## Update 2026-11-12
+
+- Premise of the central open question changed: since 124 (4b076df5) every r/w session runs in one KopiaWriter process, which holds every r/w store, so a tree graft into a mounted domain could be a writer-side `Store.Graft` + one commit instead of option (a) or a per-domain XPC shim (124 "With the writer").
+- 124 C task 2 (an issue for writer-brokered grafts / "Copy into…") is not yet filed; no `gokopiafp/cmd` tree-put-back tool exists.

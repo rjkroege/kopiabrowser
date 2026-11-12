@@ -5,7 +5,7 @@ status: review
 priority: high
 type: bug
 created: 2026-11-09
-updated: 2026-11-10
+updated: 2026-11-12
 tags: [fileprovider, not-found, session-close, writer, invariants, 120]
 ---
 
@@ -146,3 +146,8 @@ flight at the close instant; the Go tests cover it).
   reads `prev` outside `Manager.mu` and isn't counted in flight, so an open
   adopting a session that `closeDomain` is closing returns a handle that is
   already gone (next request: `bad-handle`). Only during domain removal.
+
+## Update 2026-11-12
+
+- Unchanged in code since the merge (d40759fd). No later commit touches `inflight`/`lookupLive`/`ErrClosed`. It is in the host Release c28b6ef0, deployed 2026-11-11 (dd4e66ec), so a host check is now possible.
+- Live check left (user): after normal use plus one domain unmount or remove on the host, grep the writer log for `answering op-failed, not not-found` / `still has requests running`, and confirm no local copy vanished. Then mark it done.

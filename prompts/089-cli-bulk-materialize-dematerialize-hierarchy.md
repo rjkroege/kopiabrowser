@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: feature
 created: 2026-09-11
-updated: 2026-09-11
+updated: 2026-11-12
 tags: [fileprovider, eviction, materialization, tooling, cli]
 ---
 
@@ -144,3 +144,8 @@ Prompted directly by two live findings this session:
   eviction-capability work this session's `contentPolicy` reading builds
   on) and [[079-survey-bulk-materialization-performance-levers]] (bulk
   *materialize* request-volume concerns apply symmetrically here).
+
+## Update 2026-11-12
+
+- De-materialize half partly covered: 076 (done 2026-09-14) ships the Finder action `org.liqui.kopiabrowser.action.EvictHierarchy` plus the reusable Go op `hierarchy.evictable` (`gokopiafp/session/hierarchy_evict_test.go`). Still no CLI; materialize direction untouched.
+- The "needs a FileProvider-client-entitled Swift helper" question looks answered: an unentitled `swift` script calling `FileManager.evictUbiquitousItem` evicts mount files (`tools/fp120-scenario.sh` `evict()`, `tools/vm/readbench/main.swift`).

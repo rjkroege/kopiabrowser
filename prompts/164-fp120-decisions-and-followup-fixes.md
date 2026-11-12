@@ -1,11 +1,11 @@
 ---
 id: 164
 title: "120 follow-up: every decision the user has to make (with recommendations), the follow-up issues 152-163, and how to fix them with worktree sub-agents"
-status: backlog
+status: done
 priority: high
 type: research
 created: 2026-11-10
-updated: 2026-11-10
+updated: 2026-11-12
 tags: [fileprovider, 120, decisions, coordination, worktrees, vm]
 ---
 
@@ -534,3 +534,18 @@ by the end of the day. The full proposals are in
 - Header text quoted from MacOSX 27.2 SDK `NSFileProviderReplicatedExtension.h`
   (`NSFileProviderCreateItemMayAlreadyExist`, `deleteItem` error cases,
   `modifyItem` filename collision).
+
+## Update 2026-11-12
+
+- Status → done. All 26 decisions are carried out or closed (19 reversed by
+  the user, 13 no, 26 is the user's own task); every group merged; final
+  §10 gate passed on main (see Progress). 166 and 169 merged c28b6ef0.
+- Issue states (frontmatter): 153, 155–161, 163, 143, 165, 166, 169 done;
+  152, 154 review (live check); 162 review (host day running); 167, 168
+  backlog.
+- Loose ends not filed as issues (user's calls, recorded here and in the
+  issues named): G's per-page `rebaseToLatest` cost (161 Findings); the
+  "Show Versions" action (163 recommendation); `supportsSyncingTrash =
+  false` untried, branch `j2-decision-19-trash` kept; decision 26 cleanup
+  in `/a` (not checked whether done); guest `~/Deploy/versionprobe`.
+- `.claude/worktrees/` is empty.
