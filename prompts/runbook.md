@@ -873,15 +873,36 @@ BACKING MISSING: …                                        # Swift side (catego
 log stream --predicate 'subsystem BEGINSWITH "com.apple.FileProvider"'
 
 # domain and item state as the system sees it
-fileproviderctl dump
-fileproviderctl enumerate <itemIdentifier>     # force an enumeration
-fileproviderctl materialize <path>             # force a download
-fileproviderctl evaluate                        # sync-status evaluation
+fileproviderctl dump [-l] [<domain>]
+fileproviderctl evaluate <item>                 # Finder actions and decorations on an item
 ```
+
+`fileproviderctl` (macOS 27) has no `materialize` or `enumerate` command
+(checked 2026-11-12; run it bare for the list). To download a tree use
+`materialize` below.
 
 `fileproviderctl` is preinstalled on macOS. `dump` output is the first stop
 when Finder shows stale state: it prints per-domain sync anchors, pending
 items, and error queues.
+
+### Downloading a whole tree before a container uses it (prompts/089)
+
+A Linux container reading the mount over virtiofs cannot trigger
+materialization: dataless files fail inside it. Download the tree first:
+
+```sh
+cd gokopiafp && go build -o ~/bin/materialize ./cmd/materialize
+materialize -n ~/Library/CloudStorage/KopiaBrowser-<name>/<dir>   # count only, reads nothing
+materialize ~/Library/CloudStorage/KopiaBrowser-<name>/<dir>      # read every dataless file to EOF
+```
+
+It skips files that are already present (no `SF_DATALESS` in `st_flags`), so
+a rerun is cheap and is the check before starting the container: it should
+report `dataless 0`. `-j N` sets concurrent reads (default 32; fileproviderd
+fetches 8 at a time). Exit 1 on any failure or file still dataless after its
+read. It walks the whole tree with readdir, so every directory under the
+path gets enumerated: point it at the subtree the container needs, not the
+domain root.
 
 ### Hard links inside the mount (prompts/116)
 

@@ -1,7 +1,7 @@
 ---
 id: 089
 title: "CLI to eagerly materialize or de-materialize (evict) an entire directory hierarchy on demand"
-status: backlog
+status: done
 priority: medium
 type: feature
 created: 2026-09-11
@@ -176,3 +176,6 @@ Not 64 GB. 132 (done 2026-11-08) added a byte cap of min(2 GiB, max(2 x window, 
 - Materialized files can be evicted later under disk pressure; the container then fails mid-run. macOS 15+ `NSFileProviderContentPolicy` (`.downloadEagerlyAndKeepDownloaded`, Finder's "Keep Downloaded") on the subtree would keep it present. Needs the extension to report a per-item content policy; a separate issue if wanted.
 - Fastest for a fixed read-only dataset: `kopia snapshot restore` to a plain local directory and share that over virtiofs. Loses live sync and the r/w top.
 - Measure on the guest: Finder Download Now vs. the tool at `-j` 8/32/128 on a `making`-sized tree, cold and half-present. Record files/s and time to first fetch.
+- Built (2026-11-12, branch exp-089): `gokopiafp/cmd/materialize` per the revised proposal (`-j`, `-n`, `-v`; whole-file reads; `SF_DATALESS` skip and post-read check). Unit tests with a fake dataless predicate (`go test -race ./cmd/materialize`). Runbook "Downloading a whole tree before a container uses it". Not yet run against a mount.
+- 2026-11-12 (user): `fileproviderctl materialize` does not exist on macOS 27 (the runbook line was wrong; corrected). No built-in alternative to compare.
+- Resolution (2026-11-12, user): done. `materialize` works for the user. Merged to main. The §10 VM gate was not run: the branch adds only a standalone Go command and docs, nothing the app, extension or writer builds.
