@@ -1,7 +1,7 @@
 ---
 id: 019
 title: "fileproviderd reconciliation on KopiaBrowser-verify isn't converging"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-08-05
@@ -137,3 +137,4 @@ step) still not done.
 - Q3 answered by 006's close-out (2026-09-14): `stats lock` p50 0µs vs `stats dispatch` `item.get` gaps up to ~17 min — the slow tail is fileproviderd's own pacing, not our store or the network.
 - Q4 confirmed as a real risk: a plain `make app` while Provider ran caused `stream reset: yes` (~380K entries) on 2026-08-15 (045 Notes); guarded by the kopiabrowser-deployment skill since.
 - 080 (done) found a ~2.86M-item `FPSpotlightIndexer` queue on production; that Spotlight lead lives in 081 (backlog). Q1 still unknown.
+- Resolution (2026-11-12, user): done. Q1 closed as unrecoverable (August logs and the verify domain are gone; likeliest cause is Q4's rebuild-while-running); Q2–Q4 answered above. No more work; a future non-converging storm gets a new issue.
