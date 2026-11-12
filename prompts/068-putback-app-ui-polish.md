@@ -90,3 +90,4 @@ implementation, for the user to prioritize/cut down, not a committed spec:
 ## Update 2026-11-12
 
 - Blocked on 173 (user): Put Back is currently not working correctly (user's experiment, 2026-11-12). UI polish stays open; revisit the punch list once 173 has Put Back working again. Suggested keep-list then: back button, source → destination summary, "more from the same source".
+- User's experiment (2026-11-12): Put Back did put back the selected file, but in an unexpected location in the destination domain. Diagnosis and fix belong to 173.

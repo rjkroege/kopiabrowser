@@ -35,3 +35,4 @@ On the guest (KopiaTest):
 ## Update 2026-11-12
 
 - User reports Put Back is currently not working correctly (experiment on the host, 2026-11-12; symptoms not yet recorded). Part 2 is now a bug to diagnose and fix, not a re-check. 068 (UI polish) is blocked on it. Priority raised to high.
+- Symptom (user, 2026-11-12): Put Back grafted the selected file, but at an unexpected location in the destination. Suspects: the pathing choice (063's Share-Extension flow grafts at the destination root; same-source Put Back recreates the original path via `tipDirForPath`), or a wrong parent resolved through the writer. Need the expected vs actual path and the writer log lines for the accept.
