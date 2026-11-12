@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: research
 created: 2026-09-04
-updated: 2026-09-04
+updated: 2026-11-12
 tags: [spotlight, fileproviderd, indexing, performance, icloud-drive, research]
 ---
 
@@ -259,3 +259,9 @@ implementation issue rather than doing it here.
   observation/comparison, not code reading. Manage expectations
   accordingly — this may conclude "no lever found, iCloud Drive just
   doesn't face this workload" rather than a fix.
+
+## Update 2026-11-12
+
+- Baseline (`fileproviderctl dump -l`, 06:33): production "a" is not mounted, so the 2.86M queue no longer exists. Mounted: `debugexercise` (indexer enabled, pending 0, total 8) and `making` (pending 0, total 58); both `indexing: no`, `stream reset: no`.
+- iCloud Drive's FileProvider indexer on this Mac: `enabled: no`, pending 23293 (10242 updates, 13051 deletions), donation progress failing (CSSearchQueryErrorDomain -2001). So iCloud Drive is not a model of a draining FP Spotlight queue here (Task 1, partly).
+- Next (user): bulk-materialize many small files in a mounted domain, then re-dump at intervals and record pending/total-indexable and drain rate.
