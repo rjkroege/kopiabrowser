@@ -32,6 +32,7 @@ count.out
 /gokopiafp/actionaudit
 /gokopiafp/childaudit
 /gokopiafp/kvdump
+/gokopiafp/materialize
 /gokopiafp/backlogserver
 
 # make release output: dist/ = archive + export intermediates, releases/ = the .dmg files
