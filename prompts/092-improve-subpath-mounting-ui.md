@@ -239,6 +239,7 @@ behavior (mounting, disjointness rejection, removal-with-cleanup).
 - Confirmation dialog now offers "Loss Check and Unmount" / "Force Unmount" (116, `787908c5`); its wording is still the reassuring text the 2026-09-20 note asks to reword.
 - Disjointness rule narrowed by 125 (`355ba778`): only r/w slices are checked for overlap; r/o subdomains mount beside anything.
 - Still open: Finder-sidebar Unmount (no such action in `app/Provider/Info.plist`), claimed-dir hints while browsing, unlabeled `folder.badge.plus` trigger, breadcrumb, cancel, search, multi-slice without reopening.
+- Resolution (2026-11-12, user): stays backlog, low. The general issue exists, but UI polish can be a large effort and waits until the fundamentals work.
 
 ---
 
