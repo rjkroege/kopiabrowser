@@ -241,3 +241,5 @@ enumerateChanges failures. Light use: 0 of 47 only bounds W2 below ~6%. The
 user expects usage to grow, so 162 stays open: collect the 24 h window
 (step 5, saved to build/feedloss/), then repeat the collection over a
 heavier-use period before deciding.
+
+**Collected 2026-11-12 08:09** (build/feedloss/host-day.{ndjson,txt,json}): W2 0 of 31 non-empty replies (333 IDs); W3 n/a; 0 crash losses, 0 unfinished, 0 gaps. **The data is incomplete:** at 05:08 the same window had 47 replies starting 08:00:17; by 08:09 the window starts 08:57 with 31. The `workingSet.`/`FEED` lines are `.info` and were purged early under a ~100k-item bulk download's log volume (081/128 test). A longer or busier measurement needs these lines at a persisted level (`.default`/notice) or in the Go log file, else heavy use (exactly the case of interest) erases its own evidence. Proposed next: raise those lines to `.default`, then measure over a heavier-use period.

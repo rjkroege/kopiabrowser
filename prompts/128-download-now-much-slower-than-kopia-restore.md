@@ -130,3 +130,8 @@ per-byte overhead (the sequential 4 MB fill of the prefetch cache file, then the
 
 - Side finding fixed: the prefetch cache is now byte-capped (132 done, `007f4c14`, `prefetch.DefaultMaxBytes` = 2 GiB), so a 13 GB Download Now no longer leaves 13 GB in `store/prefetch`; with the writer the clone is Go-side into the App Group (`28035bed`).
 - Core gap unchanged: none of the four measurements made; `prefetch.Cache.growTo` still a sequential 4 MB `growChunk` loop (only change: errors on a short read, `dea9d9af`).
+
+## Update 2026-11-12
+
+- Bulk Download Now on `making` (~100k items selected, mostly small files; see 081's 2026-11-12 update): ~3 min with no fetches while fileproviderd registered the selection; then ~2.5 fetches/s (760 in 5 min at 08:05). Our handler: avg 234 ms, max 1.3 s, `queue_wait_ms` 0. fileproviderd's `fetchContentJobs` was 🛑 8/8 (all slots busy), so each slot holds an item ~3.2 s of which ~0.23 s is in our handler: most of the time per file is outside the extension (fileproviderd ingest + `⧗setEvictionUrgency` bookkeeping + Spotlight queuing in the same daemon, 100–180% CPU). 55,623 items still `⧗materialized` at 08:07.
+- Points the fix away from our fetch path for many small files; the 13 GB/102 s case (large files) still needs its own measurement.

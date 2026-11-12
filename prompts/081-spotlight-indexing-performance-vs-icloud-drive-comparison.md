@@ -265,3 +265,7 @@ implementation issue rather than doing it here.
 - Baseline (`fileproviderctl dump -l`, 06:33): production "a" is not mounted, so the 2.86M queue no longer exists. Mounted: `debugexercise` (indexer enabled, pending 0, total 8) and `making` (pending 0, total 58); both `indexing: no`, `stream reset: no`.
 - iCloud Drive's FileProvider indexer on this Mac: `enabled: no`, pending 23293 (10242 updates, 13051 deletions), donation progress failing (CSSearchQueryErrorDomain -2001). So iCloud Drive is not a model of a draining FP Spotlight queue here (Task 1, partly).
 - Next (user): bulk-materialize many small files in a mounted domain, then re-dump at intervals and record pending/total-indexable and drain rate.
+- Bulk Download Now test (user, 2026-11-12 06:35 on `making`; samples every ~2 min, build/idx081-run1.log):
+  - Items known to fileproviderd: 1,925 → 101,901 by 07:16 (registration of the selection, ~35 min). Spotlight `pending-indexable` rose with it, peak 68,295 at 07:16, then drained to 20,299 by 08:07 (~85/s in the last stretch; `indexing: no` briefly at 07:58–08:00).
+  - fileproviderd 100–180% CPU throughout. No stream reset, no item errors; the only 🛑 is fileproviderd's own `fetchContentJobs 8/8` (download slots full). Downloads continued the whole time: the queue does not block other work, it shares one busy daemon.
+  - Reading so far: a large queue builds and drains on its own (supports option (c)); final drain time to be added.
