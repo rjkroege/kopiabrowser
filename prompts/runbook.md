@@ -873,11 +873,13 @@ BACKING MISSING: …                                        # Swift side (catego
 log stream --predicate 'subsystem BEGINSWITH "com.apple.FileProvider"'
 
 # domain and item state as the system sees it
-fileproviderctl dump
-fileproviderctl enumerate <itemIdentifier>     # force an enumeration
-fileproviderctl materialize <path>             # force a download
-fileproviderctl evaluate                        # sync-status evaluation
+fileproviderctl dump [-l] [<domain>]
+fileproviderctl evaluate <item>                 # Finder actions and decorations on an item
 ```
+
+`fileproviderctl` (macOS 27) has no `materialize` or `enumerate` command
+(checked 2026-11-12; run it bare for the list). To download a tree use
+`materialize` below.
 
 `fileproviderctl` is preinstalled on macOS. `dump` output is the first stop
 when Finder shows stale state: it prints per-domain sync anchors, pending
