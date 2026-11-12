@@ -151,24 +151,28 @@ Prompted directly by two live findings this session:
 - The "needs a FileProvider-client-entitled Swift helper" question looks answered: an unentitled `swift` script calling `FileManager.evictUbiquitousItem` evicts mount files (`tools/fp120-scenario.sh` `evict()`, `tools/vm/readbench/main.swift`).
 - Rescoped (2026-11-12, user): the eviction half is unnecessary (Finder action from 076 is enough); drop it. The materialize half has a concrete need: a Linux container cannot read dataless files mounted into it over virtiofs (presumably a macOS bug: the virtio path does not trigger FileProvider materialization). So a script-invokable tool must materialize a tree before the container uses it.
 
-### Proposal (2026-11-12)
+### Proposal (2026-11-12, revised same day per user)
 
-`gokopiafp/cmd/materialize` (name TBD): `materialize [-whole | -bytes N] [-j N] [-v] <dir>...`
+Use: fetch a tree I forgot to download before starting the container. Run it
+just before the container; it does nothing for files already present.
+
+`gokopiafp/cmd/materialize` (name TBD): `materialize [-j N] [-n] [-v] <dir>...`
 
 - Walk with `os.ReadDir` (the readdir forces each directory's enumeration, which is intended here). Skip symlinks; treat a package as a directory (its files are ordinary files on the mount).
-- Each file: open, read the first N bytes (`-bytes`, default 1024) or to EOF (`-whole`), discard, close. Report counts, bytes, failures, wall time; exit non-zero on any failure.
-- **Bounded worker pool, not a goroutine per file.** A read on a dataless file blocks in the kernel while fileproviderd fetches, so each in-flight read holds an OS thread. Go aborts the process past 10,000 threads (`debug.SetMaxThreads`), and a 100k-file tree would get there. fileproviderd serves only 8 fetches at a time (`fetchContentJobs 8/8`, 128), so `-j` default 32 is enough to keep its slots full; measure 8/32/128.
-- **The virtiofs case needs `-whole` mode.** The extension implements `NSFileProviderPartialContentFetching` (149). If fileproviderd answers a 1 kB read with a range fetch, the rest of the file stays dataless and the container still fails. The host log showed no `fetchPartialContents` calls in 14 days (149), so a small read probably materializes the whole file anyway. Check on the guest with a large file: read 1 kB, then `ls -lO` (`dataless` flag) and `du`. If the flag clears, `-bytes` is the cheap default; if not, `-whole`.
-- Done check: `-verify` walks again and reports any file still flagged `SF_DATALESS` (stat flags), without reading it. This is the right gate before starting the container.
+- For each regular file, `lstat` first. If `st_flags` lacks `SF_DATALESS` the file is already materialized: skip it, no open, no read. Otherwise read the whole file to EOF and discard it. No partial-read mode.
+- `-n`: report only (count and bytes of dataless files), no reads. Running the tool a second time, or with `-n`, is the done check before starting the container: it should find 0 dataless files.
+- Report files skipped, files read, bytes, failures, wall time; exit non-zero on any failure or any file still dataless after its read.
+- **Bounded worker pool, not a goroutine per file.** A read on a dataless file blocks in the kernel while fileproviderd fetches, so each in-flight read holds an OS thread. Go aborts the process past 10,000 threads (`debug.SetMaxThreads`), and a 100k-file tree would get there. fileproviderd serves only 8 fetches at a time (`fetchContentJobs 8/8`, 128), so `-j` default 32 keeps its slots full; measure 8/32/128. The walk itself stays sequential and feeds the pool, so skipped files cost one `lstat` each.
+- Whole-file reads matter for virtiofs: the extension implements `NSFileProviderPartialContentFetching` (149), and a partly fetched file would still fail in the container. Reading to EOF leaves the file fully materialized; the post-read `SF_DATALESS` check confirms it.
 
 ### Prefetch cache (answer to "64 GB?")
 
-Not 64 GB. 132 (done 2026-11-08) added a byte cap of min(2 GiB, max(2 x window, 10% of free + cached)) and kept the 64-file count cap (`prefetch/cache.go`, `session.go:985`). It does not limit this tool: it is the extension's staging cache for repository reads; materialized files live in fileproviderd's domain storage. It would only matter for a design that stages a whole tree in the extension ahead of fileproviderd.
+Not 64 GB. 132 (done 2026-11-08) added a byte cap of min(2 GiB, max(2 x window, 10% of free + cached)) and kept the 64-file count cap (`prefetch/cache.go`, `session.go:985`). It does not limit this tool: it is the extension's staging cache for repository reads; materialized files live in fileproviderd's domain storage.
 
-### Better ways / speed vs. Finder
+### Other ways, and speed vs. Finder
 
-- Finder's Download Now (081/128 test, ~100k small files): ~35 min registering the selection before steady downloads, then ~2.5 files/s with fileproviderd's 8 slots full and our handler at 234 ms average. Direct reads skip the registration step. Whether they also go through the same 8-slot pool is unknown; measure. If they do, the tool beats Finder on start-up and on scripting, but not on steady-state rate. The ceiling is fileproviderd (175).
-- `FileManager.startDownloadingUbiquitousItem(at:)` is what Download Now uses: async, no blocked thread per file, same fileproviderd queue. Not faster; worth comparing only if the Go pool has problems.
-- Materialized files can be evicted later under disk pressure, and the container would then fail mid-run. macOS 15+ `NSFileProviderContentPolicy` (`.downloadEagerlyAndKeepDownloaded`, Finder's "Keep Downloaded") on the subtree would make fileproviderd fetch it and keep it. That needs the extension to report a per-item content policy. Probably the better long-term answer for a container working directory; a separate issue if wanted.
-- Fastest for read-only snapshot content: skip FileProvider and restore the snapshot path to a plain local directory (`kopia snapshot restore`, parallel, no fileproviderd), then share that directory over virtiofs. Loses live sync and the r/w top, so it suits a fixed dataset, not a working tree.
-- Measure on the guest against `making`-sized trees: Finder Download Now vs. the tool at `-j` 8/32/128, both modes. Record files/s and time to the first fetch.
+- Finder's Download Now (081/128 test, ~100k small files): ~35 min registering the selection before steady downloads, then ~2.5 files/s with fileproviderd's 8 slots full and our handler at 234 ms average. Direct reads skip the registration step and skip present files at `lstat` cost. Whether reads share the same 8-slot pool is unknown; measure. If they do, the tool wins on start-up and on mostly-present trees, not on steady-state rate. The ceiling is fileproviderd (175).
+- `FileManager.startDownloadingUbiquitousItem(at:)` is what Download Now uses: same fileproviderd queue, not faster.
+- Materialized files can be evicted later under disk pressure; the container then fails mid-run. macOS 15+ `NSFileProviderContentPolicy` (`.downloadEagerlyAndKeepDownloaded`, Finder's "Keep Downloaded") on the subtree would keep it present. Needs the extension to report a per-item content policy; a separate issue if wanted.
+- Fastest for a fixed read-only dataset: `kopia snapshot restore` to a plain local directory and share that over virtiofs. Loses live sync and the r/w top.
+- Measure on the guest: Finder Download Now vs. the tool at `-j` 8/32/128 on a `making`-sized tree, cold and half-present. Record files/s and time to first fetch.
