@@ -1,11 +1,11 @@
 ---
 id: 027
 title: "stats.get real aggregation (Go-side test introspection)"
-status: backlog
+status: done
 priority: low
 type: feature
 created: 2026-07-30
-updated: 2026-08-12
+updated: 2026-11-12
 tags: [stats, testing, go]
 ---
 
@@ -50,3 +50,7 @@ No other Go addition was identified as necessary by the
 in that proposal is either pure Swift logic or drives existing,
 already-implemented `kfp_call` ops against the existing P0 fixture. This is
 its own commit, not gating anything in that issue.
+
+## Update 2026-11-12
+
+- Resolution (user): closed, not needed. Go tests already assert fetch counts/bytes in-process via `stats/statstest` (createsnapshot, session dispatch/putback/reparent tests). Nothing calls `stats.get` (placeholder at `session/session.go:693`); a Swift path would cover only Provider-side r/o sessions now that r/w runs in KopiaWriter (and 129 may remove Go from the appex). An in-app stats view, if ever wanted, is a new feature issue.
