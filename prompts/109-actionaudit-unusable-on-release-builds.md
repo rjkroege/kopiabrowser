@@ -1,7 +1,7 @@
 ---
 id: 109
 title: "actionaudit cannot audit a release build: no Go log, no repository config"
-status: open
+status: superseded
 priority: medium
 type: bug
 created: 2026-10-15
@@ -74,3 +74,4 @@ the mount and the snapshot.
 
 - Since 124 (`4b076df5`) r/w sessions run in KopiaWriter, whose Go log is `writer-stderr.log` (`Shared.writerLogPath`) and is also silenced in release (`app/Writer/main.swift`, `setLoggingEnabled(false)`). Item 1 now covers both processes, and `actionaudit -log` must read the writer log for r/w domains.
 - Item 2 unchanged: `actionaudit` still requires `-config` (`cmd/actionaudit/main.go`). Partial log-free alternatives exist for release builds: `fpstate` (145), `fpaudit` (151).
+- Resolution (2026-11-12, user): superseded. The end-to-end VM tests (`make vm-e2e`, 141, in the §10 gate) cover the goal: write-path changes are checked against real snapshots on a Debug build before merge, so a Release-build audit is not needed. Log-free checks of a deployed build: `fpstate` (145), `fpaudit` (151).
