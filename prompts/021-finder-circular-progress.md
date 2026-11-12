@@ -1,11 +1,11 @@
 ---
 id: 021
 title: "Finder circular (upload/download) progress"
-status: backlog
+status: done
 priority: low
 type: feature
 created: 2026-07-13
-updated: 2026-08-13
+updated: 2026-11-12
 tags: [finder-ux, fileprovider, progress]
 ---
 
@@ -69,3 +69,7 @@ confirmed in `DomainSession.swift`'s `read(itemID:offset:length:into:progress:)`
 Live Finder-pie visual observation against a throttled/network backend was
 not independently re-run as part of this rewrite — flag for a manual check
 if this ever regresses.
+
+## Update 2026-11-12
+
+- Resolution (user): done, no fix needed. Per-file download pie is in code (per-chunk `completedUnitCount`). Sidebar indicator: not pursued; the framework builds it from transfers fileproviderd knows about, and snapshot uploads happen after `modifyItem` completes, so showing them would mean holding the write open (against the write-path design). Upload visibility, if wanted, belongs to 022 or app UI.
