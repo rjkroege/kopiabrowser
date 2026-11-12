@@ -1,12 +1,13 @@
 ---
 id: 068
 title: "Polish the in-app \"Put Back…\" UI (KopiaBrowser.app, File menu)"
-status: backlog
+status: blocked
 priority: low
 type: refactor
 created: 2026-08-28
-updated: 2026-08-28
+updated: 2026-11-12
 tags: [ui, putback, swiftui, cosmetic]
+related: [063, 173]
 ---
 
 ## Goal
@@ -85,3 +86,7 @@ implementation, for the user to prioritize/cut down, not a committed spec:
   blocking its closure on cosmetic work.
 - Low priority: the feature works and is usable as shipped; this is
   incremental polish, not a fix for something broken.
+
+## Update 2026-11-12
+
+- Blocked on 173 (user): Put Back is currently not working correctly (user's experiment, 2026-11-12). UI polish stays open; revisit the punch list once 173 has Put Back working again. Suggested keep-list then: back button, source → destination summary, "more from the same source".

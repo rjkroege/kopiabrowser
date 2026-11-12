@@ -2,7 +2,7 @@
 id: 173
 title: "Re-check 072 (r/w mount commits with no edits) and 068 (Put Back UI) now that r/w sessions run in KopiaWriter"
 status: backlog
-priority: medium
+priority: high
 type: test
 created: 2026-11-12
 updated: 2026-11-12
@@ -31,3 +31,7 @@ On the guest (KopiaTest):
 2. 068: Put Back a file and a folder from a pinned domain into the r/w one;
    check it lands and is committed.
 3. Update 072 and 068 with the result (close 072 if no commit happens).
+
+## Update 2026-11-12
+
+- User reports Put Back is currently not working correctly (experiment on the host, 2026-11-12; symptoms not yet recorded). Part 2 is now a bug to diagnose and fix, not a re-check. 068 (UI polish) is blocked on it. Priority raised to high.
