@@ -232,3 +232,12 @@ go-ahead.**
 user. No other client commits to the mounted sources, so no rebases are
 expected; W3 gets no host data and only W2 is measured. 12 h check: about
 20:00. Collect: 2026-11-12 08:00 or soon after.
+
+**Interim reading (2026-11-12 05:08).** `feedloss -start '2026-11-11
+08:00:00'`: window 08:00:17 .. 16:31:32 (no extension lines after that until
+05:00), 4 Provider processes. W2 0 of 47 non-empty replies (430 IDs); W3
+n/a (0 rebases); 0 lost at a non-graceful exit, 0 unfinished, 0 gaps, 0
+enumerateChanges failures. Light use: 0 of 47 only bounds W2 below ~6%. The
+user expects usage to grow, so 162 stays open: collect the 24 h window
+(step 5, saved to build/feedloss/), then repeat the collection over a
+heavier-use period before deciding.
