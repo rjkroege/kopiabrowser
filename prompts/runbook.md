@@ -1878,6 +1878,14 @@ the synthetic repo (§10), not on the host next to production domains.
   rebase's diff entry count disagrees with its logged counts). Full design:
   prompts/045-audit-harness-fileprovider-cross-check.md's addendum.
 
+  For a slice (a subdomain mounted at a directory of its source, 091) pass
+  `-subpath <dir>` (prompts/131): the log's paths are slice-relative and the
+  diff is source-relative, so without it every committed file is a
+  MISSING/UNEXPLAINED pair and every rebase a MISMATCH. Diff entries outside
+  the slice are INFO. Slices of one source share the writer log
+  (`writer-stderr.log` since 124) with no session tag, so a batch or rebase
+  with nothing under the subpath is INFO ("another slice's").
+
   **This tool is not expected to pass clean today.** It cannot until 047
   lands — the race it exists to catch is still present. Treat a run that
   finds nothing with more suspicion than one that finds the expected
