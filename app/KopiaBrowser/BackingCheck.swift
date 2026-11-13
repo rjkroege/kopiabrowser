@@ -23,12 +23,16 @@ enum BackingProblem: Equatable {
     /// commits the extension blocked: maintenance removed the contents the
     /// mount's unchanged files point at (E2).
     case contentsRemoved
+    /// A live subpath domain (091) whose directory is not in the source's
+    /// latest snapshot (prompts/142). Go holds a read-write one's commits.
+    case subpathRemoved
 
     var title: String {
         switch self {
         case .sourceMissing: return "Source has no snapshots in the repository"
         case .snapshotDeleted: return "Snapshot deleted from the repository"
         case .contentsRemoved: return "Source's contents removed from the repository"
+        case .subpathRemoved: return "Folder removed from the source's latest snapshot"
         }
     }
 
@@ -41,6 +45,10 @@ enum BackingProblem: Equatable {
             return "This read-only mount can't recreate the source. Nothing is lost by removing it."
         case .sourceMissing:
             return "The next edit saved from this mount recreates the source from its files. Remove runs the Loss Check first."
+        case .subpathRemoved where config.readOnly:
+            return "Another client deleted or renamed this folder in the source. The mount keeps showing what it had. Nothing is lost by removing it."
+        case .subpathRemoved:
+            return "Another client deleted or renamed this folder in the source. Edits from this mount stay on this Mac and are saved if the folder comes back. Remove runs the Loss Check first."
         case .contentsRemoved:
             return "Edits from this mount can't be saved: the repository's maintenance removed the files they build on. Copy out any files you need that are on this Mac. Remove runs the Loss Check first."
         }
@@ -63,10 +71,14 @@ enum BackingCheck {
     ///     with no entry here is left unmarked.
     ///   - commitsBlocked: domain IDs whose extension blocked commits
     ///     (`Shared.commitsBlockedDomainIDs`). Only refines `.sourceMissing`.
+    ///   - subpathMissing: domain IDs whose extension found the slice gone
+    ///     from the latest snapshot (`Shared.subpathMissingDomainIDs`).
+    ///     Applies to live subpath domains whose source is listed.
     /// - Returns: the problem for each affected domain, by domain ID.
     static func classify(domains: [DomainConfig], sources: Set<String>,
                          snapshotIDs: [String: Set<String>],
-                         commitsBlocked: Set<String> = []) -> [String: BackingProblem] {
+                         commitsBlocked: Set<String> = [],
+                         subpathMissing: Set<String> = []) -> [String: BackingProblem] {
         var out: [String: BackingProblem] = [:]
 
         for cfg in domains {
@@ -78,6 +90,8 @@ enum BackingCheck {
                 }
             } else if !sources.contains(cfg.source) {
                 out[cfg.id] = !cfg.readOnly && commitsBlocked.contains(cfg.id) ? .contentsRemoved : .sourceMissing
+            } else if cfg.subpath?.isEmpty == false, subpathMissing.contains(cfg.id) {
+                out[cfg.id] = .subpathRemoved
             }
         }
 

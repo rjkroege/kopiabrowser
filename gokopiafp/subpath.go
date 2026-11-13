@@ -36,6 +36,11 @@ func (r *Repo) DescendPath(ctx context.Context, rootJSON []byte, path string) ([
 	return DescendVia(ctx, r, rootJSON, path)
 }
 
+// ErrPathNotFound: a path segment is not in the tree being descended. The
+// listing succeeded, so this is the tree's content, not an I/O failure
+// (prompts/142: a subpath domain's slice deleted from the source).
+var ErrPathNotFound = errors.New("path not found")
+
 // DirLister is the single directory-listing capability path descent needs;
 // *Repo and session's repoBackend both satisfy it.
 type DirLister interface {
@@ -67,7 +72,7 @@ func DescendVia(ctx context.Context, dl DirLister, rootJSON []byte, path string)
 		}
 
 		if !found {
-			return nil, errors.Errorf("path segment %q not found", seg)
+			return nil, errors.Wrapf(ErrPathNotFound, "path segment %q", seg)
 		}
 
 		cur = next

@@ -631,6 +631,29 @@ final class DomainModelTests: XCTestCase {
         XCTAssertTrue(model.statusMessage.contains("already mounted"), model.statusMessage)
     }
 
+    /// prompts/142: two pins of one source whose snapshots share a minute
+    /// get the same picker name; fileproviderd refuses a duplicate display
+    /// name, so the second is suffixed and both register.
+    @MainActor
+    func testAddTwoPinsWithTheSameNameRegistersBoth() async throws {
+        let (model, fake) = makeModel()
+
+        model.addRestoreDomain(displayName: "src @ 13 Nov 2026 at 13:41", source: sliceSource, manifestID: "m1")
+        try await settle()
+        model.addRestoreDomain(displayName: "src @ 13 Nov 2026 at 13:41", source: sliceSource, manifestID: "m2")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 2, model.statusMessage)
+        XCTAssertEqual(model.domains.map(\.displayName), ["src @ 13 Nov 2026 at 13:41", "src @ 13 Nov 2026 at 13:41-2"])
+        XCTAssertEqual(Set(model.domains.map(\.id)).count, 2)
+    }
+
+    func testUniqueDisplayName() {
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: []), "A")
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A"]), "A-2")
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A", "A-2", "A-3"]), "A-4")
+    }
+
     @MainActor
     func testAddDomainRegistrationFailureLeavesNoConfig() async throws {
         let (model, fake) = makeModel()
@@ -797,6 +820,21 @@ final class BackingCheckTests: XCTestCase {
         let need = BackingCheck.sourcesNeedingSnapshots(domains: [live, pinned, pinnedGoneSource],
                                                         sources: ["u@h:/live"])
         XCTAssertEqual(need, ["u@h:/live"])
+    }
+
+    /// prompts/142: a live slice whose folder the extension found gone. Only
+    /// with the source listed (else it's sourceMissing), and never for a
+    /// whole-source or pinned domain.
+    func testSubpathRemoved() {
+        let slice = DomainConfig(id: "slice", displayName: "slice", source: "u@h:/live", subpath: "media")
+        let sliceRO = DomainConfig(id: "sliceRO", displayName: "sliceRO", source: "u@h:/live", readOnly: true, subpath: "docs")
+        let goneSlice = DomainConfig(id: "goneSlice", displayName: "goneSlice", source: "u@h:/gone", subpath: "media")
+        let out = BackingCheck.classify(domains: [slice, sliceRO, goneSlice, live, pinned], sources: ["u@h:/live"],
+                                        snapshotIDs: ["u@h:/live": ["m1"]],
+                                        subpathMissing: ["slice", "sliceRO", "goneSlice", "live", "pinned"])
+        XCTAssertEqual(out, ["slice": .subpathRemoved, "sliceRO": .subpathRemoved, "goneSlice": .sourceMissing])
+        XCTAssertTrue(BackingProblem.subpathRemoved.removalNeedsLossCheck(slice))
+        XCTAssertFalse(BackingProblem.subpathRemoved.removalNeedsLossCheck(sliceRO))
     }
 
     func testRemovalLossCheckOnlyForLiveReadWrite() {

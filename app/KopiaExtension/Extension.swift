@@ -272,9 +272,16 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         case "source.missing":
             // prompts/075: the app's picker shows it; logged here once per
             // transition (Go reports each transition once).
+            if obj["what"] as? String == "subpath" {
+                Shared.setSubpathMissing(domain.identifier.rawValue, true)
+            }
             extLog.error("BACKING MISSING: \(obj["what"] as? String ?? "?", privacy: .public) \(obj["source"] as? String ?? "?", privacy: .public) manifest=\(obj["manifest"] as? String ?? "", privacy: .public) is not in the repository")
         case "source.restored":
-            Shared.setCommitsBlocked(domain.identifier.rawValue, false)
+            if obj["what"] as? String == "subpath" {
+                Shared.setSubpathMissing(domain.identifier.rawValue, false)
+            } else {
+                Shared.setCommitsBlocked(domain.identifier.rawValue, false)
+            }
             extLog.info("backing restored: \(obj["what"] as? String ?? "?", privacy: .public) \(obj["source"] as? String ?? "?", privacy: .public)")
         case "commit.blocked":
             // prompts/075 E2: Go stopped committing; the picker says why.
