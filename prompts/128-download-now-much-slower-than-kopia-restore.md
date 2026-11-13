@@ -149,3 +149,20 @@ Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared befo
 - Warm: the app is 2x slower, and per-file rate sets the wall time: the 5.62 GB file took 58.9 s alone (95 MB/s), the 4.27 GB one 38.6 s (111 MB/s). The CLI finished all 30.2 GB in 34.5 s, so its per-file rate is well above ours.
 - Cause found in code: `prefetch.Cache.growTo` calls `Repo.ReadFile` once per 4 MB chunk, and `Repo.ReadFile` (`kopiafp.go:309`) decodes the DirEntry, **re-opens the object** (for a large file, loading and parsing its indirect index object), seeks, and reads 4 MB, every call. A 5.6 GB file is ~1,400 opens. Then each chunk waits for the previous one.
 - Fix plan: (1) open the object once per `growTo` and read it sequentially; (2) keep several chunk reads in flight per file (own reader per offset, `WriteAt`), which also targets the cold, latency-bound case. Measure each step with a read benchmark against the warm cache before deploying.
+
+## Fix (2026-11-13, branch fix-128)
+
+- `Repo.OpenFile` (`kopiafp.go`): open a file's object once; `ReadFile` now wraps it.
+- `prefetch.Cache.growTo`: with a `FileOpener` Reader, `GrowReaders` (default 4) chunk readers each open the object once and take 4 MB chunks in file order, `WriteAt` into the sparse file; first error stops the rest; a short object is still an error. Readers without `OpenFile` (test fakes) keep the one-at-a-time `ReadFile` path.
+- `DefaultMaxConcurrentGrowth` 4 → 8: fileproviderd runs 8 `fetchContents` at once, so 4 of them were waiting on the growth semaphore.
+- Tests: `prefetch/parallel_test.go` (one open per reader, no `ReadFile`, 2–4 reads in flight, bytes correct, short object and open errors). `make test` passes.
+- `cmd/growbench`: whole-file growths through the real `prefetch.Cache.EnsureInto` against a repository (read-only), `-legacy` for the old behaviour. Host, production repo through the kopia CLI's config and cache, one 4.27 GB file:
+
+| | cold | warm |
+|---|---|---|
+| legacy (reopen per chunk, 1 reader) | 88.2 s, 48 MB/s | 9.5 s, 449 MB/s |
+| new, 4 readers | 44.9 s, 95 MB/s | 4.5 s, 943 MB/s |
+| new, 8 readers | 37.9 s, 113 MB/s | — |
+
+- Five files under 1.2 GB, legacy, warm: ~400 MB/s each, 1.1 GB/s total; the reopen cost grows with file size.
+- Still to do: the §10 VM gate, then a host deploy (user go-ahead) and a repeat of the warm and cold Download Now of `moviez/G`.
