@@ -1,7 +1,7 @@
 ---
 id: 142
 title: "075 leftovers: the picker keeps a deleted snapshot's row, a deleted subpath isn't detected as gone, and a source can't be mounted twice"
-status: backlog
+status: done
 priority: low
 type: bug
 created: 2026-11-09
@@ -106,3 +106,8 @@ Swift: `testSubpathRemoved`, `testAddTwoPinsWithTheSameNameRegistersBoth`,
   named the same. Before the fix the second same-name add failed silently;
   after it, `KopiaBrowser-Pin142` and `KopiaBrowser-Pin142-2` both mount and
   each serves its own snapshot.
+
+Gate (§10) on fix-142 (7ece75b2): make test; vm-build, deploy, health;
+vm-test-swift: ext 221 and app 94, 0 failures; vm-e2e;
+vm-package-roundtrip; vm-fixture; vm-ui-smoke. All pass. Not deployed to
+the host. Closed 2026-11-13.
