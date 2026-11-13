@@ -20,7 +20,15 @@
 //
 // Usage:
 //
-//	actionaudit -log <extension-stderr.log> -config <kopia-config-path> [-password <pw>] [-store <store.bbolt>] [-source <src>] [-json]
+//	actionaudit -log <extension-stderr.log> -config <kopia-config-path> [-password <pw>] [-store <store.bbolt>] [-source <src>] [-subpath <dir>] [-json]
+//
+// -subpath audits a slice (a subdomain mounted at a directory of its source,
+// prompts/091): logged paths are relative to the slice, diffs to the source,
+// so logged paths get the subpath prefix, and diff entries outside it are
+// INFO (another slice of the same source), not UNEXPLAINED (prompts/131).
+// Slices of one source share a writer log with no session tag, so a batch or
+// rebase whose diff has nothing under the subpath is reported as INFO
+// ("belongs to another slice") rather than as findings.
 package main
 
 import (
@@ -31,6 +39,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -70,6 +79,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	password := fs.String("password", "", "repository password (default: $KOPIA_PASSWORD, then system kopia's persisted credentials)")
 	storePath := fs.String("store", "", "path to store.bbolt (optional — resolves parent/name into full paths; without it, findings report parentID/name instead)")
 	source := fs.String("source", "", "source to scope the manifest history to (default: all manifests in the repository)")
+	subpathFlag := fs.String("subpath", "", "audit a slice mounted at this directory of the source (prompts/091, 131)")
 	jsonOut := fs.Bool("json", false, "emit findings as ndjson instead of human-readable text")
 	since := fs.String("since", "", "only diff batches/rebases logged at or after this time (\"2006/01/02 15:04:05\"; default: the log's own earliest timestamp)")
 	until := fs.String("until", "", "only diff batches/rebases logged at or before this time (default: the log's own latest timestamp)")
@@ -77,6 +87,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+
+	subpath := strings.Trim(*subpathFlag, "/")
 
 	if *logPath == "" || *configPath == "" {
 		fmt.Fprintln(stderr, "actionaudit: -log and -config are required")
@@ -197,7 +209,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "actionaudit: [%d/%d] diffing upload manifest=%s trigger=%s logged=%s ...\n",
 			done, inWindow, b.Manifest, b.Trigger, b.Time.Format(logTimeLayout))
 
-		bf := auditBatch(ctx, r, history, pos, b, items)
+		bf := auditBatch(ctx, r, history, pos, b, items, subpath)
 		findings = append(findings, bf...)
 
 		fmt.Fprintf(stderr, "actionaudit: [%d/%d] done in %s, %d finding(s)\n", done, inWindow, time.Since(start).Round(time.Millisecond), len(bf))
@@ -214,7 +226,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "actionaudit: [%d/%d] diffing rebase manifest=%s logged=%s ...\n",
 			done, inWindow, rb.Manifest, rb.Time.Format(logTimeLayout))
 
-		rf := auditRebase(ctx, r, history, pos, rb)
+		rf := auditRebase(ctx, r, history, pos, rb, subpath)
 		findings = append(findings, rf...)
 
 		fmt.Fprintf(stderr, "actionaudit: [%d/%d] done in %s, %d finding(s)\n", done, inWindow, time.Since(start).Round(time.Millisecond), len(rf))
@@ -253,7 +265,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // diff between the manifest immediately preceding it and the manifest it
 // produced; every diff entry in that window must be explained by one of
 // those records.
-func auditBatch(ctx context.Context, r gokopiafp.ManifestRootReader, history []gokopiafp.ManifestInfo, pos map[string]int, b uploadBatch, items map[string]store.Record) []finding {
+//
+// With a subpath, logged paths are prefixed with it, diff entries outside it
+// become one INFO summary, and a diff with nothing under it is another
+// slice's upload (one INFO).
+func auditBatch(ctx context.Context, r gokopiafp.ManifestRootReader, history []gokopiafp.ManifestInfo, pos map[string]int, b uploadBatch, items map[string]store.Record, subpath string) []finding {
 	if b.Manifest == "" {
 		return []finding{{Severity: sevInfo, Detail: fmt.Sprintf("trigger=%s: %d modified record(s) logged going into upload, never confirmed with a manifest (upload failed, or the log ends mid-upload)", b.Trigger, len(b.Modified))}}
 	}
@@ -274,17 +290,28 @@ func auditBatch(ctx context.Context, r gokopiafp.ManifestRootReader, history []g
 		return []finding{{Severity: sevInfo, Manifest: b.Manifest, Detail: fmt.Sprintf("SnapshotDiff(%s, %s): %v", prevManifest, b.Manifest, err)}}
 	}
 
+	diff, outside := splitBySlice(diff, subpath)
+	expected := b.expected()
+
+	var findings []finding
+
+	if subpath != "" && len(diff) == 0 && len(expected) > 0 {
+		return []finding{{Severity: sevInfo, Manifest: b.Manifest, Detail: fmt.Sprintf("trigger=%s: %d logged record(s), but the diff against %s has nothing under %q (%d entries elsewhere): another slice's upload in a shared log", b.Trigger, len(expected), prevManifest, subpath, len(outside))}}
+	}
+
+	if len(outside) > 0 {
+		findings = append(findings, finding{Severity: sevInfo, Manifest: b.Manifest, Detail: fmt.Sprintf("%d diff entries against %s outside %q (other slices of the source), e.g. %s", len(outside), prevManifest, subpath, outside[0].Path)})
+	}
+
 	diffByPath := map[string]bool{}
 	for _, d := range diff {
 		diffByPath[d.Path] = true
 	}
 
-	var findings []finding
-
 	explained := map[string]bool{}
 
-	for _, m := range b.expected() {
-		path := resolvePath(items, m.ParentID, m.Name)
+	for _, m := range expected {
+		path := joinSlice(subpath, resolvePath(items, m.ParentID, m.Name))
 		explained[path] = true
 
 		if !diffByPath[path] {
@@ -313,7 +340,10 @@ func auditBatch(ctx context.Context, r gokopiafp.ManifestRootReader, history []g
 // count against the logged updated+added+removed. Coarser than auditBatch —
 // per-path ids aren't threaded through the rebase stats event yet — so a
 // mismatch is reported as MISMATCH rather than per-path MISSING/UNEXPLAINED.
-func auditRebase(ctx context.Context, r gokopiafp.ManifestRootReader, history []gokopiafp.ManifestInfo, pos map[string]int, rb rebaseSample) []finding {
+//
+// With a subpath only the diff entries under it count: a slice's rebase
+// counts its own subtree (prompts/131).
+func auditRebase(ctx context.Context, r gokopiafp.ManifestRootReader, history []gokopiafp.ManifestInfo, pos map[string]int, rb rebaseSample, subpath string) []finding {
 	if _, ok := pos[rb.PrevManifest]; !ok {
 		return []finding{{Severity: sevInfo, Manifest: rb.Manifest, Detail: fmt.Sprintf("rebase's prev manifest %s not in current repository history", rb.PrevManifest)}}
 	}
@@ -327,9 +357,18 @@ func auditRebase(ctx context.Context, r gokopiafp.ManifestRootReader, history []
 		return []finding{{Severity: sevInfo, Manifest: rb.Manifest, Detail: fmt.Sprintf("SnapshotDiff(%s, %s): %v", rb.PrevManifest, rb.Manifest, err)}}
 	}
 
+	diff, outside := splitBySlice(diff, subpath)
+
 	want := rb.Updated + rb.Added + rb.Removed
 	if len(diff) == want {
 		return nil
+	}
+
+	if subpath != "" && len(diff) == 0 {
+		return []finding{{
+			Severity: sevInfo, Manifest: rb.Manifest,
+			Detail: fmt.Sprintf("rebase from %s logged %d change(s) but the diff has nothing under %q (%d entries elsewhere): another slice's rebase in a shared log", rb.PrevManifest, want, subpath, len(outside)),
+		}}
 	}
 
 	return []finding{{
@@ -337,6 +376,35 @@ func auditRebase(ctx context.Context, r gokopiafp.ManifestRootReader, history []
 		Detail: fmt.Sprintf("rebase from %s logged updated=%d added=%d removed=%d (sum %d) but the diff has %d entries",
 			rb.PrevManifest, rb.Updated, rb.Added, rb.Removed, want, len(diff)),
 	}}
+}
+
+// splitBySlice splits diff into the entries under subpath and the rest. An
+// entry at the subpath itself or at one of its ancestors is "rest": it is the
+// slice root or a directory above it, not a change inside the slice. With an
+// empty subpath everything is inside.
+func splitBySlice(diff []gokopiafp.DiffEntry, subpath string) (inside, outside []gokopiafp.DiffEntry) {
+	if subpath == "" {
+		return diff, nil
+	}
+
+	for _, d := range diff {
+		if strings.HasPrefix(d.Path, subpath+"/") {
+			inside = append(inside, d)
+		} else {
+			outside = append(outside, d)
+		}
+	}
+
+	return inside, outside
+}
+
+// joinSlice prefixes a slice-relative path with the slice's subpath.
+func joinSlice(subpath, p string) string {
+	if subpath == "" {
+		return p
+	}
+
+	return subpath + "/" + p
 }
 
 // parseWindowFlag parses a -since/-until value in the log's own timestamp

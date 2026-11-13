@@ -113,7 +113,7 @@ func TestAuditBatchFullyExplainedProducesNoFindings(t *testing.T) {
 		skipped:  map[string]bool{},
 	}
 
-	got := auditBatch(context.Background(), r, history, pos, b, nil)
+	got := auditBatch(context.Background(), r, history, pos, b, nil, "")
 	if len(got) != 0 {
 		t.Errorf("findings = %+v; want none — the logged create matches the diff exactly", got)
 	}
@@ -139,7 +139,7 @@ func TestAuditBatchFlagsMissingWrite(t *testing.T) {
 		skipped:  map[string]bool{},
 	}
 
-	got := auditBatch(context.Background(), r, history, pos, b, nil)
+	got := auditBatch(context.Background(), r, history, pos, b, nil, "")
 	if len(got) != 1 || got[0].Severity != sevMissing || got[0].Path != "never-landed.txt" {
 		t.Fatalf("findings = %+v; want exactly one MISSING at never-landed.txt", got)
 	}
@@ -152,7 +152,7 @@ func TestAuditBatchFlagsUnexplainedDiffEntry(t *testing.T) {
 	// change — the 046/047 resurrection shape.
 	b := uploadBatch{Trigger: "manual", Manifest: "m1", skipped: map[string]bool{}}
 
-	got := auditBatch(context.Background(), r, history, pos, b, nil)
+	got := auditBatch(context.Background(), r, history, pos, b, nil, "")
 	if len(got) != 1 || got[0].Severity != sevUnexpected || got[0].Path != "added.txt" {
 		t.Fatalf("findings = %+v; want exactly one UNEXPLAINED at added.txt", got)
 	}
@@ -170,7 +170,7 @@ func TestAuditBatchSkippedRecordNotExpected(t *testing.T) {
 
 	// skipped.txt isn't expected (commit-skip'd), and isn't in the diff
 	// either, so only the real diff entry (added.txt) is unexplained.
-	got := auditBatch(context.Background(), r, history, pos, b, nil)
+	got := auditBatch(context.Background(), r, history, pos, b, nil, "")
 	if len(got) != 1 || got[0].Severity != sevUnexpected || got[0].Path != "added.txt" {
 		t.Fatalf("findings = %+v; want exactly one UNEXPLAINED at added.txt (skipped.txt must not be MISSING)", got)
 	}
@@ -181,7 +181,7 @@ func TestAuditBatchIncompleteBatchIsInfoOnly(t *testing.T) {
 
 	b := uploadBatch{Trigger: "manual", Modified: []modifiedEntry{{ID: "i1", Name: "x"}}, skipped: map[string]bool{}}
 
-	got := auditBatch(context.Background(), r, history, pos, b, nil)
+	got := auditBatch(context.Background(), r, history, pos, b, nil, "")
 	if len(got) != 1 || got[0].Severity != sevInfo {
 		t.Fatalf("findings = %+v; want exactly one INFO (no manifest, upload never confirmed)", got)
 	}
@@ -192,7 +192,7 @@ func TestAuditRebaseCountMatch(t *testing.T) {
 
 	rb := rebaseSample{PrevManifest: "m0", Manifest: "m1", Added: 1}
 
-	got := auditRebase(context.Background(), r, history, pos, rb)
+	got := auditRebase(context.Background(), r, history, pos, rb, "")
 	if len(got) != 0 {
 		t.Errorf("findings = %+v; want none — logged added=1 matches the single diff entry", got)
 	}
@@ -203,7 +203,7 @@ func TestAuditRebaseCountMismatch(t *testing.T) {
 
 	rb := rebaseSample{PrevManifest: "m0", Manifest: "m1", Added: 3}
 
-	got := auditRebase(context.Background(), r, history, pos, rb)
+	got := auditRebase(context.Background(), r, history, pos, rb, "")
 	if len(got) != 1 || got[0].Severity != sevMismatch {
 		t.Fatalf("findings = %+v; want exactly one MISMATCH (logged added=3, diff has 1 entry)", got)
 	}

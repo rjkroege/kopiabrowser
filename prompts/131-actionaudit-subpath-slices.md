@@ -1,11 +1,11 @@
 ---
 id: 131
 title: "actionaudit reports every change in a subpath mount as a MISSING/UNEXPLAINED pair"
-status: open
+status: done
 priority: medium
 type: bug
 created: 2026-11-07
-updated: 2026-11-07
+updated: 2026-11-13
 tags: [actionaudit, subpath, tooling, audit]
 related: [091, 109, 050]
 ---
@@ -43,3 +43,11 @@ they are the same cause (rebase counts per slice vs. a whole-source diff).
 Rerun on a copy of the R124-media store: no MISSING/UNEXPLAINED pairs for
 files committed through the mount. A test in `cmd/actionaudit` with a
 sliced fixture.
+
+## Update 2026-11-13
+
+- Fixed (branch fix-131): `actionaudit -subpath <dir>`. Logged paths get the prefix; diff entries outside the slice are one INFO summary; a batch or rebase whose diff has nothing under the subpath is INFO (another slice's, shared log, no session tag); rebase counts compare against the slice's diff entries only.
+- The 15 MISMATCH findings: same cause. A slice's rebase counts its own subtree, the audit compared them with the whole-source diff (`TestAuditRebaseSliceCountsOwnSubtree` shows 1 logged vs 2 in the source diff → MISMATCH without `-subpath`, none with it).
+- Tests: `cmd/actionaudit/slice_test.go`, a two-slice fixture (media/, docs/): without `-subpath` the 131 pair appears, with it only INFO; a real MISSING/UNEXPLAINED inside the slice is still reported; other-slice batch and rebase are INFO. The R124-media store copy from 2026-11-07 is not kept, so no rerun on it. Runbook §9 documents the flag.
+- Subpath is a flag, not read from the store: the store has no subpath record.
+- Resolution (2026-11-13, user): merged to main. VM gate not run: the change is only the `actionaudit` tool and docs.
