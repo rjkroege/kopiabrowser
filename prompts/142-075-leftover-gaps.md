@@ -5,7 +5,7 @@ status: backlog
 priority: low
 type: bug
 created: 2026-11-09
-updated: 2026-11-09
+updated: 2026-11-13
 tags: [ui, picker, backing-gone, subpath, pinned]
 related: [075, 091, 054, 097]
 ---
@@ -64,3 +64,45 @@ source don't collide.
 
 Not in scope: 075's Remaining 5 (the "failed listing marks nothing" path,
 covered by classifier tests) and 6 (097 reusing `BackingCheck`).
+
+## Update 2026-11-13: parts 2 and 3 done; part 1 moved to 176
+
+**Part 2, a subpath deleted from the latest snapshot.** `DescendVia` returns
+`gokopiafp.ErrPathNotFound` for a missing segment. `rebaseToLatest` maps it
+to `ErrSubpathGone`: it records the manifest in the store's
+`subpathMissingIn`, reports `source.missing` with what "subpath" once, and
+returns without descending that manifest again, so the feed neither logs
+nor retries per call. A newer manifest is checked afresh. Commits are held
+(`createSnapshotChecked` returns `ErrSubpathGone`; `snapshot.create` answers
+`backing-gone`) rather than recreating a directory another client deleted.
+When a snapshot has the slice again the state clears (`source.restored`)
+and a commit is scheduled for the held edits. Swift: the extension keeps
+`Shared.subpathMissingDomainIDs`; the picker's Unavailable section shows
+`BackingProblem.subpathRemoved` ("Folder removed from the source's latest
+snapshot"; Remove runs the Loss Check for a r/w one).
+
+**Part 3, two mounts of one source.** The overlap rule already exempted
+pinned and r/o domains (125, 355ba778; `testCanMountTwoPinnedOfOneSource`).
+The live check found what still blocked it: fileproviderd refuses a domain
+whose display name is already in use, and the picker names a pin by its
+snapshot's time to the minute. `addDomain` now suffixes a taken name
+(`name-2`, `name-3`; a hyphen because CloudStorage folder names drop
+spaces) and logs add failures (before: status text only).
+
+**Tests.** Go: `TestSubpathDeletedFromSourceIsBackingGone` (it fails
+without the restore-time commit), `TestOtherSubpathDeletedLeavesSliceHealthy`.
+Swift: `testSubpathRemoved`, `testAddTwoPinsWithTheSameNameRegistersBoth`,
+`testUniqueDisplayName`.
+
+**Guest (R124 slices on gofakes3).**
+- Part 2: `meta/` moved out of the source and snapshotted. The meta slice
+  logged "subpath "meta" is not in source …'s latest manifest", its ID went
+  into `subpathMissing`, and the other three slices were unaffected. A
+  write into the meta mount was held ("commit held … 1 unsaved items stay
+  local"; no new snapshot). `meta/` put back and snapshotted: "backing
+  restored: subpath "meta" …", `subpathMissing` emptied, and 30 s later the
+  held `held142b.txt` was committed into `meta/` of the latest snapshot.
+- Part 3: three pins of one source beside its four r/w slices, two of them
+  named the same. Before the fix the second same-name add failed silently;
+  after it, `KopiaBrowser-Pin142` and `KopiaBrowser-Pin142-2` both mount and
+  each serves its own snapshot.
