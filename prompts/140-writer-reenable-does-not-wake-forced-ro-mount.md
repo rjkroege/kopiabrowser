@@ -1,11 +1,11 @@
 ---
 id: 140
 title: "Turning the KopiaWriter back on in System Settings doesn't wake a mount forced read-only; it reopens r/w only when something next calls its Provider"
-status: backlog
+status: done
 priority: low
 type: enhancement
 created: 2026-11-08
-updated: 2026-11-08
+updated: 2026-11-13
 tags: [writer, read-only, capabilities, ux]
 related: [124, 129, 135]
 ---
@@ -35,3 +35,9 @@ The app could watch `SMAppService.status` for the writer (or poll it while
 running) and call `wakeReadWriteDomains()` when it turns `.enabled`. Only
 helps while the app is running. 129 (no silent r/o fallback) would change
 the whole picture.
+
+## Update 2026-11-13: closed as accepted
+
+No change. The first call to the Provider after re-enabling reopens r/w and
+uploads the refused writes, and the app-side fix only helps while the app
+runs. Revisit with 129, which removes the silent r/o fallback.
