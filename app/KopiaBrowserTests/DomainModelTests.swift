@@ -631,6 +631,29 @@ final class DomainModelTests: XCTestCase {
         XCTAssertTrue(model.statusMessage.contains("already mounted"), model.statusMessage)
     }
 
+    /// prompts/142: two pins of one source whose snapshots share a minute
+    /// get the same picker name; fileproviderd refuses a duplicate display
+    /// name, so the second is suffixed and both register.
+    @MainActor
+    func testAddTwoPinsWithTheSameNameRegistersBoth() async throws {
+        let (model, fake) = makeModel()
+
+        model.addRestoreDomain(displayName: "src @ 13 Nov 2026 at 13:41", source: sliceSource, manifestID: "m1")
+        try await settle()
+        model.addRestoreDomain(displayName: "src @ 13 Nov 2026 at 13:41", source: sliceSource, manifestID: "m2")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 2, model.statusMessage)
+        XCTAssertEqual(model.domains.map(\.displayName), ["src @ 13 Nov 2026 at 13:41", "src @ 13 Nov 2026 at 13:41 2"])
+        XCTAssertEqual(Set(model.domains.map(\.id)).count, 2)
+    }
+
+    func testUniqueDisplayName() {
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: []), "A")
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A"]), "A 2")
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A", "A 2", "A 3"]), "A 4")
+    }
+
     @MainActor
     func testAddDomainRegistrationFailureLeavesNoConfig() async throws {
         let (model, fake) = makeModel()

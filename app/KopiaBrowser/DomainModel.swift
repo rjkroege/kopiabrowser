@@ -596,24 +596,37 @@ final class DomainModel: ObservableObject {
             return
         }
 
-        let config = DomainConfig(displayName: displayName, source: source, readOnly: readOnly,
+        // prompts/142: fileproviderd refuses a second domain with a display
+        // name already in use, and the picker names a pin by its snapshot's
+        // time to the minute, so two pins can ask for the same name.
+        let uniqueName = Self.uniqueDisplayName(displayName, taken: Set(domains.map(\.displayName)))
+        let config = DomainConfig(displayName: uniqueName, source: source, readOnly: readOnly,
                                   pinnedManifestID: pinnedManifestID, subpath: subpath)
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
-            displayName: displayName)
+            displayName: uniqueName)
 
         registry.add(domain) { error in
             Task { @MainActor in
                 if let error {
+                    appLog.error("add domain \(uniqueName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                     self.statusMessage = "add domain failed: \(error.localizedDescription)"
                     return
                 }
 
                 self.domains.append(config)
                 DomainConfig.saveAll(self.domains)
-                self.statusMessage = "domain \(displayName) added — check Finder"
+                self.statusMessage = "domain \(uniqueName) added — check Finder"
             }
         }
+    }
+
+    /// `name`, or `name 2`, `name 3`, … : the first not in `taken`.
+    nonisolated static func uniqueDisplayName(_ name: String, taken: Set<String>) -> String {
+        guard taken.contains(name) else { return name }
+        var n = 2
+        while taken.contains("\(name) \(n)") { n += 1 }
+        return "\(name) \(n)"
     }
 
     /// "Restore from…" (prompts/054): mounts one chosen manifest as its own
