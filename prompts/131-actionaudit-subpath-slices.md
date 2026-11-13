@@ -50,3 +50,4 @@ sliced fixture.
 - The 15 MISMATCH findings: same cause. A slice's rebase counts its own subtree, the audit compared them with the whole-source diff (`TestAuditRebaseSliceCountsOwnSubtree` shows 1 logged vs 2 in the source diff → MISMATCH without `-subpath`, none with it).
 - Tests: `cmd/actionaudit/slice_test.go`, a two-slice fixture (media/, docs/): without `-subpath` the 131 pair appears, with it only INFO; a real MISSING/UNEXPLAINED inside the slice is still reported; other-slice batch and rebase are INFO. The R124-media store copy from 2026-11-07 is not kept, so no rerun on it. Runbook §9 documents the flag.
 - Subpath is a flag, not read from the store: the store has no subpath record.
+- Resolution (2026-11-13, user): merged to main. VM gate not run: the change is only the `actionaudit` tool and docs.
