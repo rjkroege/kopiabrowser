@@ -101,7 +101,8 @@ struct SnapshotPickerView: View {
         return BackingCheck.classify(domains: model.domains,
                                      sources: Set(repoSources.map(\.source)),
                                      snapshotIDs: pinnedSnapshotIDs,
-                                     commitsBlocked: Shared.commitsBlockedDomainIDs)
+                                     commitsBlocked: Shared.commitsBlockedDomainIDs,
+                                     subpathMissing: Shared.subpathMissingDomainIDs)
     }
 
     private var unavailableDomains: [(config: DomainConfig, problem: BackingProblem)] {

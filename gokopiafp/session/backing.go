@@ -50,6 +50,18 @@ var ErrSourceGone = errors.New("source has no snapshots in the repository")
 // no snapshots and the contents its unchanged files point at were collected.
 var ErrCommitsBlocked = errors.New("commits blocked: the source's contents were removed from the repository")
 
+// ErrSubpathGone: a live subpath domain's slice is not in its source's
+// latest snapshot (prompts/142): another client deleted or renamed the
+// directory. Returned by rebaseToLatest, and by a commit, which is held
+// rather than recreating the directory: local edits stay on the Mac until
+// a snapshot has the slice again.
+var ErrSubpathGone = errors.New("subpath is not in the source's latest snapshot")
+
+// metaSubpathMissingIn holds the latest manifest ID the subpath was found
+// missing from, or "". rebaseToLatest doesn't descend that manifest again,
+// so a missing slice is checked once per new manifest, not on every feed.
+const metaSubpathMissingIn = "subpathMissingIn"
+
 // metaCommitsBlocked holds the UTC time commits were blocked, or "".
 const metaCommitsBlocked = "commitsBlocked"
 
@@ -59,8 +71,9 @@ const metaBackingMissing = "backingMissing"
 
 // Kinds of backing content, for log lines, events and stats.
 const (
-	backingSource = "source"
-	backingPinned = "pinned"
+	backingSource  = "source"
+	backingPinned  = "pinned"
+	backingSubpath = "subpath"
 )
 
 // isBackingGone reports whether err says the backing content is absent, as
@@ -68,7 +81,8 @@ const (
 func isBackingGone(err error) bool {
 	return errors.Is(err, gokopiafp.ErrNoSnapshots) ||
 		errors.Is(err, snapshot.ErrSnapshotNotFound) ||
-		errors.Is(err, ErrSourceGone)
+		errors.Is(err, ErrSourceGone) ||
+		errors.Is(err, ErrSubpathGone)
 }
 
 // backingMissing reports whether the store last recorded the backing content
@@ -202,6 +216,8 @@ func (s *Session) releaseParked() {
 // createSnapshotChecked is CreateSnapshot for a live domain, with the E2 rule:
 //
 //   - while commits are blocked it returns ErrCommitsBlocked without trying;
+//   - while the subpath is missing from the latest snapshot it returns
+//     ErrSubpathGone without trying (prompts/142);
 //   - a missing pack blob refreshes the indexes and retries once, as reads do;
 //   - a commit that fails on missing content while a successful listing shows
 //     the source has no snapshots blocks commits and emits commit.blocked.
@@ -211,6 +227,11 @@ func (s *Session) releaseParked() {
 func (s *Session) createSnapshotChecked(ctx context.Context, trigger string) (gokopiafp.SnapshotResult, error) {
 	if s.commitsBlocked() {
 		return gokopiafp.SnapshotResult{}, errors.Wrapf(ErrCommitsBlocked, "source %q", s.source)
+	}
+
+	if m := s.st.GetMeta(metaSubpathMissingIn); m != "" {
+		return gokopiafp.SnapshotResult{}, errors.Wrapf(ErrSubpathGone, "commit held: subpath %q of source %q (latest manifest %s); %d unsaved items stay local",
+			s.subpath, s.source, m, s.st.DirtyCount())
 	}
 
 	s.releaseParked()

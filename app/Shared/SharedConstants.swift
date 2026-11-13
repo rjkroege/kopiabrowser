@@ -83,6 +83,7 @@ public enum Shared {
     /// lifetime than whole-source mounting ever did.
     public static func removeStateDir(for domainID: String) {
         setCommitsBlocked(domainID, false)
+        setSubpathMissing(domainID, false)
         guard let dir = stateDir(for: domainID) else { return }
         try? FileManager.default.removeItem(at: dir)
     }
@@ -116,6 +117,24 @@ public enum Shared {
         guard blocked != ids.contains(domainID) else { return }
         if blocked { ids.insert(domainID) } else { ids.remove(domainID) }
         defaults.set(ids.sorted(), forKey: commitsBlockedKey)
+    }
+
+    static let subpathMissingKey = "subpathMissing"
+
+    /// Domain IDs of live subpath domains whose slice is not in the source's
+    /// latest snapshot (prompts/142): another client deleted or renamed the
+    /// directory. The extension sets it on the Go `source.missing` event with
+    /// what "subpath" and clears it on the matching `source.restored`; the
+    /// app's picker reads it. Go holds the domain's commits meanwhile.
+    public static var subpathMissingDomainIDs: Set<String> {
+        Set(defaults.stringArray(forKey: subpathMissingKey) ?? [])
+    }
+
+    public static func setSubpathMissing(_ domainID: String, _ missing: Bool) {
+        var ids = subpathMissingDomainIDs
+        guard missing != ids.contains(domainID) else { return }
+        if missing { ids.insert(domainID) } else { ids.remove(domainID) }
+        defaults.set(ids.sorted(), forKey: subpathMissingKey)
     }
 
     /// Durable log directory inside the group container: <container>/logs/.

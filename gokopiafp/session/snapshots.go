@@ -259,9 +259,18 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 		return errors.Wrapf(ErrSourceGone, "source %q", s.source)
 	}
 
-	s.noteBacking(backingSource, baseManifest, false)
-
 	latest := infos[len(infos)-1]
+
+	// prompts/142: the slice was missing from this very manifest; don't
+	// descend it again on every feed. A newer manifest is checked afresh.
+	subpathMissingIn := s.st.GetMeta(metaSubpathMissingIn)
+	if subpathMissingIn != "" && subpathMissingIn == latest.ID {
+		return errors.Wrapf(ErrSubpathGone, "subpath %q, manifest %s", s.subpath, latest.ID)
+	}
+
+	if subpathMissingIn == "" {
+		s.noteBacking(backingSource, baseManifest, false)
+	}
 
 	if latest.ID == baseManifest {
 		return nil
@@ -329,8 +338,22 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 
 	if s.subpath != "" {
 		newRoot, err = gokopiafp.DescendVia(ctx, s.repo, latest.RootEntry, s.subpath)
+		if errors.Is(err, gokopiafp.ErrPathNotFound) {
+			s.st.SetMeta(metaSubpathMissingIn, latest.ID)
+			s.noteBacking(backingSubpath, latest.ID, true)
+			log.Printf("[%s] subpath %q is not in source %q's latest manifest %s (%v); not rebasing, commits held until it is back",
+				tag, s.subpath, s.source, latest.ID, err)
+
+			return errors.Wrapf(ErrSubpathGone, "subpath %q, manifest %s", s.subpath, latest.ID)
+		}
+
 		if err != nil {
 			return errors.Wrapf(err, "resolving subpath %q in latest manifest %q", s.subpath, latest.ID)
+		}
+
+		if subpathMissingIn != "" {
+			s.st.SetMeta(metaSubpathMissingIn, "")
+			s.noteBacking(backingSubpath, latest.ID, false)
 		}
 	}
 
@@ -470,8 +493,9 @@ func (s *Session) workingSetChangesBatch(ctx context.Context, batch int) (Workin
 func (s *Session) workingSetChangesFrom(ctx context.Context, batch int, from string) (WorkingSetChanges, error) {
 	gap := s.checkFeedGap(from)
 
-	// A missing source is logged once, by noteBacking, not on every feed.
-	if rerr := s.rebaseToLatest(ctx); rerr != nil && !errors.Is(rerr, ErrSourceGone) {
+	// A missing source or subpath is logged once, by noteBacking, not on
+	// every feed.
+	if rerr := s.rebaseToLatest(ctx); rerr != nil && !errors.Is(rerr, ErrSourceGone) && !errors.Is(rerr, ErrSubpathGone) {
 		log.Printf("[%s] rebase to latest failed: %v", tag, rerr)
 	}
 

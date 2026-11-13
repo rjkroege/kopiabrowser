@@ -631,7 +631,7 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	affected := s.dirtyItemIDs()
 
 	res, err := s.createSnapshotChecked(ctx, a.Trigger)
-	if errors.Is(err, ErrCommitsBlocked) {
+	if errors.Is(err, ErrCommitsBlocked) || errors.Is(err, ErrSubpathGone) {
 		return errResponse(CodeBackingGone, "creating snapshot: %v", err)
 	}
 	if err != nil {

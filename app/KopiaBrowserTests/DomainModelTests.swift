@@ -799,6 +799,21 @@ final class BackingCheckTests: XCTestCase {
         XCTAssertEqual(need, ["u@h:/live"])
     }
 
+    /// prompts/142: a live slice whose folder the extension found gone. Only
+    /// with the source listed (else it's sourceMissing), and never for a
+    /// whole-source or pinned domain.
+    func testSubpathRemoved() {
+        let slice = DomainConfig(id: "slice", displayName: "slice", source: "u@h:/live", subpath: "media")
+        let sliceRO = DomainConfig(id: "sliceRO", displayName: "sliceRO", source: "u@h:/live", readOnly: true, subpath: "docs")
+        let goneSlice = DomainConfig(id: "goneSlice", displayName: "goneSlice", source: "u@h:/gone", subpath: "media")
+        let out = BackingCheck.classify(domains: [slice, sliceRO, goneSlice, live, pinned], sources: ["u@h:/live"],
+                                        snapshotIDs: ["u@h:/live": ["m1"]],
+                                        subpathMissing: ["slice", "sliceRO", "goneSlice", "live", "pinned"])
+        XCTAssertEqual(out, ["slice": .subpathRemoved, "sliceRO": .subpathRemoved, "goneSlice": .sourceMissing])
+        XCTAssertTrue(BackingProblem.subpathRemoved.removalNeedsLossCheck(slice))
+        XCTAssertFalse(BackingProblem.subpathRemoved.removalNeedsLossCheck(sliceRO))
+    }
+
     func testRemovalLossCheckOnlyForLiveReadWrite() {
         XCTAssertTrue(BackingProblem.sourceMissing.removalNeedsLossCheck(liveRW))
         XCTAssertFalse(BackingProblem.sourceMissing.removalNeedsLossCheck(liveRO))
