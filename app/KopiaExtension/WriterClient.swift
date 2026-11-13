@@ -259,3 +259,46 @@ extension WriterClient {
         return dir.appendingPathComponent(UUID().uuidString).path
     }
 }
+
+extension WriterClient {
+    /// The App Group directories `stageForWriter` and `outgoingPath` hand out
+    /// paths in.
+    public static let stagingDirs = ["writer-incoming", "writer-outgoing"]
+    /// An entry in use lives for one call (seconds; a large upload's clone
+    /// for as long as the writer takes to read it). Anything older was left
+    /// by a Provider that died between the call and its cleanup.
+    public static let stagingMaxAge: TimeInterval = 10 * 60
+
+    /// Removes staging entries older than `maxAge` (prompts/138) and returns
+    /// their paths. Age is from the entry's ctime: a clone keeps its source's
+    /// mtime and birth time, but ctime is always its creation.
+    @discardableResult
+    public static func sweepStaging(container: URL? = Shared.containerURL,
+                                    olderThan maxAge: TimeInterval = stagingMaxAge,
+                                    now: Date = Date()) -> [String] {
+        guard let container else { return [] }
+        let fm = FileManager.default
+        var removed: [String] = []
+        for name in stagingDirs {
+            let dir = container.appendingPathComponent(name, isDirectory: true)
+            guard let entries = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            for e in entries {
+                let p = dir.appendingPathComponent(e).path
+                var st = stat()
+                guard lstat(p, &st) == 0 else { continue }
+                let ctime = Date(timeIntervalSince1970: TimeInterval(st.st_ctimespec.tv_sec)
+                                 + TimeInterval(st.st_ctimespec.tv_nsec) / 1e9)
+                let age = now.timeIntervalSince(ctime)
+                guard age > maxAge else { continue }
+                do {
+                    try fm.removeItem(atPath: p)
+                    removed.append(p)
+                    extLog.info("staging sweep: removed \(name, privacy: .public)/\(e, privacy: .public), \(Int(age)) s old")
+                } catch {
+                    extLog.error("staging sweep: can't remove \(p, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+        return removed
+    }
+}
