@@ -135,3 +135,17 @@ per-byte overhead (the sequential 4 MB fill of the prefetch cache file, then the
 
 - Bulk Download Now on `making` (~100k items selected, mostly small files; see 081's 2026-11-12 update): ~3 min with no fetches while fileproviderd registered the selection; then ~2.5 fetches/s (760 in 5 min at 08:05). Our handler: avg 234 ms, max 1.3 s, `queue_wait_ms` 0. fileproviderd's `fetchContentJobs` was 🛑 8/8 (all slots busy), so each slot holds an item ~3.2 s of which ~0.23 s is in our handler: most of the time per file is outside the extension (fileproviderd ingest + `⧗setEvictionUrgency` bookkeeping + Spotlight queuing in the same daemon, 100–180% CPU). 55,623 items still `⧗materialized` at 08:07.
 - Points the fix away from our fetch path for many small files; the 13 GB/102 s case (large files) still needs its own measurement.
+
+## Update 2026-11-13: measurements 1–4 (user, host, production repo read-only)
+
+Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared before the cold runs (`kopia cache clear`; the App Group `kopia/cache/<repo>` emptied with nothing mounted). App timings from `fetchContents start/done` captured live with `log stream` (build/dl128-2026-11-13.ndjson).
+
+| run | CLI `kopia restore` (parallelism 8) | KopiaBrowser Download Now (8 fetches) |
+|---|---|---|
+| cold | 349.2 s, 87.8 MB/s | 351.8 s, 86 MB/s; per file 5–24 MB/s, median 11 |
+| warm | 34.5 s, 896 MB/s | 70.3 s, 430 MB/s; per file 25–130 MB/s, median 67 |
+
+- Cold: a tie. The backend is the limit for both; the 2026-11-06 report compared a warm CLI run with a cold app run.
+- Warm: the app is 2x slower, and per-file rate sets the wall time: the 5.62 GB file took 58.9 s alone (95 MB/s), the 4.27 GB one 38.6 s (111 MB/s). The CLI finished all 30.2 GB in 34.5 s, so its per-file rate is well above ours.
+- Cause found in code: `prefetch.Cache.growTo` calls `Repo.ReadFile` once per 4 MB chunk, and `Repo.ReadFile` (`kopiafp.go:309`) decodes the DirEntry, **re-opens the object** (for a large file, loading and parsing its indirect index object), seeks, and reads 4 MB, every call. A 5.6 GB file is ~1,400 opens. Then each chunk waits for the previous one.
+- Fix plan: (1) open the object once per `growTo` and read it sequentially; (2) keep several chunk reads in flight per file (own reader per offset, `WriteAt`), which also targets the cold, latency-bound case. Measure each step with a read benchmark against the warm cache before deploying.
