@@ -232,10 +232,9 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
     ///   stack trace instead of silently succeeding, so a future recurrence of
     ///   [[003-domainconfig-loadall-desync]] (`domains` found unexpectedly
     ///   empty, cause unknown) leaves evidence of who did it instead of just
-    ///   being discovered empty after the fact. Legitimate user-driven removals
-    ///   (e.g. `removeDomain` on someone's last domain) still log — the stack
-    ///   trace is what tells a reader "expected" from "mystery", not the mere
-    ///   presence of the entry.
+    ///   being discovered empty after the fact. Confirmed removals go through
+    ///   `saveAfterRemoving`, which passes `intentionalClear` only when the
+    ///   removed domains were the last ones stored (prompts/133).
     public static func saveAll(_ configs: [DomainConfig], intentionalClear: Bool = false) {
         if configs.isEmpty, !intentionalClear, !loadAll().isEmpty {
             let stack = Thread.callStackSymbols
@@ -247,6 +246,16 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
             Shared.defaults.set(data, forKey: Shared.domainsKey)
         }
         NotificationCenter.default.post(name: .domainConfigChanged, object: nil)
+    }
+
+    /// Saves `remaining` after the system confirmed the removal of
+    /// `removedIDs` (prompts/133). Emptying the store counts as intentional
+    /// only when it held nothing but the removed domains, so unmounting the
+    /// last domain doesn't trip the 003 guard, while a stale in-memory list
+    /// (071) that would also drop other stored domains still does.
+    public static func saveAfterRemoving(_ removedIDs: Set<String>, remaining: [DomainConfig]) {
+        let onlyRemovedWereStored = loadAll().allSatisfy { removedIDs.contains($0.id) }
+        saveAll(remaining, intentionalClear: onlyRemovedWereStored)
     }
 
     public static func find(id: String) -> DomainConfig? {

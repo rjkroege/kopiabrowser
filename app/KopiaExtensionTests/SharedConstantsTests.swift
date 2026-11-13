@@ -79,6 +79,65 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertFalse(fired, "the known-intentional reset path (--reset-domains) must not be flagged as a mystery clear")
     }
 
+    // MARK: saveAfterRemoving (prompts/133)
+
+    func testSaveAfterRemovingTheLastDomainDoesNotFireTheGuard() {
+        let id = "sharedconstants-133-\(UUID().uuidString)"
+        DomainConfig.saveAll([DomainConfig(id: id, displayName: "Last", source: "test@x:/y")])
+
+        var fired = false
+        DomainConfig.onUnexpectedClear = { _ in fired = true }
+        defer {
+            DomainConfig.onUnexpectedClear = nil
+            DomainConfig.saveAll([], intentionalClear: true)
+        }
+
+        DomainConfig.saveAfterRemoving([id], remaining: []) // unmount of the last domain
+
+        XCTAssertFalse(fired, "removing the last stored domain is a deliberate clear")
+        XCTAssertTrue(DomainConfig.loadAll().isEmpty)
+    }
+
+    func testSaveAfterRemovingFromAStaleListStillFiresTheGuard() {
+        let a = "sharedconstants-133-a-\(UUID().uuidString)"
+        let b = "sharedconstants-133-b-\(UUID().uuidString)"
+        DomainConfig.saveAll([
+            DomainConfig(id: a, displayName: "A", source: "test@x:/a"),
+            DomainConfig(id: b, displayName: "B", source: "test@x:/b"),
+        ])
+
+        var fired = false
+        DomainConfig.onUnexpectedClear = { _ in fired = true }
+        defer {
+            DomainConfig.onUnexpectedClear = nil
+            DomainConfig.saveAll([], intentionalClear: true)
+        }
+
+        // A stale in-memory list (071) that no longer has B: removing A would
+        // also wipe B. That is the mystery-clear shape 003 guards.
+        DomainConfig.saveAfterRemoving([a], remaining: [])
+
+        XCTAssertTrue(fired, "a removal that would drop other stored domains must still fire the guard")
+    }
+
+    func testSaveAfterRemovingOneOfTwoKeepsTheOther() {
+        let a = "sharedconstants-133-a-\(UUID().uuidString)"
+        let b = DomainConfig(id: "sharedconstants-133-b-\(UUID().uuidString)", displayName: "B", source: "test@x:/b")
+        DomainConfig.saveAll([DomainConfig(id: a, displayName: "A", source: "test@x:/a"), b])
+
+        var fired = false
+        DomainConfig.onUnexpectedClear = { _ in fired = true }
+        defer {
+            DomainConfig.onUnexpectedClear = nil
+            DomainConfig.saveAll([], intentionalClear: true)
+        }
+
+        DomainConfig.saveAfterRemoving([a], remaining: [b])
+
+        XCTAssertFalse(fired)
+        XCTAssertEqual(DomainConfig.loadAll(), [b])
+    }
+
     func testEveryDomainConfigSaveAllCallSiteInProductionCodeIsAccountedFor() throws {
         // Regression guard for prompts/003: the original audit found three call
         // sites in DomainModel.swift plus the --reset-domains scripting hook in
@@ -110,7 +169,7 @@ final class SharedConstantsTests: XCTestCase {
         while let url = enumerator?.nextObject() as? URL {
             guard url.pathExtension == "swift", !url.path.contains("Tests/") else { continue }
             guard let contents = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            if contents.contains("DomainConfig.saveAll(") {
+            if contents.contains("DomainConfig.saveAll(") || contents.contains("DomainConfig.saveAfterRemoving(") {
                 found.insert(url.path.replacingOccurrences(of: repoRoot.path + "/", with: ""))
             }
         }

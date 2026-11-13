@@ -123,7 +123,7 @@ struct KopiaBrowserApp: App {
                     // logic so this raw-identifier path doesn't leave a stale
                     // DomainConfig entry behind — identifier-based match since
                     // --remove-domain-id takes a raw identifier, not a config.
-                    DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id != identifier })
+                    DomainConfig.saveAfterRemoving([identifier], remaining: DomainConfig.loadAll().filter { $0.id != identifier })
                     // prompts/091: mirror removeDomain(_:)'s state-dir cleanup
                     // too, after the writer's session closes (prompts/156).
                     WriterAgent.closeSessionThenRemoveState(for: [identifier])
