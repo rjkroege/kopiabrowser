@@ -1,7 +1,7 @@
 ---
 id: 134
 title: "KopiaWriter runs under launchd's jetsam thread limit of 32, untested past ~27 threads"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-07
@@ -59,3 +59,5 @@ So on macOS 27.2 the jetsam thread limit isn't enforced on a macOS launch
 agent: the writer went 3.6x past it with no effect. Nothing to change in
 the plist or the writer. Re-check if a future macOS starts enforcing it
 (rerun `threads134.sh`; a kill would show as a new writer pid).
+
+Closed 2026-11-13: no change needed.
