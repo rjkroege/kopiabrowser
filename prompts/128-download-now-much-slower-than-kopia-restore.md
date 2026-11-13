@@ -165,4 +165,13 @@ Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared befo
 | new, 8 readers | 37.9 s, 113 MB/s | — |
 
 - Five files under 1.2 GB, legacy, warm: ~400 MB/s each, 1.1 GB/s total; the reopen cost grows with file size.
-- Still to do: the §10 VM gate, then a host deploy (user go-ahead) and a repeat of the warm and cold Download Now of `moviez/G`.
+- §10 gate on 887b5a25: `make test`, `vm-test-swift --fixture` (ext 214/0 failed, app 91/0), `vm-e2e` (accept, write-accept), `vm-package-roundtrip` pass; `vm-ui-smoke` not run (guest screen locked).
+- Host Release 887b5a25 (build 3607, notarized) deployed 2026-11-13 (user go-ahead). Same Download Now of `moviez/G`, app kopia cache emptied first (build/dl128-fixed-2026-11-13.ndjson):
+
+| run | `kopia restore` | before (2026-11-13 04:50) | after (887b5a25) |
+|---|---|---|---|
+| cold | 349.2 s, 88 MB/s | 351.8 s, 86 MB/s | 264.8 s, 114 MB/s |
+| warm | 34.5 s, 896 MB/s | 70.3 s, 430 MB/s | 28.5 s, 1063 MB/s |
+
+- The app now beats `kopia restore` both cold (-24%) and warm (-17%). Warm per file 138–303 MB/s (was 25–130); the 5.62 GB file 28.4 s (was 58.9 s). Cold, the two largest files (5.62, 4.27 GB) set the wall at ~20 MB/s each once the other files are done; more readers per file (8 gave 113 vs 95 MB/s for one file in growbench) could shorten that tail.
+- Deploy note: fileproviderd first launched a stale ArchiveIntermediates Provider record (directory already deleted); fixed by `lsregister -u` on those paths, then `--reload-domains`.
