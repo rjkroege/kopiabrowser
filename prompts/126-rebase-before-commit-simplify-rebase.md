@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: design
 created: 2026-11-06
-updated: 2026-11-06
+updated: 2026-11-13
 tags: [rebase, commit, multi-client, lineage, kopia-immutability, conflict]
 ---
 
@@ -133,3 +133,7 @@ rather than prevents; there's no lock across machines.
   on the guest, or two VMs.
 - [[127-slow-storage-test-server]] widens the window between "read
   latest" and "save" so a live run can catch an overtaken commit.
+
+## Update 2026-11-13
+
+- Reviewed (user): stays backlog, high. No second writer today, but other tools and platforms writing the same sources are planned, so the multi-client case will come. Resume later.
