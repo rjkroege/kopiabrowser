@@ -644,14 +644,14 @@ final class DomainModelTests: XCTestCase {
         try await settle()
 
         XCTAssertEqual(fake.added.count, 2, model.statusMessage)
-        XCTAssertEqual(model.domains.map(\.displayName), ["src @ 13 Nov 2026 at 13:41", "src @ 13 Nov 2026 at 13:41 2"])
+        XCTAssertEqual(model.domains.map(\.displayName), ["src @ 13 Nov 2026 at 13:41", "src @ 13 Nov 2026 at 13:41-2"])
         XCTAssertEqual(Set(model.domains.map(\.id)).count, 2)
     }
 
     func testUniqueDisplayName() {
         XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: []), "A")
-        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A"]), "A 2")
-        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A", "A 2", "A 3"]), "A 4")
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A"]), "A-2")
+        XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A", "A-2", "A-3"]), "A-4")
     }
 
     @MainActor

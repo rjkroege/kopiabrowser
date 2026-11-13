@@ -621,12 +621,14 @@ final class DomainModel: ObservableObject {
         }
     }
 
-    /// `name`, or `name 2`, `name 3`, … : the first not in `taken`.
+    /// `name`, or `name-2`, `name-3`, … : the first not in `taken`. A
+    /// hyphen, not a space: the CloudStorage folder name drops spaces
+    /// ("Pin 2" would be KopiaBrowser-Pin2).
     nonisolated static func uniqueDisplayName(_ name: String, taken: Set<String>) -> String {
         guard taken.contains(name) else { return name }
         var n = 2
-        while taken.contains("\(name) \(n)") { n += 1 }
-        return "\(name) \(n)"
+        while taken.contains("\(name)-\(n)") { n += 1 }
+        return "\(name)-\(n)"
     }
 
     /// "Restore from…" (prompts/054): mounts one chosen manifest as its own
