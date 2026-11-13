@@ -1,11 +1,11 @@
 ---
 id: 128
 title: "\"Download Now\" of a 13 GB folder takes 102 s in the mount; `kopia restore` of the same folder takes 13 s"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-11-06
-updated: 2026-11-12
+updated: 2026-11-13
 tags: [performance, download, fetchContents, writer, prefetch]
 related: [124, 129, 132]
 ---
@@ -149,3 +149,30 @@ Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared befo
 - Warm: the app is 2x slower, and per-file rate sets the wall time: the 5.62 GB file took 58.9 s alone (95 MB/s), the 4.27 GB one 38.6 s (111 MB/s). The CLI finished all 30.2 GB in 34.5 s, so its per-file rate is well above ours.
 - Cause found in code: `prefetch.Cache.growTo` calls `Repo.ReadFile` once per 4 MB chunk, and `Repo.ReadFile` (`kopiafp.go:309`) decodes the DirEntry, **re-opens the object** (for a large file, loading and parsing its indirect index object), seeks, and reads 4 MB, every call. A 5.6 GB file is ~1,400 opens. Then each chunk waits for the previous one.
 - Fix plan: (1) open the object once per `growTo` and read it sequentially; (2) keep several chunk reads in flight per file (own reader per offset, `WriteAt`), which also targets the cold, latency-bound case. Measure each step with a read benchmark against the warm cache before deploying.
+
+## Fix (2026-11-13, branch fix-128)
+
+- `Repo.OpenFile` (`kopiafp.go`): open a file's object once; `ReadFile` now wraps it.
+- `prefetch.Cache.growTo`: with a `FileOpener` Reader, `GrowReaders` (default 4) chunk readers each open the object once and take 4 MB chunks in file order, `WriteAt` into the sparse file; first error stops the rest; a short object is still an error. Readers without `OpenFile` (test fakes) keep the one-at-a-time `ReadFile` path.
+- `DefaultMaxConcurrentGrowth` 4 → 8: fileproviderd runs 8 `fetchContents` at once, so 4 of them were waiting on the growth semaphore.
+- Tests: `prefetch/parallel_test.go` (one open per reader, no `ReadFile`, 2–4 reads in flight, bytes correct, short object and open errors). `make test` passes.
+- `cmd/growbench`: whole-file growths through the real `prefetch.Cache.EnsureInto` against a repository (read-only), `-legacy` for the old behaviour. Host, production repo through the kopia CLI's config and cache, one 4.27 GB file:
+
+| | cold | warm |
+|---|---|---|
+| legacy (reopen per chunk, 1 reader) | 88.2 s, 48 MB/s | 9.5 s, 449 MB/s |
+| new, 4 readers | 44.9 s, 95 MB/s | 4.5 s, 943 MB/s |
+| new, 8 readers | 37.9 s, 113 MB/s | — |
+
+- Five files under 1.2 GB, legacy, warm: ~400 MB/s each, 1.1 GB/s total; the reopen cost grows with file size.
+- §10 gate on 887b5a25: `make test`, `vm-test-swift --fixture` (ext 214/0 failed, app 91/0), `vm-e2e` (accept, write-accept), `vm-package-roundtrip` pass; `vm-ui-smoke` PASS after the guest was unlocked.
+- Host Release 887b5a25 (build 3607, notarized) deployed 2026-11-13 (user go-ahead). Same Download Now of `moviez/G`, app kopia cache emptied first (build/dl128-fixed-2026-11-13.ndjson):
+
+| run | `kopia restore` | before (2026-11-13 04:50) | after (887b5a25) |
+|---|---|---|---|
+| cold | 349.2 s, 88 MB/s | 351.8 s, 86 MB/s | 264.8 s, 114 MB/s |
+| warm | 34.5 s, 896 MB/s | 70.3 s, 430 MB/s | 28.5 s, 1063 MB/s |
+
+- The app now beats `kopia restore` both cold (-24%) and warm (-17%). Warm per file 138–303 MB/s (was 25–130); the 5.62 GB file 28.4 s (was 58.9 s). Cold, the two largest files (5.62, 4.27 GB) set the wall at ~20 MB/s each once the other files are done; more readers per file (8 gave 113 vs 95 MB/s for one file in growbench) could shorten that tail.
+- Deploy note: fileproviderd first launched a stale ArchiveIntermediates Provider record (directory already deleted); fixed by `lsregister -u` on those paths, then `--reload-domains`.
+- Resolution (2026-11-13, user): done; merged to main. Optional follow-up not filed: 8 readers per growth for the cold large-file tail.

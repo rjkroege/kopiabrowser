@@ -302,35 +302,40 @@ func readDirWith(ctx context.Context, rep repo.Repository, dirEntryJSON []byte) 
 	return children, nil
 }
 
-// ReadFile fills buf with the content of the file described by dirEntryJSON,
-// starting at offset. It returns the number of bytes read; a short count
-// (with nil error) means the range extended past end of file, n == 0 means
-// offset is at or past end of file.
-func (r *Repo) ReadFile(ctx context.Context, dirEntryJSON []byte, offset int64, buf []byte) (int, error) {
+// OpenFile opens the content object of the file described by dirEntryJSON
+// once, for reading ranges with Seek and Read (prompts/128: a large file's
+// object open loads its index object, so a reader that reopens per chunk
+// pays that again for every chunk). The reader is not safe for concurrent
+// use; open one per goroutine.
+func (r *Repo) OpenFile(ctx context.Context, dirEntryJSON []byte) (io.ReadSeekCloser, error) {
 	de, err := DecodeDirEntry(dirEntryJSON)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	if de.Type != snapshot.EntryTypeFile {
-		return 0, errors.Errorf("ReadFile on non-file entry %q (type %q)", de.Name, de.Type)
+		return nil, errors.Errorf("ReadFile on non-file entry %q (type %q)", de.Name, de.Type)
 	}
 
 	f, ok := snapshotfs.EntryFromDirEntry(r.read, de).(fs.File)
 	if !ok {
-		return 0, errors.Errorf("entry %q did not yield a file", de.Name)
+		return nil, errors.Errorf("entry %q did not yield a file", de.Name)
 	}
 
 	reader, err := f.Open(ctx)
 	if err != nil {
-		return 0, errors.Wrapf(err, "opening %q", de.Name)
+		return nil, errors.Wrapf(err, "opening %q", de.Name)
 	}
-	defer reader.Close() //nolint:errcheck
 
-	if offset > 0 {
-		if _, err := reader.Seek(offset, io.SeekStart); err != nil {
-			return 0, errors.Wrapf(err, "seeking %q to %d", de.Name, offset)
-		}
+	return reader, nil
+}
+
+// readAtFrom fills buf from reader starting at offset, with ReadFile's
+// result convention: a short count (nil error) means the range extended past
+// end of file, n == 0 means offset is at or past end of file.
+func readAtFrom(reader io.ReadSeeker, offset int64, buf []byte) (int, error) {
+	if _, err := reader.Seek(offset, io.SeekStart); err != nil {
+		return 0, errors.Wrapf(err, "seeking to %d", offset)
 	}
 
 	n, err := io.ReadFull(reader, buf)
@@ -338,7 +343,22 @@ func (r *Repo) ReadFile(ctx context.Context, dirEntryJSON []byte, offset int64, 
 		return n, nil
 	}
 
-	return n, errors.Wrapf(err, "reading %q", de.Name)
+	return n, errors.Wrap(err, "reading")
+}
+
+// ReadFile fills buf with the content of the file described by dirEntryJSON,
+// starting at offset. It returns the number of bytes read; a short count
+// (with nil error) means the range extended past end of file, n == 0 means
+// offset is at or past end of file. It opens the object on every call; for
+// many ranges of one file use OpenFile.
+func (r *Repo) ReadFile(ctx context.Context, dirEntryJSON []byte, offset int64, buf []byte) (int, error) {
+	reader, err := r.OpenFile(ctx, dirEntryJSON)
+	if err != nil {
+		return 0, err
+	}
+	defer reader.Close() //nolint:errcheck
+
+	return readAtFrom(reader, offset, buf)
 }
 
 // ReadSymlink returns the target path of the symlink described by

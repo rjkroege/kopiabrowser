@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -21,7 +22,8 @@ import (
 const (
 	DefaultWindow              = 64 << 20 // 64 MiB
 	DefaultMaxFiles            = 64       // resident sparse files, LRU-evicted over this
-	DefaultMaxConcurrentGrowth = 4
+	DefaultMaxConcurrentGrowth = 8        // fileproviderd runs 8 fetchContents at once (prompts/128)
+	DefaultGrowReaders         = 4        // chunk reads in flight per growth (prompts/128)
 
 	growChunk = 4 << 20 // matches DomainSession.read's Swift-side chunk size
 )
@@ -62,6 +64,7 @@ type Options struct {
 	Window              int64
 	MaxFiles            int
 	MaxConcurrentGrowth int
+	GrowReaders         int
 	MaxBytes            int64
 	FreeSpace           FreeSpaceFunc
 }
@@ -73,6 +76,13 @@ var bucketPrefetch = []byte("prefetch")
 // step reads content through the exact same path a direct fetch would.
 type Reader interface {
 	ReadFile(ctx context.Context, deJSON []byte, offset int64, buf []byte) (int, error)
+}
+
+// FileOpener is an optional Reader extension (*gokopiafp.Repo has it). With
+// it, a growth opens the file's object once per chunk reader instead of once
+// per chunk, and keeps GrowReaders chunk reads in flight (prompts/128).
+type FileOpener interface {
+	OpenFile(ctx context.Context, deJSON []byte) (io.ReadSeekCloser, error)
 }
 
 type persistedEntry struct {
@@ -109,6 +119,7 @@ type Cache struct {
 	maxBytes  int64
 	freeSpace FreeSpaceFunc
 	growSem   chan struct{}
+	readers   int // GrowReaders
 	rec       *stats.Recorder
 
 	mu       sync.Mutex
@@ -140,6 +151,9 @@ func OpenOptions(dir string, o Options, rec *stats.Recorder) (*Cache, error) {
 	if o.MaxConcurrentGrowth <= 0 {
 		o.MaxConcurrentGrowth = DefaultMaxConcurrentGrowth
 	}
+	if o.GrowReaders <= 0 {
+		o.GrowReaders = DefaultGrowReaders
+	}
 
 	if o.MaxBytes <= 0 {
 		o.MaxBytes = DefaultMaxBytes
@@ -166,6 +180,7 @@ func OpenOptions(dir string, o Options, rec *stats.Recorder) (*Cache, error) {
 		maxBytes:  o.MaxBytes,
 		freeSpace: o.FreeSpace,
 		growSem:   make(chan struct{}, o.MaxConcurrentGrowth),
+		readers:   o.GrowReaders,
 		rec:       rec,
 		entries:   map[string]*entry{},
 		lru:       list.New(),
@@ -644,35 +659,89 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 		return nil
 	}
 
-	buf := make([]byte, growChunk)
-	pos := from
-
-	for pos < to {
-		want := to - pos
-		if want > int64(len(buf)) {
-			want = int64(len(buf))
-		}
-
-		n, err := r.ReadFile(context.Background(), deJSON, pos, buf[:want])
-		if err != nil {
-			return errors.Wrap(err, "reading from repository")
-		}
-
-		if n == 0 {
-			// The object ends before the DirEntry's FileSize said it would
-			// (repository corruption). Recording [from,to) anyway would
-			// serve zeros past the object's end as content.
-			return errors.Errorf("short repository read: object ends at %d, wanted bytes up to %d", pos, to)
-		}
-
-		if _, err := f.WriteAt(buf[:n], pos); err != nil {
-			return errors.Wrap(err, "writing prefetch cache file")
-		}
-
-		pos += int64(n)
+	// Chunks of growChunk are handed out in file order to up to c.readers
+	// readers. With a FileOpener each reader opens the object once; without
+	// one (test fakes) a single reader calls ReadFile per chunk.
+	chunks := (to - from + growChunk - 1) / growChunk
+	opener, hasOpener := r.(FileOpener)
+	readers := 1
+	if hasOpener {
+		readers = int(min(int64(c.readers), chunks))
 	}
 
-	return nil
+	var (
+		next    atomic.Int64 // next chunk index
+		failed  atomic.Bool
+		errOnce sync.Once
+		first   error
+		wg      sync.WaitGroup
+	)
+	fail := func(err error) {
+		errOnce.Do(func() { first = err })
+		failed.Store(true)
+	}
+
+	for range readers {
+		wg.Go(func() {
+			ctx := context.Background()
+			readAt := func(off int64, buf []byte) (int, error) { return r.ReadFile(ctx, deJSON, off, buf) }
+			if hasOpener {
+				rd, err := opener.OpenFile(ctx, deJSON)
+				if err != nil {
+					fail(errors.Wrap(err, "reading from repository"))
+					return
+				}
+				defer rd.Close() //nolint:errcheck
+				readAt = func(off int64, buf []byte) (int, error) { return readAtFrom(rd, off, buf) }
+			}
+
+			buf := make([]byte, growChunk)
+			for !failed.Load() {
+				i := next.Add(1) - 1
+				if i >= chunks {
+					return
+				}
+				pos := from + i*growChunk
+				want := min(to-pos, growChunk)
+
+				n, err := readAt(pos, buf[:want])
+				if err != nil {
+					fail(errors.Wrap(err, "reading from repository"))
+					return
+				}
+				if int64(n) < want {
+					// The object ends before the DirEntry's FileSize said it
+					// would (repository corruption). Recording [from,to)
+					// anyway would serve zeros past the object's end as
+					// content.
+					fail(errors.Errorf("short repository read: object ends at %d, wanted bytes up to %d", pos+int64(n), to))
+					return
+				}
+				if _, err := f.WriteAt(buf[:n], pos); err != nil {
+					fail(errors.Wrap(err, "writing prefetch cache file"))
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	return first
+}
+
+// readAtFrom is gokopiafp.ReadAtFrom (this package doesn't import gokopiafp):
+// seek, then read buf full; a short count with nil error means end of file.
+func readAtFrom(rd io.ReadSeeker, off int64, buf []byte) (int, error) {
+	if _, err := rd.Seek(off, io.SeekStart); err != nil {
+		return 0, errors.Wrapf(err, "seeking to %d", off)
+	}
+
+	n, err := io.ReadFull(rd, buf)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return n, nil
+	}
+
+	return n, err
 }
 
 // Close closes the underlying bbolt database. Sparse files and their bbolt
