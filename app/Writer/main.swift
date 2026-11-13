@@ -256,4 +256,16 @@ term.setEventHandler {
 term.resume()
 
 wlog.info("KopiaWriter started pid \(getpid()) rev \(rev, privacy: .public)")
+
+// Staging files a Provider never cleaned up (it died between a call and its
+// move or remove): sweep at start and hourly, since the writer outlives
+// Providers (prompts/138).
+let sweep = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+sweep.schedule(deadline: .now(), repeating: .seconds(3600))
+sweep.setEventHandler {
+    let n = WriterClient.sweepStaging().count
+    if n > 0 { wlog.info("staging sweep removed \(n) entries") }
+}
+sweep.resume()
+
 dispatchMain()

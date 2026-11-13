@@ -250,3 +250,66 @@ final class SharedConstantsTests: XCTestCase {
         XCTAssertFalse(test.path.hasPrefix(real.path), test.path)
     }
 }
+
+/// prompts/138: the writer's sweep of orphaned staging entries.
+final class WriterStagingSweepTests: XCTestCase {
+    private var container: URL!
+
+    override func setUpWithError() throws {
+        container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sweep-\(UUID().uuidString)", isDirectory: true)
+        for d in WriterClient.stagingDirs {
+            try FileManager.default.createDirectory(at: container.appendingPathComponent(d),
+                                                    withIntermediateDirectories: true)
+        }
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: container)
+    }
+
+    private func plant(_ dir: String, _ name: String, package: Bool = false) throws -> String {
+        let p = container.appendingPathComponent(dir).appendingPathComponent(name)
+        if package {
+            try FileManager.default.createDirectory(at: p, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: p.appendingPathComponent("inner"))
+        } else {
+            try Data("x".utf8).write(to: p)
+        }
+        return p.path
+    }
+
+    func testEntriesPastTheAgeAreRemovedFromBothDirs() throws {
+        let a = try plant("writer-incoming", "a")
+        let b = try plant("writer-outgoing", "b", package: true)
+        let removed = WriterClient.sweepStaging(container: container,
+                                                now: Date().addingTimeInterval(WriterClient.stagingMaxAge + 60))
+        XCTAssertEqual(Set(removed), [a, b])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: a))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: b))
+    }
+
+    func testFreshEntriesAreKept() throws {
+        let a = try plant("writer-incoming", "a")
+        let removed = WriterClient.sweepStaging(container: container,
+                                                now: Date().addingTimeInterval(WriterClient.stagingMaxAge - 60))
+        XCTAssertEqual(removed, [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a))
+    }
+
+    /// A clone keeps its source's old mtime; only ctime says it's new.
+    func testOldModificationDateDoesNotMakeAFreshEntryStale() throws {
+        let a = try plant("writer-outgoing", "clone")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0),
+                                               .creationDate: Date(timeIntervalSince1970: 0)],
+                                              ofItemAtPath: a)
+        XCTAssertEqual(WriterClient.sweepStaging(container: container), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a))
+    }
+
+    func testMissingDirsAndContainerAreFine() throws {
+        try FileManager.default.removeItem(at: container)
+        XCTAssertEqual(WriterClient.sweepStaging(container: container), [])
+        XCTAssertEqual(WriterClient.sweepStaging(container: nil), [])
+    }
+}
