@@ -354,6 +354,13 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 		if subpathMissingIn != "" {
 			s.st.SetMeta(metaSubpathMissingIn, "")
 			s.noteBacking(backingSubpath, latest.ID, false)
+
+			// Edits held while the slice was gone (createSnapshotChecked)
+			// get a commit now, not at the next unrelated edit. Scheduled
+			// from a goroutine: this holds the actor slot the commit needs.
+			if s.st.DirtyCount() > 0 {
+				go s.deb.schedule()
+			}
 		}
 	}
 

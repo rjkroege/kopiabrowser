@@ -99,16 +99,24 @@ func (s *Session) noteBacking(what, manifest string, missing bool) {
 		return
 	}
 
-	if missing {
+	switch {
+	case missing && what == backingSubpath:
+		s.st.SetMeta(metaBackingMissing, time.Now().UTC().Format(time.RFC3339))
+		log.Printf("[%s] backing missing: subpath %q is not in source %q's latest manifest %q", tag, s.subpath, s.source, manifest)
+	case missing:
 		s.st.SetMeta(metaBackingMissing, time.Now().UTC().Format(time.RFC3339))
 		log.Printf("[%s] backing missing: %s %q manifest=%q is not in the repository", tag, what, s.source, manifest)
-	} else {
+	default:
 		s.st.SetMeta(metaBackingMissing, "")
 		if s.commitsBlocked() {
 			s.st.SetMeta(metaCommitsBlocked, "")
 			log.Printf("[%s] commits unblocked: source %q has snapshots again", tag, s.source)
 		}
-		log.Printf("[%s] backing restored: %s %q manifest=%q is in the repository again", tag, what, s.source, manifest)
+		if what == backingSubpath {
+			log.Printf("[%s] backing restored: subpath %q is in source %q's latest manifest %q again", tag, s.subpath, s.source, manifest)
+		} else {
+			log.Printf("[%s] backing restored: %s %q manifest=%q is in the repository again", tag, what, s.source, manifest)
+		}
 	}
 
 	s.rec.Record(stats.BackingEvent{What: what, Source: s.source, Manifest: manifest, Missing: missing})
@@ -122,7 +130,7 @@ func (s *Session) noteBacking(what, manifest string, missing bool) {
 		kind = "source.missing"
 	}
 
-	s.emit(kind, map[string]any{"what": what, "source": s.source, "manifest": manifest})
+	s.emit(kind, map[string]any{"what": what, "source": s.source, "subpath": s.subpath, "manifest": manifest})
 }
 
 // isContentGone reports whether a read failed because the object, one of its

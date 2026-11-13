@@ -56,7 +56,7 @@ func (f *subpathFixture) registerTop(t *testing.T, ext *store.Store, name string
 	return id
 }
 
-// eventsWhat counts events of kind whose "what" field is what.
+// countWhat counts events of kind whose "what" field is what.
 func (l *eventLog) countWhat(kind, what string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -84,6 +84,10 @@ func TestSubpathDeletedFromSourceIsBackingGone(t *testing.T) {
 
 	h := f.openSlice(t, m, "media")
 	s, _ := m.session(h)
+
+	// Record debounce fires instead of committing behind the test's back.
+	fired := make(chan string, 16)
+	s.deb = newDebouncer(10*time.Millisecond, time.Second, func(tr string) { fired <- tr })
 
 	// Another client deletes media/ from the source.
 	f.externalCommit(t, func(ext *store.Store) {
@@ -130,9 +134,12 @@ func TestSubpathDeletedFromSourceIsBackingGone(t *testing.T) {
 		t.Fatalf("a held commit wrote manifest %s", got.ID)
 	}
 
-	// Another client brings media/ back: the state clears and the held edit
-	// commits into it.
-	time.Sleep(10 * time.Millisecond) // a strictly later StartTime
+	// Another client brings media/ back: the state clears, a commit is
+	// scheduled for the held edit, and it commits into media/.
+	time.Sleep(100 * time.Millisecond) // a strictly later StartTime; lets the edit's own fire land
+	for len(fired) > 0 {
+		<-fired
+	}
 	f.externalCommit(t, func(*store.Store) {})
 
 	if err := s.rebaseToLatest(ctx); err != nil {
@@ -145,6 +152,12 @@ func TestSubpathDeletedFromSourceIsBackingGone(t *testing.T) {
 
 	if n := events.countWhat("source.restored", backingSubpath); n != 1 {
 		t.Errorf("source.restored(subpath) emitted %d times, want 1", n)
+	}
+
+	select {
+	case <-fired:
+	case <-time.After(5 * time.Second):
+		t.Error("no commit scheduled for the held edit after the slice came back")
 	}
 
 	commit(t, m, h)
