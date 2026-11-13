@@ -557,7 +557,7 @@ final class DomainModel: ObservableObject {
                         return
                     }
                     self.domains.removeAll { $0.id == cfg.id }
-                    DomainConfig.saveAll(self.domains)
+                    DomainConfig.saveAfterRemoving([cfg.id], remaining: self.domains)
                     WriterAgent.closeSessionThenRemoveState(for: [cfg.id]) { step() }
                 }
             }
@@ -762,7 +762,7 @@ final class DomainModel: ObservableObject {
                 }
 
                 self.domains.removeAll { $0.id == config.id }
-                DomainConfig.saveAll(self.domains)
+                DomainConfig.saveAfterRemoving([config.id], remaining: self.domains)
                 // prompts/156: the writer's session outlives the Provider;
                 // close it (flushing pending edits) before the state goes.
                 WriterAgent.closeSessionThenRemoveState(for: [config.id])
