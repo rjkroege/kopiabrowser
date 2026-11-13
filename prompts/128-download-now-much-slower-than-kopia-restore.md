@@ -1,11 +1,11 @@
 ---
 id: 128
 title: "\"Download Now\" of a 13 GB folder takes 102 s in the mount; `kopia restore` of the same folder takes 13 s"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-11-06
-updated: 2026-11-12
+updated: 2026-11-13
 tags: [performance, download, fetchContents, writer, prefetch]
 related: [124, 129, 132]
 ---
@@ -165,7 +165,7 @@ Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared befo
 | new, 8 readers | 37.9 s, 113 MB/s | — |
 
 - Five files under 1.2 GB, legacy, warm: ~400 MB/s each, 1.1 GB/s total; the reopen cost grows with file size.
-- §10 gate on 887b5a25: `make test`, `vm-test-swift --fixture` (ext 214/0 failed, app 91/0), `vm-e2e` (accept, write-accept), `vm-package-roundtrip` pass; `vm-ui-smoke` not run (guest screen locked).
+- §10 gate on 887b5a25: `make test`, `vm-test-swift --fixture` (ext 214/0 failed, app 91/0), `vm-e2e` (accept, write-accept), `vm-package-roundtrip` pass; `vm-ui-smoke` PASS after the guest was unlocked.
 - Host Release 887b5a25 (build 3607, notarized) deployed 2026-11-13 (user go-ahead). Same Download Now of `moviez/G`, app kopia cache emptied first (build/dl128-fixed-2026-11-13.ndjson):
 
 | run | `kopia restore` | before (2026-11-13 04:50) | after (887b5a25) |
@@ -175,3 +175,4 @@ Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared befo
 
 - The app now beats `kopia restore` both cold (-24%) and warm (-17%). Warm per file 138–303 MB/s (was 25–130); the 5.62 GB file 28.4 s (was 58.9 s). Cold, the two largest files (5.62, 4.27 GB) set the wall at ~20 MB/s each once the other files are done; more readers per file (8 gave 113 vs 95 MB/s for one file in growbench) could shorten that tail.
 - Deploy note: fileproviderd first launched a stale ArchiveIntermediates Provider record (directory already deleted); fixed by `lsregister -u` on those paths, then `--reload-domains`.
+- Resolution (2026-11-13, user): done; merged to main. Optional follow-up not filed: 8 readers per growth for the cold large-file tail.
