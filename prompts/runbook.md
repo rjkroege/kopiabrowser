@@ -756,6 +756,22 @@ descendants it reports as deleted on the next `workingSet.changes`.
 
   Swift's `createItem start` line now carries `mayAlreadyExist=` and
   `deletionConflicted=`.
+- **2026-11-15 (154 live check):** Go's log is off in Release, so
+  item.create's answer carries `reimport` (`matched`, `none`, `created`)
+  and Swift logs reimports at **.error** (kept in the persisted log, also on
+  the host): `createItem start … mayAlreadyExist=true` and `createItem done
+  … reimport=matched` (or `reimport=none (unmatched, no item)`). A
+  `createItem failed … already-exists` for a reimport is a local, not yet
+  uploaded item; it should match once its upload lands. One that keeps
+  failing is a bug. To force a reimport on the **guest** (Debug only; never
+  on the host's real domains):
+
+  ```sh
+  ./tools/vm/vm.sh run 'osascript -e "tell application id \"org.liqui.kopiabrowser\" to quit"; sleep 3; open -n ~/Deploy/KopiaBrowser.app --args --reimport-domain KopiaTest'
+  ```
+
+  It logs `reimport-domain <id> (KopiaTest): … reimport started` (app,
+  .error), then a createItem per item fileproviderd holds.
 - A date-only modify (`modifyItem start … fields=192 … contents=false`) is
   stored: `[session] item.modify modTime ok: id=… modTime=… changed=true`.
   If the same item's `fields=192` repeats, fileproviderd isn't taking the

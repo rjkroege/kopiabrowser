@@ -1,11 +1,11 @@
 ---
 id: 154
 title: "createItem with .mayAlreadyExist and no contents for a file opens \"\", answers op-failed and is retried forever"
-status: review
+status: done
 priority: medium
 type: bug
 created: 2026-11-09
-updated: 2026-11-12
+updated: 2026-11-15
 tags: [fileprovider, createItem, mayAlreadyExist, error-mapping, 120]
 ---
 
@@ -118,3 +118,22 @@ Tests (red at 98589295, green at ccd8014e):
 
 - After these Findings, 24322756 (2026-11-11) changed `reimportMatch`'s mtime test (ops.go) to "less than 1 s apart" instead of "same truncated second", after a flaky guest test; the 164 final gate passed with it. In host Release c28b6ef0 (dd4e66ec).
 - Live check left (user): only a real reimport (after a stream reset or a domain re-add over existing state) tests this. Check the log for a `createItem start ... mayAlreadyExist=true` line (logged at .info) with no endless retry, then mark it done.
+
+## Live check 2026-11-15 (guest): done, with one fix
+
+The user chose to trigger a reimport on the guest instead of waiting for one on the host. Branch `fix-154`:
+
+- **8c87f979: making it visible and triggering it.**
+  - item.create's answer carries `reimport` (`matched` / `none` / `created`), because a Release build discards Go's log. Go test `TestReimportAnswerSaysHowItWasHandled`: it failed first and passes now.
+  - Swift logs `.mayAlreadyExist` creates (start and done) at `.error`, so a natural reimport on the host is kept in the persisted log.
+  - Debug-only app flag `--reimport-domain <id|name>`, which calls `reimportItems(below: .rootContainer)` (runbook §2, 2026-11-15).
+- **First guest reimport (8c87f979) found a bug.** `link-to-readme` (a symlink) was answered `already-exists` on every retry (0, 5, 11, 18 s, …), because symlinks never matched. That is the retry-forever shape this issue forbids.
+- **cd0257ad: the fix.** A symlink now matches a Clean record with the same target. This is the analogue of decision 6 for symlinks, which the decision didn't cover. Tests: Go `TestReimportMatchesCleanSymlinkByTarget`, which failed first with the same already-exists; Swift `testReimportMatchesTheExistingSymlink154`.
+- **Guest reimports on cd0257ad.** Every root item matched (`reimport=matched`), including `link-to-readme` on the first try. A leftover dataless test file answered `reimport=none` (the nil-item path, seen live). Locally created or edited files that were not yet uploaded (`new154.txt`, `aud154.txt`, `empty.txt` after an append) collided with `already-exists` on fileproviderd's backoff, then matched once their debounce upload made them Clean (about 35–40 s). Nothing retried forever.
+- **Gate on cd0257ad:**
+  - `make test` PASS;
+  - `vm-test-swift ARGS=--fixture`: ext 222 tests, 1 skipped, 0 failures; app 94, 0 failures;
+  - `vm-ui-smoke` PASS; `vm-package-roundtrip` PASS; `vm-e2e` PASS (accept, write-accept); `vm-fixture` restored.
+- **actionaudit** over the write+reimport window (guest 04:14:40–04:15:31 PST, upload `05a1474e`): 0 missing, 0 unexplained, 0 mismatch.
+- Not seen yet: a natural reimport on the host. If one shows up, grep the persisted log for `mayAlreadyExist=true`.
+
