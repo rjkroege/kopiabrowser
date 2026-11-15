@@ -163,5 +163,5 @@ The user did some ops and then unmounted debugexercise (06:47:04). Unified log, 
 - So nothing went wrong, but no request actually raced a close live. That race is covered by the Go tests (`session/closing_test.go`, `store/closed_test.go`).
 - `no DomainConfig for domain …` bursts at 06:36:35 and 06:40:15 on two newly added domains are the known startup race (013, 065). Their sessions opened about 1 s later.
 
-The two New bugs above (`bad-handle` → `.notAuthenticated` keeping a stale handle; adoption racing `repo.closeDomain`) are still unfiled.
+The two New bugs above (`bad-handle` → `.notAuthenticated` keeping a stale handle; adoption racing `repo.closeDomain`) are filed as 177 and 178 (2026-11-15).
 
