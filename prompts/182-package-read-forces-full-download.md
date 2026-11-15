@@ -46,3 +46,14 @@ KopiaTest r/w on the guest: put a small `.utm` (or any package type registered o
 ## Out of scope
 
 Holes on download (180), re-reading a running VM's image at every snapshot (181), and Evict deleting a download in flight (179, which also hit this folder earlier the same morning).
+
+## Update 2026-11-15 (afternoon): the reader is QuickLook, not UTM
+
+Answers question 1 on the host, without private log data. With UTM quit, the user evicted `virtual-machines` in Finder at 12:16:44:
+- 12:16:44: FS snapshot `evict` mutations for all nine package members, for both bundles.
+- 12:16:48.885: `com.apple.quicklook.ThumbnailsAgent` (pid 1267) took two coordinated read claims, CBBE4D60… and 3B800DFB…, one per `.utm` package. filecoordinationd logged both as "waiting for provider org.liqui.kopiabrowser.provider to provide".
+- 12:16:48.886: fileproviderd logged `NSFileCoordinator requested … to provide item` for those two readerIDs (options 0x1, range full). It then persisted `fetch-content` jobs FP1–FP9 for i184–i193 with `why:materialization|itemChangedRemotely`. That includes i187, the 56 GB `.img`.
+
+So Finder's thumbnailer reads the package root to draw its icon, and fileproviderd answers that read by materializing the whole package. UTM isn't needed for this. It explains the 07:45:31 re-download as well, and it means any evict of a large package shown in a Finder window comes straight back.
+
+Next for question 2/3: does the thumbnailer still read if the package's members are reported with a thumbnail or `contentPolicy`? Or does a QuickLook thumbnail extension for `.utm`, or Finder in list view without icon previews, avoid the read? (Try icon view vs list view, and `qlmanage -r cache`.)
