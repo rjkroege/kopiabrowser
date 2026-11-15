@@ -1173,7 +1173,7 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	defer func() { s.rec.Record(stats.OpEvent{Op: "item.create", Outcome: outcome}) }()
 
 	if a.MayAlreadyExist {
-		if rec, ok := s.reimportMatch(a.ParentID, a.Name, a.Type, a.ContentPath, a.Size, a.ModTime); ok {
+		if rec, ok := s.reimportMatch(ctx, a.ParentID, a.Name, a.Type, a.ContentPath, a.SymlinkTarget, a.Size, a.ModTime); ok {
 			// createItem: "The best user experience is to match the requested
 			// item to one on the server". Answering the existing record (its
 			// ID and version) makes fileproviderd adopt it: no upload, no
@@ -1327,11 +1327,13 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 // decision 6): the same parent, name and type; then, for a file, the same
 // size and mtime (to the second) as a clean record. A directory matches on
 // name and type alone. size is the template's (for a file sent without
-// contents); with contents the content file's size counts. Symlinks and
-// packages never match: no content hashing, and nothing cheap tells their
-// contents apart. A record the parent's listing never registered isn't
+// contents); with contents the content file's size counts. A symlink
+// matches a clean record with the same target (prompts/154 live check: one
+// that never matched was answered already-exists on every retry). Packages
+// never match: no content hashing, and nothing cheap tells their contents
+// apart. A record the parent's listing never registered isn't
 // found either: fileproviderd only holds items we listed.
-func (s *Session) reimportMatch(parentID, name, typ, contentPath string, size *int64, modTime time.Time) (store.Record, bool) {
+func (s *Session) reimportMatch(ctx context.Context, parentID, name, typ, contentPath, symlinkTarget string, size *int64, modTime time.Time) (store.Record, bool) {
 	id, ok := s.st.ChildID(parentID, name)
 	if !ok {
 		return store.Record{}, false
@@ -1382,6 +1384,20 @@ func (s *Session) reimportMatch(parentID, name, typ, contentPath string, size *i
 		}
 
 		if it.Size != want || apart >= time.Second {
+			return store.Record{}, false
+		}
+
+		return rec, true
+
+	case string(snapshot.EntryTypeSymlink):
+		if rec.Modified() || symlinkTarget == "" {
+			return store.Record{}, false
+		}
+
+		// A target that can't be read doesn't match; the create then
+		// collides and fileproviderd retries it later.
+		it, err := s.itemFromRecordLive(ctx, rec)
+		if err != nil || it.SymlinkTarget != symlinkTarget {
 			return store.Record{}, false
 		}
 

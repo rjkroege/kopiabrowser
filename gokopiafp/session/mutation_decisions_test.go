@@ -260,6 +260,37 @@ func TestReimportMatchesDirectoryByNameAndType(t *testing.T) {
 	}
 }
 
+// 154 live check (guest, 2026-11-15): after reimportItems(below: root), the
+// fixture's link-to-readme was answered already-exists on every retry
+// (0, 5, 11, 18 s, ...): a symlink never matched, so it was never resolved.
+// A symlink matches a clean record by name, type and target.
+func TestReimportMatchesCleanSymlinkByTarget(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+
+	link := enumerate(t, m, handle, "root")["link-to-readme"]
+	if link.Type != "s" || link.SymlinkTarget == "" {
+		t.Fatalf("fixture link-to-readme = %+v; want a symlink with a target", link)
+	}
+
+	it := createResult(t, call(t, m, reimportReq(handle, map[string]any{
+		"parentID": "root", "name": "link-to-readme", "type": "s", "symlinkTarget": link.SymlinkTarget,
+	})))
+	if it == nil || it.ID != link.ID || it.Version != link.Version {
+		t.Fatalf("reimport of link-to-readme answered %+v; want the existing %q %q", it, link.ID, link.Version)
+	}
+
+	// Another target: no match, so the name collides as before.
+	callExpectError(t, m, reimportReq(handle, map[string]any{
+		"parentID": "root", "name": "link-to-readme", "type": "s", "symlinkTarget": "elsewhere",
+	}), CodeAlreadyExists)
+
+	if n := s.st.DirtyCount(); n != 0 {
+		t.Errorf("DirtyCount = %d after a matched symlink reimport; want 0", n)
+	}
+}
+
 // 154 live check: a Release build discards Go's log, so the answer itself
 // says how a reimport was handled, for Swift to log: "matched" (an existing
 // record), "none" (a file without contents that matched nothing: no item) or

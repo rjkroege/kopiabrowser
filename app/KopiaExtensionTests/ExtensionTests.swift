@@ -1139,6 +1139,36 @@ final class ExtensionTests: XCTestCase {
         XCTAssertNotEqual(after.dirty, true, "a matched reimport stores nothing")
     }
 
+    /// prompts/154 live check (guest, 2026-11-15): a reimported symlink never
+    /// matched and was answered already-exists on every retry. It matches a
+    /// clean record with the same target; another target still collides.
+    func testReimportMatchesTheExistingSymlink154() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let ext = Extension(domain: domain)
+        let session = try ext.session()
+
+        let linkID = try TestDomainHarness.resolveItemID(session, path: "link-to-readme")
+        let link = try session.item(identifier: NSFileProviderItemIdentifier(linkID))
+        let target = try XCTUnwrap(link.symlinkTarget, "the fixture's link-to-readme has a target")
+
+        func sent(_ target: String) -> Item {
+            Item(FFIItem(id: "template-reimport-link", parent: "root", name: "link-to-readme", type: "s", size: 0,
+                         modTime: link.modTime, dirty: nil, uploading: nil, version: "",
+                         underGit: nil, symlinkTarget: target, packageType: nil))
+        }
+
+        let (item, error) = createWithOptions(ext, sent(target), fields: [.filename, .parentItemIdentifier],
+                                              contents: nil, options: [.mayAlreadyExist])
+        XCTAssertNil(error)
+        XCTAssertEqual(item?.itemIdentifier.rawValue, linkID)
+
+        let (other, otherError) = createWithOptions(ext, sent("elsewhere"), fields: [.filename, .parentItemIdentifier],
+                                                    contents: nil, options: [.mayAlreadyExist])
+        XCTAssertNil(other)
+        XCTAssertNotNil(otherError, "another target is a name collision, not a match")
+    }
+
     /// 164 decision 7: an item re-created with .deletionConflicted carries the
     /// deleted item's ID in its template; it gets a new ID. Item IDs are never
     /// reused.
