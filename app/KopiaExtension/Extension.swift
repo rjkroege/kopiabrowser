@@ -1368,6 +1368,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     /// Message on a refused write to a r/o mount; fileproviderd shows it.
     static let readOnlyMessage = "This KopiaBrowser mount is read-only. Turn on the KopiaWriter (or the mount's read-write mode) to save changes."
 
+    /// No error may map to `.syncAnchorExpired`: fileproviderd retries it
+    /// at once with no backoff (prompts/144, 080 E14(e): 21,178
+    /// enumerateChanges calls in 89 s).
     static func mapError(_ error: Error, deleting: Bool = false) -> Error {
         if let ffi = error as? KopiaFFI.FFIError {
             switch ffi.code {

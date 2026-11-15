@@ -224,6 +224,10 @@ final class WorkingSetEnumerator: NSObject, NSFileProviderEnumerator {
         extLog.info("workingSet.enumerateChanges")
         let from = String(data: anchor.rawValue, encoding: .utf8)
         DispatchQueue.global().async {
+            // Never answer .syncAnchorExpired here without a backoff:
+            // fileproviderd re-enumerates and calls this again at once, with
+            // no backoff of its own (prompts/144, 080 E14(e): 21,178 calls in
+            // 89 s). This Debug-only fault is the only place our code returns it.
             if Faults.anchorExpired {
                 observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
                 return
