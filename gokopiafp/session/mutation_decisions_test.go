@@ -260,6 +260,89 @@ func TestReimportMatchesDirectoryByNameAndType(t *testing.T) {
 	}
 }
 
+// 154 live check (guest, 2026-11-15): after reimportItems(below: root), the
+// fixture's link-to-readme was answered already-exists on every retry
+// (0, 5, 11, 18 s, ...): a symlink never matched, so it was never resolved.
+// A symlink matches a clean record by name, type and target.
+func TestReimportMatchesCleanSymlinkByTarget(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+
+	link := enumerate(t, m, handle, "root")["link-to-readme"]
+	if link.Type != "s" || link.SymlinkTarget == "" {
+		t.Fatalf("fixture link-to-readme = %+v; want a symlink with a target", link)
+	}
+
+	it := createResult(t, call(t, m, reimportReq(handle, map[string]any{
+		"parentID": "root", "name": "link-to-readme", "type": "s", "symlinkTarget": link.SymlinkTarget,
+	})))
+	if it == nil || it.ID != link.ID || it.Version != link.Version {
+		t.Fatalf("reimport of link-to-readme answered %+v; want the existing %q %q", it, link.ID, link.Version)
+	}
+
+	// Another target: no match, so the name collides as before.
+	callExpectError(t, m, reimportReq(handle, map[string]any{
+		"parentID": "root", "name": "link-to-readme", "type": "s", "symlinkTarget": "elsewhere",
+	}), CodeAlreadyExists)
+
+	if n := s.st.DirtyCount(); n != 0 {
+		t.Errorf("DirtyCount = %d after a matched symlink reimport; want 0", n)
+	}
+}
+
+// 154 live check: a Release build discards Go's log, so the answer itself
+// says how a reimport was handled, for Swift to log: "matched" (an existing
+// record), "none" (a file without contents that matched nothing: no item) or
+// "created" (no match, created as usual). A plain create has no "reimport".
+func TestReimportAnswerSaysHowItWasHandled(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	readme := enumerate(t, m, handle, "root")["README.txt"]
+
+	reimport := func(res []byte) string {
+		t.Helper()
+
+		var out struct {
+			Reimport *string `json:"reimport"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			t.Fatal(err)
+		}
+
+		if out.Reimport == nil {
+			return "<absent>"
+		}
+
+		return *out.Reimport
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  map[string]any
+		want string
+	}{
+		{"matched", reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "README.txt", "type": "f", "size": readme.Size, "modTime": readme.ModTime,
+		}), "matched"},
+		{"dataless, unmatched", reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "none-154.txt", "type": "f", "size": 3,
+		}), "none"},
+		{"with contents, unmatched", reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "created-154.txt", "type": "f", "contentPath": writeTemp(t, "abc"),
+		}), "created"},
+		{"plain create", map[string]any{"op": "item.create", "handle": handle, "args": map[string]any{
+			"parentID": "root", "name": "plain-154.txt", "type": "f", "contentPath": writeTemp(t, "abc"),
+		}}, "<absent>"},
+	} {
+		if got := reimport(call(t, m, tc.req)); got != tc.want {
+			t.Errorf("%s: reimport = %q; want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // 143 / decision 5: a date-only modify (touch -t, fields=192 without
 // contents) is stored on its own: the answer and item.get carry the new
 // date, the record is pending upload, and the next snapshot has it.

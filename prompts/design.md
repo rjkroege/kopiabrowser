@@ -502,8 +502,11 @@ Transitions:
   name and type (its children come one by one). A match answers that
   record's ID and version and stores nothing. No match and no contents (a
   dataless file) answers a nil item, as the header asks (prompts/154);
-  otherwise it is an ordinary create. Symlinks and packages never match.
-  No content hashing. `.deletionConflicted` re-creates get a new ID like
+  otherwise it is an ordinary create. A symlink matches a Clean record
+  with the same target (prompts/154 live check: one that never matched
+  collided on every retry). Packages never match. A record that isn't
+  Clean (local, not yet uploaded) collides until its upload lands, then
+  matches on fileproviderd's next retry. No content hashing. `.deletionConflicted` re-creates get a new ID like
   any create: item IDs are never reused (decision 7).
   A move must keep invariant I2: one under the item itself or a descendant,
   under a file, or under a deleted directory is refused (`refused` →

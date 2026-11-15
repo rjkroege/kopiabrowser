@@ -6,6 +6,7 @@
 
 import FileProvider
 import Foundation
+import os
 import UniformTypeIdentifiers
 
 /// Poll cadence for externally-created/thinned snapshots (design Q4).
@@ -854,7 +855,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // deleted; the re-created item gets a new ID like any create.
             // Item IDs are never reused (prompts/164 decision 7).
             let deletionConflicted = options.contains(.deletionConflicted)
-            extLog.info("createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil) mayAlreadyExist=\(mayAlreadyExist) deletionConflicted=\(deletionConflicted) templateID=\(itemTemplate.itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs)")
+            // A reimport (.mayAlreadyExist) is rare and is what prompts/154
+            // has to see live: logged at .error, which the log store keeps
+            // (.info lines don't last a day on the host, prompts/150).
+            let startLevel: OSLogType = mayAlreadyExist ? .error : .info
+            extLog.log(level: startLevel, "createItem start name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) type=\(type, privacy: .public) hasContent=\(url != nil) mayAlreadyExist=\(mayAlreadyExist) deletionConflicted=\(deletionConflicted) templateID=\(itemTemplate.itemIdentifier.rawValue, privacy: .public) queue_wait_ms=\(queueWaitMs)")
 
             do {
                 let session = try self.session()
@@ -875,19 +880,24 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     args.size = size?.int64Value
                 }
 
-                guard let ffi = try session.createOrMatchItem(args) else {
+                let answer = try session.createOrMatchItem(args)
+                guard let ffi = answer.item else {
                     // A reimport of a file without contents (dataless on
                     // disk) that matches no item: the header asks for a nil
                     // item, with no error (prompts/154).
                     let elapsedMs = Self.elapsedMs(since: reqStart)
-                    extLog.info("createItem done name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) reimport unmatched, no item queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                    extLog.error("createItem done name=\(itemTemplate.filename, privacy: .public) parent=\(parentID, privacy: .public) reimport=\(answer.reimport ?? "?", privacy: .public) (unmatched, no item) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
                     completionHandler(nil, [], false, nil)
                     progress.completedUnitCount = 1
                     return
                 }
 
                 let elapsedMs = Self.elapsedMs(since: reqStart)
-                extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                if let reimport = answer.reimport {
+                    extLog.error("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) reimport=\(reimport, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                } else {
+                    extLog.info("createItem done item=\(ffi.id, privacy: .public) name=\(ffi.name, privacy: .public) parent=\(ffi.parent, privacy: .public) queue_wait_ms=\(queueWaitMs) elapsed_ms=\(elapsedMs)")
+                }
                 // stillPendingFields is always empty: every field is stored or
                 // answered as stored, never a partial pending set (164
                 // decision 5).
