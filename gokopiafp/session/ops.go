@@ -1189,7 +1189,7 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 			outcome = "duplicate"
 
-			return okResponse(map[string]any{"item": it})
+			return okResponse(map[string]any{"item": it, "reimport": "matched"})
 		}
 
 		if a.Type == string(snapshot.EntryTypeFile) && a.ContentPath == "" {
@@ -1204,7 +1204,7 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 			outcome = "duplicate"
 
-			return okResponse(map[string]any{"item": nil})
+			return okResponse(map[string]any{"item": nil, "reimport": "none"})
 		}
 
 		log.Printf("[%s] item.create reimport unmatched: parent=%q name=%q type=%q; creating", tag, a.ParentID, a.Name, a.Type)
@@ -1307,6 +1307,17 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 	s.deb.schedule()
 
 	rec, _ := s.st.Get(id)
+
+	if a.MayAlreadyExist {
+		// A Release build discards this log, so the answer says it for Swift
+		// to log (prompts/154).
+		it, err := s.itemFromRecordLive(ctx, rec)
+		if err != nil {
+			return errResponse(CodeOpFailed, "%v", err)
+		}
+
+		return okResponse(map[string]any{"item": it, "reimport": "created"})
+	}
 
 	return s.liveItemResponse(ctx, rec, false)
 }

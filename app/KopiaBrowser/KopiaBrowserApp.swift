@@ -142,6 +142,34 @@ struct KopiaBrowserApp: App {
             }
         }
 
+        #if DEBUG
+        // Scripting hook (prompts/154): ask fileproviderd to reimport one
+        // domain's items, so every item comes back as a createItem with
+        // .mayAlreadyExist and the reimport match can be watched live. Takes
+        // the domain's identifier or display name. Debug only: a reimport of
+        // a real domain re-checks every item, and matches nothing that has
+        // local changes.
+        //   open KopiaBrowser.app --args --reimport-domain <identifier|name>
+        if let i = args.firstIndex(of: "--reimport-domain"), i + 1 < args.count {
+            let wanted = args[i + 1]
+            NSFileProviderManager.getDomainsWithCompletionHandler { domains, error in
+                guard let domain = domains.first(where: { $0.identifier.rawValue == wanted || $0.displayName == wanted }),
+                      let manager = NSFileProviderManager(for: domain) else {
+                    appLog.error("reimport-domain \(wanted, privacy: .public): no such domain (\(error?.localizedDescription ?? "none", privacy: .public))")
+                    return
+                }
+                appLog.error("reimport-domain \(domain.identifier.rawValue, privacy: .public) (\(domain.displayName, privacy: .public)): asking fileproviderd to reimport below the root")
+                manager.reimportItems(below: .rootContainer) { error in
+                    if let error {
+                        appLog.error("reimport-domain \(domain.identifier.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                    } else {
+                        appLog.error("reimport-domain \(domain.identifier.rawValue, privacy: .public): reimport started")
+                    }
+                }
+            }
+        }
+        #endif
+
         // Scripting hook: import an existing kopia config from a JSON
         // descriptor {configPath, source, password, name, readOnly}, so a
         // repo built via the CLI (any backend) can be wired non-interactively.

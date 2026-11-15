@@ -260,6 +260,58 @@ func TestReimportMatchesDirectoryByNameAndType(t *testing.T) {
 	}
 }
 
+// 154 live check: a Release build discards Go's log, so the answer itself
+// says how a reimport was handled, for Swift to log: "matched" (an existing
+// record), "none" (a file without contents that matched nothing: no item) or
+// "created" (no match, created as usual). A plain create has no "reimport".
+func TestReimportAnswerSaysHowItWasHandled(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	retargetSession(t, m, handle)
+
+	readme := enumerate(t, m, handle, "root")["README.txt"]
+
+	reimport := func(res []byte) string {
+		t.Helper()
+
+		var out struct {
+			Reimport *string `json:"reimport"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			t.Fatal(err)
+		}
+
+		if out.Reimport == nil {
+			return "<absent>"
+		}
+
+		return *out.Reimport
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  map[string]any
+		want string
+	}{
+		{"matched", reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "README.txt", "type": "f", "size": readme.Size, "modTime": readme.ModTime,
+		}), "matched"},
+		{"dataless, unmatched", reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "none-154.txt", "type": "f", "size": 3,
+		}), "none"},
+		{"with contents, unmatched", reimportReq(handle, map[string]any{
+			"parentID": "root", "name": "created-154.txt", "type": "f", "contentPath": writeTemp(t, "abc"),
+		}), "created"},
+		{"plain create", map[string]any{"op": "item.create", "handle": handle, "args": map[string]any{
+			"parentID": "root", "name": "plain-154.txt", "type": "f", "contentPath": writeTemp(t, "abc"),
+		}}, "<absent>"},
+	} {
+		if got := reimport(call(t, m, tc.req)); got != tc.want {
+			t.Errorf("%s: reimport = %q; want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // 143 / decision 5: a date-only modify (touch -t, fields=192 without
 // contents) is stored on its own: the answer and item.get carry the new
 // date, the record is pending upload, and the next snapshot has it.

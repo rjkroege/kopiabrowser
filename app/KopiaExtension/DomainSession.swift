@@ -22,9 +22,12 @@ public struct ItemResult: Decodable {
 }
 
 /// item.create's answer to a reimport (`.mayAlreadyExist`): no item when a
-/// file sent without contents matches nothing (prompts/154).
+/// file sent without contents matches nothing (prompts/154). `reimport`
+/// says how a reimport was handled ("matched", "none" or "created"); nil
+/// for a plain create. Go's own log is off in Release, so Swift logs it.
 struct OptionalItemResult: Decodable {
     let item: FFIItem?
+    let reimport: String?
 }
 
 /// `hierarchy.evictable`'s response (prompts/076): store item IDs under
@@ -312,7 +315,7 @@ final class DomainSession {
     }
 
     func createItem(_ args: CreateArgs) throws -> FFIItem {
-        guard let item = try createOrMatchItem(args) else {
+        guard let item = try createOrMatchItem(args).item else {
             throw KopiaFFI.FFIError(code: "op-failed", message: "item.create answered no item")
         }
         return item
@@ -320,14 +323,13 @@ final class DomainSession {
 
     /// item.create, where a reimport (`mayAlreadyExist`) of a file without
     /// contents that matches nothing answers no item (prompts/154).
-    func createOrMatchItem(_ args: CreateArgs) throws -> FFIItem? {
+    func createOrMatchItem(_ args: CreateArgs) throws -> OptionalItemResult {
         var args = args
         let staged = try args.contentPath.map(stageContent)
         defer { staged.map(unstage) }
         if let staged { args.contentPath = staged }
 
-        let r: OptionalItemResult = try KopiaFFI.call(op: "item.create", handle: handle, via: transport, args: args)
-        return r.item
+        return try KopiaFFI.call(op: "item.create", handle: handle, via: transport, args: args)
     }
 
     func modifyItem(_ args: ModifyArgs) throws -> FFIItem {
