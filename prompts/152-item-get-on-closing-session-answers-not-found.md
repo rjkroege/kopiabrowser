@@ -1,11 +1,11 @@
 ---
 id: 152
 title: "item.get (and other ops) on a session that is closing answer not-found, which makes fileproviderd delete the item's disk copy"
-status: review
+status: done
 priority: high
 type: bug
 created: 2026-11-09
-updated: 2026-11-12
+updated: 2026-11-15
 tags: [fileprovider, not-found, session-close, writer, invariants, 120]
 ---
 
@@ -151,3 +151,17 @@ flight at the close instant; the Go tests cover it).
 
 - Unchanged in code since the merge (d40759fd). No later commit touches `inflight`/`lookupLive`/`ErrClosed`. It is in the host Release c28b6ef0, deployed 2026-11-11 (dd4e66ec), so a host check is now possible.
 - Live check left (user): after normal use plus one domain unmount or remove on the host, grep the writer log for `answering op-failed, not not-found` / `still has requests running`, and confirm no local copy vanished. Then mark it done.
+
+## Live check 2026-11-15 (host, Release 887b5a25): done
+
+The user did some ops and then unmounted debugexercise (06:47:04). Unified log, 05:40–06:50:
+
+- No `answering op-failed, not not-found`, `still has requests running`, `not-found`, `noSuchItem` or `bad-handle` line in any process.
+- Three closes:
+  - Writer `repo.closeDomain`: handle 3 (06:23:18) and handle 1 (06:40:07, a Provider up since 05:45). Both Providers were idle at the close.
+  - debugexercise (9EA40F28): the Provider never opened a session (it only answered trash enumerator calls). `Extension.invalidate()` closed it, and the writer's closeDomain answered `closed:false`. Unmount check: entries=13379 linked=0 failed=0.
+- So nothing went wrong, but no request actually raced a close live. That race is covered by the Go tests (`session/closing_test.go`, `store/closed_test.go`).
+- `no DomainConfig for domain …` bursts at 06:36:35 and 06:40:15 on two newly added domains are the known startup race (013, 065). Their sessions opened about 1 s later.
+
+The two New bugs above (`bad-handle` → `.notAuthenticated` keeping a stale handle; adoption racing `repo.closeDomain`) are still unfiled.
+
