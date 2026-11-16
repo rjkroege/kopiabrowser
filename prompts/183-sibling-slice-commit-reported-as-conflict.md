@@ -1,0 +1,85 @@
+---
+id: 183
+title: "A commit by a sibling slice of the same kTLD is reported as a CONFLICT (external snapshot) on the next slice's commit"
+status: backlog
+priority: low
+type: bug
+created: 2026-11-16
+updated: 2026-11-16
+tags: [subpath, conflict, commit, logging, 091, 124, 126]
+related: [091, 124, 126, 162]
+---
+
+## Seen live (host, Release 887b5a25, 2026-11-16)
+
+At 06:14:35 the lifestages Provider (pid 5477) logged:
+
+```
+CONFLICT: an external snapshot advanced the source while local edits were pending; kept both (last-writer-wins)
+```
+
+The user had connected no other client. All five mounted domains (moviez,
+making, pim, lifestages, software) are subpath slices of one kTLD,
+`rjkroege@adaskin:/a` (091: one source, one shared lineage).
+
+Snapshot list for `rjkroege@adaskin:/a` (`kopia snapshot list --all`), with
+the top-level entry each one changed (`kopia ls -l` diffed between
+neighbours):
+
+| time (EST) | root object | changed |
+|---|---|---|
+| 2026-11-15 13:45:56 | kb24ee83… | (earlier) |
+| 2026-11-16 05:50:36 | k1b4b5c2… | moviez/ |
+| 05:56:03 | k4557a14… | moviez/ |
+| 05:58:07 | k0af06af… | moviez/ |
+| 05:58:59 | k1daee4d… | moviez/ |
+| 06:01:50 | k73fc39a… | moviez/ |
+| 06:14:34 | k242aa62… | lifestages/ only; every sibling entry unchanged |
+
+The moviez commits match Provider 1357's working-set replies at 05:50:51,
+05:56:09, 05:58:15, 05:59:05 and 06:01:51.
+
+The logs are saved in `build/conflict-lifestages-2026-11-16/`:
+`kopiabrowser.{ndjson,txt}` holds every KopiaBrowser line from 05:00, and
+`fileproviderd-lifestages.txt` holds fileproviderd's lines for this domain
+(`4{34}2`), 06:00–06:30. Release writes no Go log, so the Go side of the
+commit isn't recorded.
+
+## Cause
+
+`detectConflict` (`gokopiafp/session/debounce.go`) compares the source's
+latest manifest with this session's `baseManifest`:
+
+```go
+return latest.ID != base
+```
+
+A slice's `baseManifest` moves only when that slice commits or rebases. So
+any commit by a sibling slice makes the next commit of every other slice
+report a conflict. The commit itself is right. The subpath splice (124)
+reads the kTLD's current latest and replaces only this slice's entry, and
+the 06:14:34 snapshot shows that every sibling survived. Only the event
+and its CONFLICT log line are wrong. With five slices mounted, this fires
+on almost every commit after another slice's, so the line is noise that
+would hide a real conflict from another machine.
+
+## Proposal
+
+For a subpath session, report a conflict only when **this slice's**
+subtree moved:
+- resolve `s.subpath` in the latest manifest (`DescendVia`, as
+  `rebaseToLatest` does) and compare its object ID with the slice root the
+  base came from (the base manifest's subpath entry, or a stored
+  `baseSliceObject`);
+- a full-source session (no subpath) keeps today's check.
+
+Better still, fold this into 126 (rebase onto the latest before
+committing). There a moved slice is a real rebase, not a log line.
+
+## Verify
+
+- Go test: two sessions on different subpaths of one source. Commit A,
+  then commit B: no `conflict.detected`. A third session on A's subpath
+  with an edit, after A commits: `conflict.detected`.
+- `TestConcurrentWriterConflict` still passes (full source).
+- `make test`, then the full runbook §10 list.
