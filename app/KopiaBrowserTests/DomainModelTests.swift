@@ -648,6 +648,24 @@ final class DomainModelTests: XCTestCase {
         XCTAssertEqual(Set(model.domains.map(\.id)).count, 2)
     }
 
+    /// prompts/172: every new domain says it has no trash to sync, so Move
+    /// to Trash moves the item to the user's Trash (a delete here) instead
+    /// of failing with "the volume doesn't have one" (Cocoa 3328).
+    @MainActor
+    func testAddedDomainsDoNotSyncTrash() async throws {
+        let (model, fake) = makeModel()
+
+        model.addDomain(displayName: "A", source: sliceSource, readOnly: false, subpath: "foo")
+        try await settle()
+        model.addRestoreDomain(displayName: "src @ pin", source: sliceSource, manifestID: "m1")
+        try await settle()
+
+        XCTAssertEqual(fake.added.count, 2, model.statusMessage)
+        for d in fake.added {
+            XCTAssertFalse(d.supportsSyncingTrash, d.displayName)
+        }
+    }
+
     func testUniqueDisplayName() {
         XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: []), "A")
         XCTAssertEqual(DomainModel.uniqueDisplayName("A", taken: ["A"]), "A-2")
