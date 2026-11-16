@@ -156,13 +156,14 @@ final class PutBackReceiver: NSObject, PutBackReceiving {
 
         extLog.info("XPC evictHierarchy item=\(itemIdentifier, privacy: .public)")
 
-        let progress = Progress(totalUnitCount: 1)
-        ext.evictHierarchy([NSFileProviderItemIdentifier(rawValue: itemIdentifier)], progress: progress) { error in
+        var summary = ""
+        ext.evictHierarchy([NSFileProviderItemIdentifier(rawValue: itemIdentifier)], progress: Progress(totalUnitCount: 1),
+                           report: { summary = $0 }) { error in
             if let error {
                 let e = error as NSError
                 reply(nil, "\(e.domain) \(e.code)", e.localizedDescription)
             } else {
-                reply("evicted \(progress.completedUnitCount) of \(progress.totalUnitCount - 1)", nil, nil)
+                reply(summary, nil, nil)
             }
         }
     }

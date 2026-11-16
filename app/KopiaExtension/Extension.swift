@@ -1177,6 +1177,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
     /// performAction and the app's `--evict-hierarchy <path>` scripting hook
     /// (prompts/179's guest check), so a shell can run the real action.
     func evictHierarchy(_ itemIdentifiers: [NSFileProviderItemIdentifier], progress: Progress,
+                        report: ((String) -> Void)? = nil,
                         completionHandler: @escaping (Error?) -> Void) {
         evictionQueue.async {
             do {
@@ -1263,6 +1264,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 }
 
                 extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed) hardLinked=\(hardLinked)")
+                report?("evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed) hardLinked=\(hardLinked)")
                 completionHandler(hardLinked > 0 ? Self.hardLinkEvictionError(Self.hardLinkEvictionMessage(count: hardLinked, evicted: evicted, folderSelected: folderSelected)) : nil)
             } catch {
                 extLog.error("performAction EvictHierarchy failed: \(error.localizedDescription, privacy: .public)")
