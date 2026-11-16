@@ -56,3 +56,13 @@ Fix (branch fix-173-putback-slice, ee7ab6e0): `PutBackPath.destinationDirPath` m
 Tests are in `PutBackViewTests`. File-rooted Put Back (061) already computes its path from the destination's mount, so it is unchanged.
 
 Still to do: the user confirms that the misplaced item was under `<slice>/<slice>/…`. A live Put Back after the fix needs the UI (NSOpenPanel), so it is the user's check after the next host redeploy.
+
+**Gate (fix-173-putback-slice):**
+- `make test` PASS;
+- vm-test-swift: app 99 tests, 0 failures (the 4 new PutBackPath tests pass); ext 224, 1 skipped, 0 failures;
+- vm-ui-smoke, vm-package-roundtrip and vm-e2e PASS;
+- vm-fixture.
+
+The first Swift run failed to build because `PutBackViewTests` lacked `import KopiaExtension`. Fixed. Merged to main, not pushed.
+
+173 stays open until two things happen: the user confirms the symptom (an item under `<slice>/<slice>/…`), and a live Put Back on the redeployed host lands in the right folder.
