@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: test
 created: 2026-11-12
-updated: 2026-11-12
+updated: 2026-11-16
 tags: [fp120, host, verify, 164]
 related: [120, 151, 164]
 ---
@@ -29,3 +29,7 @@ Every later fp120 run was on the guest. Host Release c28b6ef0 (deployed
 2. Record agree / known-limit / MISMATCH and pending counts here; file any
    MISMATCH.
 3. Note the scenario folder and snapshots it leaves, for cleanup (see 174).
+
+## Update 2026-11-16: deferred until the next host redeploy
+
+User decision: run this after the making import drains and the host is redeployed with current main (the host still runs Release 887b5a25, without 154/167/168/170). Then remount a scratch r/w domain (e.g. debugexercise) and run Task 1 there. Not now: making had about 135k items queued, and every mounted domain is a slice of the shared `/a` source, so the scenario's snapshots would land in that lineage.
