@@ -1650,7 +1650,9 @@ make clean
   negative returns: -1 internal, -2 bad handle, -3 unknown item, -4 not a
   file, -5 I/O, -6 content gone from the repository. `not-found` and -3 mean
   only "no such record": a store closed under a request is `op-failed` / -5
-  (prompts/152).
+  (prompts/152). `bad-handle` / -2 (the session was closed under the request) is
+  `.serverUnreachable` in Swift, and the Provider drops that cached session
+  (prompts/167).
 - `repo.poll` and `changes.since` return `unimplemented` until P6.
 - Linking the archive needs `-framework CoreFoundation -framework Security
   -lresolv` (see the `smoke` Makefile target for the working recipe).

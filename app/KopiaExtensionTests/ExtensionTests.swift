@@ -120,6 +120,57 @@ final class ExtensionTests: XCTestCase {
         second.close() // as domain removal does (repo.closeDomain)
     }
 
+    /// prompts/167: KopiaWriter closed the session under the Provider (as
+    /// repo.closeDomain does). The next call answers bad-handle, which maps to
+    /// .serverUnreachable, and the Provider drops the stale handle, so the
+    /// request after it opens a fresh session.
+    func testBadHandleDropsTheStaleSessionAndTheNextRequestReopens167() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        let writer = InProcessWriter()
+        KopiaFFI.transport = writer
+        defer { KopiaFFI.transport = nil }
+
+        let ext = Extension(domain: domain)
+        let first = try ext.session()
+        XCTAssertTrue(first.viaWriter)
+        first.close() // the writer closes it; the Provider still caches the handle
+
+        XCTAssertThrowsError(try ext.session().item(identifier: .rootContainer)) { error in
+            XCTAssertEqual((error as? KopiaFFI.FFIError)?.code, "bad-handle")
+            let mapped = Extension.mapError(error) as NSError
+            XCTAssertEqual(mapped.domain, NSFileProviderErrorDomain)
+            XCTAssertEqual(mapped.code, NSFileProviderError.serverUnreachable.rawValue)
+        }
+
+        let second = try ext.session()
+        XCTAssertNotEqual(second.handle, first.handle, "the stale handle was kept")
+        XCTAssertNoThrow(try second.item(identifier: .rootContainer))
+        second.close()
+    }
+
+    /// prompts/167: a bad-handle from another transport (a late in-process
+    /// request after reopenThroughWriter) never drops the writer session,
+    /// even with the same handle number.
+    func testBadHandleFromAnotherTransportKeepsTheSession167() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+
+        let writer = InProcessWriter()
+        KopiaFFI.transport = writer
+        defer { KopiaFFI.transport = nil }
+
+        let ext = Extension(domain: domain)
+        let first = try ext.session()
+        ext.sessionClosedUnderUs(handle: first.handle, transport: nil)
+        XCTAssertEqual(try ext.session().handle, first.handle)
+
+        ext.sessionClosedUnderUs(handle: first.handle &+ 1, transport: writer)
+        XCTAssertEqual(try ext.session().handle, first.handle)
+        first.close()
+    }
+
     /// prompts/160: an edit committed by the close-time flush is reported
     /// after the reopen. The open reply says pendingChanges, and the first
     /// working-set feed carries the item, now clean.

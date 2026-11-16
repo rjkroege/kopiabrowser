@@ -239,6 +239,59 @@ func (s *Session) lookupLive(itemID string) (store.Record, []byte) {
 	return rec, nil
 }
 
+// adopt builds repo.open's answer for prev, the open session at stateDir.
+// The caller counted it in prev.inflight under m.mu; adopt releases that.
+// It reports false when a close removed prev from the table meanwhile: the
+// handle is gone, so the caller opens a new session (prompts/168).
+func (m *Manager) adopt(ctx context.Context, prev *Session, prevHandle uint64, stateDir string) ([]byte, bool) {
+	release := sync.OnceFunc(prev.inflight.Done)
+	defer release()
+
+	if adoptPauseHook != nil {
+		adoptPauseHook()
+	}
+
+	pending := prev.hasPendingChanges()
+	log.Printf("[%s] repo.open: adopting open session %d for %s (pendingChanges=%v)", tag, prevHandle, stateDir, pending)
+
+	root, _ := prev.st.Get(store.RootID)
+
+	rootItem, err := prev.itemFromRecordLive(ctx, root)
+
+	m.mu.Lock()
+	live := m.sessions[prevHandle] == prev
+	m.mu.Unlock()
+
+	if !live {
+		// Let the close finish before the caller opens the same store:
+		// closeOnce makes this wait for the closer's close (or run it).
+		release()
+		prev.close(ctx)
+
+		return nil, false
+	}
+
+	if err != nil { // prompts/164 decision 21
+		return errResponse(CodeOpFailed, "root item: %v", err), true
+	}
+
+	return okResponse(map[string]any{
+		"handle":       prevHandle,
+		"root":         rootItem,
+		"baseManifest": prev.st.GetMeta("baseManifest"),
+		"readOnly":     prev.readOnly,
+		"capsResync":   prev.capsResyncPending(),
+		// prompts/160: changes the feed still owes fileproviderd,
+		// whose events went to a Provider that has gone. Swift
+		// signals the working set.
+		"pendingChanges": pending,
+	}), true
+}
+
+// adoptPauseHook, when set (tests only), runs in repo.open's adopt path
+// after the session is chosen and before its answer is built (prompts/168).
+var adoptPauseHook func()
+
 // enter returns handle's session counted as in flight, or false. Callers
 // must call s.inflight.Done().
 func (m *Manager) enter(handle uint64) (*Session, bool) {
@@ -909,39 +962,25 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	m.mu.Lock()
 	prevHandle, havePrev := m.byStateDir[a.StateDir]
 	prev := m.sessions[prevHandle]
+	adopting := havePrev && prev != nil && prev.openKey == openKey
 
 	// Attach under m.mu, so the idle close (reapIdle) can't take a session
-	// a Provider is adopting (prompts/156).
-	if havePrev && prev != nil && prev.openKey == openKey {
+	// a Provider is adopting (prompts/156). Count the adopt as in flight
+	// while the session is still registered, so a close (repo.closeDomain)
+	// waits for it before closing the store (prompts/168).
+	if adopting {
 		prev.detachedAt = time.Time{}
+		prev.inflight.Add(1)
 	}
 	m.mu.Unlock()
 
-	if havePrev && prev != nil {
-		if prev.openKey == openKey {
-			pending := prev.hasPendingChanges()
-			log.Printf("[%s] repo.open: adopting open session %d for %s (pendingChanges=%v)", tag, prevHandle, a.StateDir, pending)
-
-			root, _ := prev.st.Get(store.RootID)
-
-			rootItem, err := prev.itemFromRecordLive(ctx, root)
-			if err != nil { // prompts/164 decision 21
-				return errResponse(CodeOpFailed, "root item: %v", err)
-			}
-
-			return okResponse(map[string]any{
-				"handle":       prevHandle,
-				"root":         rootItem,
-				"baseManifest": prev.st.GetMeta("baseManifest"),
-				"readOnly":     prev.readOnly,
-				"capsResync":   prev.capsResyncPending(),
-				// prompts/160: changes the feed still owes fileproviderd,
-				// whose events went to a Provider that has gone. Swift
-				// signals the working set.
-				"pendingChanges": pending,
-			})
+	if adopting {
+		if res, ok := m.adopt(ctx, prev, prevHandle, a.StateDir); ok {
+			return res
 		}
-
+		// A close took the session while the answer was built: open afresh.
+		log.Printf("[%s] repo.open: session %d for %s was closed while being adopted; opening a new one", tag, prevHandle, a.StateDir)
+	} else if havePrev && prev != nil {
 		log.Printf("[%s] repo.open: %s reopened with a different configuration; closing session %d", tag, a.StateDir, prevHandle)
 		m.opRepoClose(ctx, prevHandle)
 	}
