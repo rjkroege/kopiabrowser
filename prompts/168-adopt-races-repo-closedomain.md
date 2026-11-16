@@ -1,11 +1,11 @@
 ---
 id: 168
 title: "Adopting a session in repo.open isn't counted as in flight, so an adopt racing repo.closeDomain can return a handle that is already gone"
-status: backlog
+status: done
 priority: low
 type: bug
 created: 2026-11-10
-updated: 2026-11-10
+updated: 2026-11-16
 tags: [session, writer, lifecycle, race, 164]
 ---
 
@@ -95,3 +95,13 @@ why it's low priority.
 - Since 152, a closed store answers an error rather than a missing record. So the likely outcome is `op-failed` from the root lookup, or a stale handle. It doesn't lose data.
 - Concrete fix: adopt through `Manager.enter` while the session is still registered (under `m.mu`). After the answer is built, re-check that `m.sessions[prevHandle]` is still `prev`, and if not, fall through to a fresh open.
 - Verify: the `-race` test above, `make test`, then the full runbook §10 list.
+
+## Done 2026-11-16
+
+Merged with 167 (main 0bcdbdf7), not pushed.
+- `opRepoOpen` decides to adopt under `Manager.mu` and counts the adopt in `prev.inflight` there. So `Session.close`'s `waitInflight` waits for the answer.
+- `Manager.adopt` builds the answer, then re-checks `m.sessions[prevHandle] == prev`. If a close removed the session, adopt releases its count, waits for that close through `closeOnce` (so the store is closed before it is reopened), and the open falls through to a fresh session.
+- `adopt_race_test.go` (`TestAdoptRacingCloseDomainNeverReturnsAClosedHandle`) uses the `adoptPauseHook` test hook.
+  - On the old code it fails: it answered the closed handle 1 with an empty root.
+  - Now it passes 3 out of 3 runs with `-race`, answering a fresh handle.
+- Gate: as in 167.

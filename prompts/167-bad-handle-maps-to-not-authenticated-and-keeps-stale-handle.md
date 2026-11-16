@@ -1,11 +1,11 @@
 ---
 id: 167
 title: "A request whose session was closed under it gets bad-handle, which Swift maps to .notAuthenticated, and the Provider keeps the stale handle"
-status: backlog
+status: done
 priority: medium
 type: bug
 created: 2026-11-10
-updated: 2026-11-10
+updated: 2026-11-16
 tags: [error-mapping, session, writer, lifecycle, 164]
 ---
 
@@ -96,3 +96,17 @@ On `bad-handle` for the cached handle, drop `cachedSession` and answer
 - A third way in: a `repo.open` that reconfigures the domain (different source, subpath, r/o or manifest) closes the old writer session under the requests still in flight.
 - Keep `.notAuthenticated` for `bad-password` and `repo-not-found`. Change only `bad-handle`.
 - Verify: the full runbook §10 list before merging.
+
+## Done 2026-11-16
+
+Merged to main 0bcdbdf7 (branch fix-167-168, 03adcfce), not pushed. The host is not redeployed.
+- `KopiaFFI.badHandleHandler` is called on a `bad-handle` answer to a call with a handle, and on `kfp_read` -2 (in-process or through the writer).
+- The Extension registers it and calls `sessionClosedUnderUs(handle:transport:)` on every live Extension. That drops `cachedSession` only when both the handle and the transport match, without `repo.close`. It also logs at `.error` and signals the working set.
+- `mapError`: `bad-handle` → `.serverUnreachable`. `bad-password` and `repo-not-found` stay `.notAuthenticated`.
+- Tests: `testBadHandleMapsToServerUnreachable`, `testBadHandleDropsTheStaleSessionAndTheNextRequestReopens167` (the writer closes the session, the next call is `.serverUnreachable`, and the request after it gets a fresh handle) and `testBadHandleFromAnotherTransportKeepsTheSession167`.
+- Gate on 03adcfce:
+  - `make test` PASS;
+  - `make vm-test-swift ARGS=--fixture`: ext 224 tests, 1 skipped, 0 failures; app 94, 0 failures;
+  - vm-ui-smoke, vm-package-roundtrip and vm-e2e (accept, write-accept) PASS;
+  - vm-fixture.
+- Not checked live: no request actually raced a close in a live run.
