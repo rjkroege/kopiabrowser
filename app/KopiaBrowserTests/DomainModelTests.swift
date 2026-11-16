@@ -796,6 +796,32 @@ final class BackingCheckTests: XCTestCase {
     private let pinnedGoneSource = DomainConfig(id: "pinnedGone", displayName: "pinnedGone", source: "u@h:/gone",
                                                 readOnly: true, pinnedManifestID: "m9")
 
+    private func manifest(_ id: String, _ source: String, _ t: TimeInterval) throws -> ManifestOut {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .secondsSince1970
+        let json = #"{"id":"\#(id)","source":"\#(source)","startTime":\#(t),"rootType":"d"}"#
+        return try d.decode(ManifestOut.self, from: Data(json.utf8))
+    }
+
+    /// prompts/176: a re-list replaces the cached rows of each source it
+    /// listed, attached rows (source\0subpath) included, so a deleted pinned
+    /// snapshot's row disappears; sources it didn't reach keep their rows.
+    func testRelistReplacesCachedSnapshotRows() throws {
+        let a = "u@h:/a", b = "u@h:/b"
+        let cache: [String: [ManifestOut]] = [
+            a: [try manifest("m2", a, 200), try manifest("m1", a, 100)],
+            "\(a)\u{0}lifestages": [try manifest("m1", a, 100)],
+            b: [try manifest("b1", b, 50)],
+        ]
+        let out = BackingCheck.refreshedSnapshotRows(cache, relisted: [a: [try manifest("m1", a, 100), try manifest("m3", a, 300)]])
+
+        XCTAssertEqual(out[a]?.map(\.id), ["m3", "m1"], "m2 deleted, m3 new, newest first")
+        XCTAssertEqual(out["\(a)\u{0}lifestages"]?.map(\.id), ["m3", "m1"])
+        XCTAssertEqual(out[b]?.map(\.id), ["b1"], "not re-listed: kept")
+        XCTAssertEqual(BackingCheck.source(ofRowKey: "\(a)\u{0}x\u{0}ro"), a)
+        XCTAssertEqual(BackingCheck.source(ofRowKey: a), a)
+    }
+
     func testHealthyDomainsUnmarked() {
         let out = BackingCheck.classify(domains: [live, pinned], sources: ["u@h:/live"],
                                         snapshotIDs: ["u@h:/live": ["m1", "m2"]])

@@ -103,4 +103,25 @@ enum BackingCheck {
     static func sourcesNeedingSnapshots(domains: [DomainConfig], sources: Set<String>) -> Set<String> {
         Set(domains.filter { $0.pinnedManifestID != nil && sources.contains($0.source) }.map(\.source))
     }
+
+    /// The source of a picker row's cache key: the source itself, or
+    /// "source\0subpath[\0ro]" for a row attached under its source.
+    static func source(ofRowKey key: String) -> String {
+        String(key.split(separator: "\u{0}", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+    }
+
+    /// prompts/176: a re-list replaces the cached snapshot rows of every
+    /// source it listed, newest first, so a deleted snapshot's row goes away
+    /// (its domain shows under Unavailable). A source the re-list didn't
+    /// reach keeps its rows.
+    static func refreshedSnapshotRows(_ cache: [String: [ManifestOut]],
+                                      relisted: [String: [ManifestOut]]) -> [String: [ManifestOut]] {
+        var out = cache
+        for key in cache.keys {
+            if let fresh = relisted[source(ofRowKey: key)] {
+                out[key] = fresh.sorted { $0.startTime > $1.startTime }
+            }
+        }
+        return out
+    }
 }
