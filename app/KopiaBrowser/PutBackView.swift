@@ -178,8 +178,17 @@ struct PutBackView: View {
                     }
 
                     let resolved = try PutBackXPC.resolve(itemIdentifier: itemID, on: sourceDomain)
-                    try PutBackXPC.accept(dirPath: resolved.dirPath, dirEntryJSON: resolved.dirEntryJSON, into: destDomain)
-                    putBackLog.info("put back \(url.lastPathComponent, privacy: .public) dirPath=\(resolved.dirPath, privacy: .public) into \(destination.displayName, privacy: .public)")
+                    let dirPath: String
+                    switch PutBackPath.destinationDirPath(resolved.dirPath, from: source, into: destination) {
+                    case .success(let p):
+                        dirPath = p
+                    case .failure(let outside):
+                        putBackLog.error("put back \(url.lastPathComponent, privacy: .public): \(outside.message, privacy: .public)")
+                        failures.append("\(url.lastPathComponent): \(outside.message)")
+                        continue
+                    }
+                    try PutBackXPC.accept(dirPath: dirPath, dirEntryJSON: resolved.dirEntryJSON, into: destDomain)
+                    putBackLog.info("put back \(url.lastPathComponent, privacy: .public) dirPath=\(resolved.dirPath, privacy: .public) as \(dirPath, privacy: .public) into \(destination.displayName, privacy: .public)")
                     succeeded += 1
                 } catch {
                     putBackLog.error("put back failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -231,4 +240,52 @@ struct PutBackView: View {
 
 #Preview {
     PutBackView(model: DomainModel())
+}
+
+/// prompts/173: opPutBackResolve answers the item's parent relative to the
+/// source domain's root, and history.putback.accept resolves it from the
+/// destination's root. A slice (prompts/091) is rooted at its subpath, and a
+/// "Restore from…" pin mounts the whole source, so the path has to be moved
+/// from one root to the other: without this a file from a pin of /a put back
+/// into the slice "lifestages" landed under lifestages/lifestages/.
+enum PutBackPath {
+    struct Outside: Error, Equatable {
+        let message: String
+    }
+
+    /// dirPath (relative to source's root) as a path relative to
+    /// destination's root. Domains of different kopia sources share no
+    /// layout, so the path is kept as it is (the behaviour before 173). A
+    /// path outside the destination slice fails: there is nowhere in that
+    /// slice to put it.
+    static func destinationDirPath(_ dirPath: String, from source: DomainConfig,
+                                   into destination: DomainConfig) -> Result<String, Outside> {
+        guard source.source == destination.source else {
+            return .success(dirPath)
+        }
+
+        let full = join(source.subpath, dirPath)
+        let slice = trimmed(destination.subpath ?? "")
+
+        if slice.isEmpty {
+            return .success(full)
+        }
+        if full == slice {
+            return .success("")
+        }
+        if full.hasPrefix(slice + "/") {
+            return .success(String(full.dropFirst(slice.count + 1)))
+        }
+
+        let shown = full.isEmpty ? "the top of the source" : "“\(full)”"
+        return .failure(Outside(message: "it was in \(shown), which is outside \(destination.displayName)’s folder “\(slice)”"))
+    }
+
+    private static func join(_ a: String?, _ b: String) -> String {
+        [trimmed(a ?? ""), trimmed(b)].filter { !$0.isEmpty }.joined(separator: "/")
+    }
+
+    private static func trimmed(_ p: String) -> String {
+        p.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
 }
