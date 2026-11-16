@@ -267,6 +267,15 @@ struct KopiaBrowserApp: App {
                 try PutBackXPC.snapshotNow(on: domain)
             }
         }
+        // prompts/179: the Evict custom action on <path> (a folder evicts
+        // everything evictable under it), for the guest's evict-during-
+        // download check.
+        //   open -n KopiaBrowser.app --args --evict-hierarchy <path>
+        if let i = args.firstIndex(of: "--evict-hierarchy"), i + 1 < args.count {
+            ActionHook.run("evict-hierarchy", path: args[i + 1]) { item, domain in
+                try PutBackXPC.evictHierarchy(itemIdentifier: item, on: domain)
+            }
+        }
 
         // Scripting hook (used by acceptance checks and tools/e2e.sh):
         // launch with --add-test-domain to connect the P0 test repository

@@ -1162,97 +1162,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             // Off `queue` deliberately (see evictionQueue's own doc
             // comment): a bulk sweep must never contend with live
             // FileProvider request traffic for the same thread pool.
-            evictionQueue.async {
-                do {
-                    let session = try self.session()
-                    var evicted = 0, failed = 0, skippedDirty = 0, hardLinked = 0
-                    var folderSelected = false
-
-                    for identifier in itemIdentifiers {
-                        let result = try session.evictableDescendants(of: identifier)
-                        folderSelected = folderSelected || result.candidates != [identifier.rawValue]
-                        skippedDirty += result.skippedDirty.count
-                        progress.totalUnitCount += Int64(result.candidates.count)
-
-                        let group = DispatchGroup()
-                        // Was a bare `8`, invented with no real justification
-                        // (a comment cited prompts/079/089 as precedent, but
-                        // neither actually specifies a number — found live,
-                        // 2026-09-14/15, after 8 turned out to sustain only
-                        // ~3.2 evictItem/sec against real fileproviderd
-                        // load, ~9.5h to work through one large selection).
-                        // `DirectoryEnumerator.defaultPageSize` is this
-                        // project's actual established precedent for "how
-                        // much to hand fileproviderd at once" (falls back
-                        // from `observer.suggestedPageSize`/`suggestedBatchSize`
-                        // when the OS doesn't specify one) — evictItem has
-                        // no equivalent OS-suggested batch size to honor, so
-                        // reusing that constant here is a deliberate match
-                        // to established convention, not a fresh guess.
-                        let inFlight = DispatchSemaphore(value: DirectoryEnumerator.defaultPageSize)
-                        let tally = NSLock()
-                        var evictedIDs: [String] = []
-                        var hardLinkedIDs: [String] = []
-
-                        for candidateID in result.candidates {
-                            inFlight.wait()
-                            group.enter()
-
-                            NSFileProviderManager(for: self.domain)?.evictItem(
-                                identifier: DomainSession.fpID(candidateID)) { error in
-                                tally.lock()
-                                // A no-op on an already-dataless file is
-                                // assumed to report success too (not
-                                // independently confirmed — no known
-                                // distinct error code for "already
-                                // evicted" to key a third bucket off) —
-                                // folded into "evicted" either way.
-                                if let error {
-                                    failed += 1
-                                    let linked = Self.isHardLinkEvictionError(error)
-                                    if linked {
-                                        hardLinked += 1
-                                        hardLinkedIDs.append(candidateID)
-                                    }
-                                    let nsError = error as NSError
-                                    extLog.error("performAction EvictHierarchy: evictItem failed item=\(candidateID, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code) hardLinked=\(linked) error=\(error.localizedDescription, privacy: .public)")
-                                } else {
-                                    evicted += 1
-                                    evictedIDs.append(candidateID)
-                                }
-                                tally.unlock()
-
-                                progress.completedUnitCount += 1
-                                inFlight.signal()
-                                group.leave()
-                            }
-                        }
-
-                        group.wait()
-
-                        self.logHardLinkedItems(hardLinkedIDs)
-
-                        // prompts/076's 2026-09-14 fix: evictItem only frees
-                        // the FileProvider-managed copy. Without this, the
-                        // prefetch cache's own resident copy (if any) of
-                        // every "evicted" file keeps consuming disk
-                        // completely independent of what just happened
-                        // above — confirmed live (a 33GB prefetch cache
-                        // barely shrank after a real bulk eviction).
-                        do {
-                            try session.evictFromPrefetchCache(itemIDs: evictedIDs)
-                        } catch {
-                            extLog.error("performAction EvictHierarchy: prefetch cache cleanup failed: \(error.localizedDescription, privacy: .public)")
-                        }
-                    }
-
-                    extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed) hardLinked=\(hardLinked)")
-                    completionHandler(hardLinked > 0 ? Self.hardLinkEvictionError(Self.hardLinkEvictionMessage(count: hardLinked, evicted: evicted, folderSelected: folderSelected)) : nil)
-                } catch {
-                    extLog.error("performAction EvictHierarchy failed: \(error.localizedDescription, privacy: .public)")
-                    completionHandler(Self.mapError(error))
-                }
-            }
+            evictHierarchy(itemIdentifiers, progress: progress, completionHandler: completionHandler)
 
             return progress
         default:
@@ -1260,6 +1170,105 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
         }
 
         return Progress()
+    }
+
+    /// prompts/076's EvictHierarchy action: evict every evictable item under
+    /// each identifier, then drop their prefetch cache entries. Shared by
+    /// performAction and the app's `--evict-hierarchy <path>` scripting hook
+    /// (prompts/179's guest check), so a shell can run the real action.
+    func evictHierarchy(_ itemIdentifiers: [NSFileProviderItemIdentifier], progress: Progress,
+                        completionHandler: @escaping (Error?) -> Void) {
+        evictionQueue.async {
+            do {
+                let session = try self.session()
+                var evicted = 0, failed = 0, skippedDirty = 0, hardLinked = 0
+                var folderSelected = false
+
+                for identifier in itemIdentifiers {
+                    let result = try session.evictableDescendants(of: identifier)
+                    folderSelected = folderSelected || result.candidates != [identifier.rawValue]
+                    skippedDirty += result.skippedDirty.count
+                    progress.totalUnitCount += Int64(result.candidates.count)
+
+                    let group = DispatchGroup()
+                    // Was a bare `8`, invented with no real justification
+                    // (a comment cited prompts/079/089 as precedent, but
+                    // neither actually specifies a number — found live,
+                    // 2026-09-14/15, after 8 turned out to sustain only
+                    // ~3.2 evictItem/sec against real fileproviderd
+                    // load, ~9.5h to work through one large selection).
+                    // `DirectoryEnumerator.defaultPageSize` is this
+                    // project's actual established precedent for "how
+                    // much to hand fileproviderd at once" (falls back
+                    // from `observer.suggestedPageSize`/`suggestedBatchSize`
+                    // when the OS doesn't specify one) — evictItem has
+                    // no equivalent OS-suggested batch size to honor, so
+                    // reusing that constant here is a deliberate match
+                    // to established convention, not a fresh guess.
+                    let inFlight = DispatchSemaphore(value: DirectoryEnumerator.defaultPageSize)
+                    let tally = NSLock()
+                    var evictedIDs: [String] = []
+                    var hardLinkedIDs: [String] = []
+
+                    for candidateID in result.candidates {
+                        inFlight.wait()
+                        group.enter()
+
+                        NSFileProviderManager(for: self.domain)?.evictItem(
+                            identifier: DomainSession.fpID(candidateID)) { error in
+                            tally.lock()
+                            // A no-op on an already-dataless file is
+                            // assumed to report success too (not
+                            // independently confirmed — no known
+                            // distinct error code for "already
+                            // evicted" to key a third bucket off) —
+                            // folded into "evicted" either way.
+                            if let error {
+                                failed += 1
+                                let linked = Self.isHardLinkEvictionError(error)
+                                if linked {
+                                    hardLinked += 1
+                                    hardLinkedIDs.append(candidateID)
+                                }
+                                let nsError = error as NSError
+                                extLog.error("performAction EvictHierarchy: evictItem failed item=\(candidateID, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code) hardLinked=\(linked) error=\(error.localizedDescription, privacy: .public)")
+                            } else {
+                                evicted += 1
+                                evictedIDs.append(candidateID)
+                            }
+                            tally.unlock()
+
+                            progress.completedUnitCount += 1
+                            inFlight.signal()
+                            group.leave()
+                        }
+                    }
+
+                    group.wait()
+
+                    self.logHardLinkedItems(hardLinkedIDs)
+
+                    // prompts/076's 2026-09-14 fix: evictItem only frees
+                    // the FileProvider-managed copy. Without this, the
+                    // prefetch cache's own resident copy (if any) of
+                    // every "evicted" file keeps consuming disk
+                    // completely independent of what just happened
+                    // above — confirmed live (a 33GB prefetch cache
+                    // barely shrank after a real bulk eviction).
+                    do {
+                        try session.evictFromPrefetchCache(itemIDs: evictedIDs)
+                    } catch {
+                        extLog.error("performAction EvictHierarchy: prefetch cache cleanup failed: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+
+                extLog.info("performAction EvictHierarchy done: evicted=\(evicted) skippedDirty=\(skippedDirty) failed=\(failed) hardLinked=\(hardLinked)")
+                completionHandler(hardLinked > 0 ? Self.hardLinkEvictionError(Self.hardLinkEvictionMessage(count: hardLinked, evicted: evicted, folderSelected: folderSelected)) : nil)
+            } catch {
+                extLog.error("performAction EvictHierarchy failed: \(error.localizedDescription, privacy: .public)")
+                completionHandler(Self.mapError(error))
+            }
+        }
     }
 
     /// Whether an evictItem failure is fileproviderd refusing a file with
