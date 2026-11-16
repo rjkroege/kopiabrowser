@@ -1,11 +1,11 @@
 ---
 id: 179
 title: "Evict during a download deletes the prefetch cache file; the download fails at its last step and starts over"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-11-15
-updated: 2026-11-15
+updated: 2026-11-16
 tags: [prefetch, evict, fetchContents, download]
 related: [076, 128, 132, 018]
 ---
@@ -40,3 +40,31 @@ So the user sees a 56 GB download take twice as long, and each further Evict on 
 - Go test (`prefetch`, `-race`): `Evict` while a growth is in flight; `EnsureInto` still succeeds, and the file is removed after release.
 - Guest: start a fetch of a large file in KopiaTest (e.g. a 2 GB file made for the test), run EvictHierarchy on its folder mid-download, and check the fetch completes once. Check the log for no `cloning prefetch cache file: no such file` line.
 - The full runbook §10 list before merging.
+
+## Done 2026-11-16
+
+**Fix 1 (the real fix).** `prefetch.Cache.Evict` on a busy entry sets `entry.dropOnRelease` and logs `evict-deferred` instead of unlinking the file. The last `release` drops it (`evict-requested`) after the growth and the clone. A new `getOrCreate` for the item clears the mark, since the content is wanted again. Fix 2, the Swift-side skip, wasn't needed and wasn't done.
+
+**Tests** (`prefetch/evict_busy_test.go`, `-race`):
+- `TestEvictDuringGrowthDefersTheDrop` failed before the fix with the live error, `cloning prefetch cache file: no such file or directory`.
+- `TestEnsureAfterDeferredEvictKeepsTheEntry`.
+
+**Hook for live tests.** `--evict-hierarchy <path>` (app scripting hook → `PutBackXPC.evictHierarchy` → `Extension.evictHierarchy`, the action body moved out of `performAction`) runs the real EvictHierarchy on a path. The result goes to `/tmp/kopiabrowser-testrepo/evict-hierarchy-result.txt` in Debug.
+
+**Guest (macOS 27.2, KopiaTest, 2 GB random `big179/f.bin`, committed then evicted):**
+- A download started with `cat` gets **EBUSY** (POSIX 16) from `evictItem`. EvictHierarchy then skips the file, so `prefetch.evict` is never called. That isn't the host's path.
+- A download started by a coordinated read (`NSFileCoordinator`, as fileproviderd does for a package) matches the host: the file is still dataless during the download, and `evictItem` "succeeds".
+  - 09:21:02.084 `fetchContents start item=i9`.
+  - 09:21:02.840 `EvictHierarchy done: evicted=1`.
+  - Go log: `evict-deferred`.
+  - 09:21:05.675 `fetchContents done … bytes=2147483648`, the one and only download.
+  - Go log: `"new" … fetched_bytes 2147483648` then `evict-requested`.
+  - No clone error. f.bin ended up materialized.
+
+**Gate (fix-179):**
+- `make test` PASS;
+- vm-test-swift: app 100 tests, 0 failures; ext 224, 1 skipped, 0 failures;
+- vm-ui-smoke, vm-package-roundtrip and vm-e2e PASS;
+- vm-fixture.
+
+Merged to main, not pushed. The host is not redeployed.

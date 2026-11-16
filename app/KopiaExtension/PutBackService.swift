@@ -61,6 +61,12 @@ import Foundation
     /// prompts/151: "Snapshot Now", from the app's `--snapshot-now <path>`
     /// hook. Reply is (manifest ID) XOR (errorCode, errorMessage).
     func snapshotNow(reply: @escaping (String?, String?, String?) -> Void)
+
+    /// prompts/179: the "Evict" (EvictHierarchy) custom action, from the
+    /// app's `--evict-hierarchy <path>` hook. Reply is ("done") XOR
+    /// (errorCode, errorMessage).
+    func evictHierarchy(itemIdentifier: String,
+                        reply: @escaping (String?, String?, String?) -> Void)
 }
 
 /// Exported over the XPC connection PutBackServiceSource's listener accepts;
@@ -138,6 +144,26 @@ final class PutBackReceiver: NSObject, PutBackReceiving {
                 reply(nil, ffi.code, ffi.message)
             } catch {
                 reply(nil, "internal", error.localizedDescription)
+            }
+        }
+    }
+
+    func evictHierarchy(itemIdentifier: String, reply: @escaping (String?, String?, String?) -> Void) {
+        guard let ext else {
+            reply(nil, "internal", "extension instance deallocated")
+            return
+        }
+
+        extLog.info("XPC evictHierarchy item=\(itemIdentifier, privacy: .public)")
+
+        var summary = ""
+        ext.evictHierarchy([NSFileProviderItemIdentifier(rawValue: itemIdentifier)], progress: Progress(totalUnitCount: 1),
+                           report: { summary = $0 }) { error in
+            if let error {
+                let e = error as NSError
+                reply(nil, "\(e.domain) \(e.code)", e.localizedDescription)
+            } else {
+                reply(summary, nil, nil)
             }
         }
     }
@@ -331,6 +357,23 @@ public enum PutBackXPC {
                     complete(.success(path))
                 } else {
                     complete(.failure(KopiaFFI.FFIError(code: "internal", message: "empty auditSubtree reply")))
+                }
+            }
+        }
+    }
+
+    /// prompts/179: runs the EvictHierarchy action in `domain`'s own process
+    /// on itemIdentifier.
+    public static func evictHierarchy(itemIdentifier: NSFileProviderItemIdentifier,
+                                      on domain: NSFileProviderDomain,
+                                      timeout: TimeInterval = 600) throws -> String {
+        try withReceiver(on: domain, timeout: timeout,
+                         unreachableMessage: "Evict on \(domain.displayName) never completed") { proxy, complete in
+            proxy.evictHierarchy(itemIdentifier: itemIdentifier.rawValue) { done, code, message in
+                if let code {
+                    complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
+                } else {
+                    complete(.success(done ?? ""))
                 }
             }
         }
