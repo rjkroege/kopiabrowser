@@ -1021,8 +1021,8 @@ final class ExtensionTests: XCTestCase {
         defer { XCTAssertNil(delete(ext, created.itemIdentifier)) }
         let id = created.ffi.id
 
-        // chmod: owner rwx, r-x, r--, rw-.
-        for mode: UInt32 in [0o700, 0o500, 0o400, 0o600] {
+        // chmod: owner rwx, r-x, r--, -w- (prompts/170), rw-.
+        for mode: UInt32 in [0o700, 0o500, 0o400, 0o200, 0o600] {
             let sent = fileTemplate(id: id, name: name, mode: mode, modTime: created.ffi.modTime)
             let (got, pending) = try modify(ext, sent, changedFields: [.fileSystemFlags])
             assertI6(sent, got, fields: [.fileSystemFlags], pending: pending)

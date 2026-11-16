@@ -173,6 +173,8 @@ final class ItemMetadataTests: XCTestCase {
         XCTAssertEqual(Item(ffi(mode: 0o644)).fileSystemFlags, [.userReadable, .userWritable])
         XCTAssertEqual(Item(ffi(mode: 0o755)).fileSystemFlags, [.userReadable, .userWritable, .userExecutable])
         XCTAssertEqual(Item(ffi(mode: 0o444)).fileSystemFlags, [.userReadable])
+        XCTAssertEqual(Item(ffi(mode: 0o200)).fileSystemFlags, [.userWritable], "prompts/170: no r bit, not readable")
+        XCTAssertEqual(Item(ffi(mode: 0o100)).fileSystemFlags, [.userExecutable])
         XCTAssertEqual(Item(ffi(mode: nil)).fileSystemFlags, [.userReadable, .userWritable], "unknown mode keeps the old rw-")
         XCTAssertEqual(Item(ffi(type: "d", mode: 0o555)).fileSystemFlags, [.userReadable, .userWritable, .userExecutable],
                        "directories stay rwx so fileproviderd can manage their children")

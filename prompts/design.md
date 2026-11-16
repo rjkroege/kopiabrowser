@@ -372,7 +372,15 @@ The brief asks: *can FileProvider in-filesystem placeholders hold the kopia
       inode, and so the mode. A `chmod` stores the owner's bits and zeroes
       group, other and the special bits, so `chmod 755` stores `0700`
       (prompts/117). A chmod that leaves the owner's bits alone may send no
-      event, and `chmod 000` can't be stored.
+      event, and `chmod 000` can't be stored (the old mode stays). A file's
+      `fileSystemFlags` follow the stored owner bits, r included: a `chmod
+      200` file is answered not readable, and it still evicts, materializes
+      and takes appends (prompts/170, guest 2026-11-16). Directories are
+      always answered rwx, whatever kopia holds, so fileproviderd can
+      manage their children.
+    - The `.hidden` and `.pathExtensionHidden` flags (Finder's "Hide
+      extension", `chflags hidden`) aren't stored: an item from a snapshot
+      never has them (prompts/170).
     - Ownership: a `chgrp` on the mount sends no event and isn't stored. A
       file `chown`ed away from the user can't be read by fileproviderd, so it
       stops syncing until it's given back (prompts/117).
