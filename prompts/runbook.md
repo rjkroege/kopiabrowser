@@ -1207,6 +1207,11 @@ private `test@kopiabrowser:/swifttest/…` sources and delete them.)
   entries from the prefetch cache too (`Cache.Evict`, logged as a
   `stats prefetch {"op":"evict-requested",...}` line, distinct from the
   LRU-driven `"evict"` Op the cache's own file-count cap produces).
+  An item still being downloaded isn't dropped at once (prompts/179). That
+  would delete the cache file under the download, whose final clone then
+  failed and restarted from byte 0. Instead it logs `"evict-deferred"` and
+  is dropped (`"evict-requested"`) when the download releases it. A new
+  request for the item before then cancels the drop.
   Kopia's own local blob/content cache (`kopia/cache/`, ~11GB in the same
   live check) is a separate, out-of-scope concern — a repository-level
   read-through cache, not a per-item materialization concept, with no

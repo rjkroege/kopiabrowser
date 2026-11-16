@@ -108,6 +108,9 @@ type entry struct {
 
 	bytes int64
 	busy  int
+	// dropOnRelease: Evict was asked while the entry was busy (prompts/179).
+	// The last release drops it, after the download and its clone.
+	dropOnRelease bool
 }
 
 // Cache is the directory-of-sparse-files prefetch cache for one domain.
@@ -359,6 +362,8 @@ func (c *Cache) getOrCreate(itemID, objectID string) *entry {
 	if e, ok := c.entries[itemID]; ok {
 		c.lru.MoveToBack(c.lruElem[itemID])
 		e.busy++
+		// A new request after an Evict wants the content again (prompts/179).
+		e.dropOnRelease = false
 
 		return e
 	}
@@ -387,7 +392,14 @@ func (c *Cache) release(itemID string, e *entry, served bool) {
 	e.busy--
 
 	if c.entries[itemID] != e {
-		return // Evict dropped it while we held it
+		return // dropped while we held it (an ObjectID change, or Close)
+	}
+
+	if e.dropOnRelease && e.busy == 0 {
+		c.dropLocked(itemID, "evict-requested")
+		c.trimLocked("")
+
+		return
 	}
 
 	keep := itemID
@@ -417,10 +429,21 @@ func (c *Cache) Evict(itemID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if _, wasResident := c.entries[itemID]; wasResident {
+	if e, wasResident := c.entries[itemID]; wasResident {
+		// prompts/179: a busy entry is being downloaded (or cloned) right
+		// now; unlinking its file made the download fail at its final
+		// clone and start over. Drop it when the last holder releases it.
+		if e.busy > 0 {
+			e.dropOnRelease = true
+			c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "evict-deferred"})
+
+			return
+		}
+
 		// Distinct from trimLocked's "evict" Op: this is a caller
 		// explicitly reclaiming disk, not the cache's own caps kicking in.
 		c.dropLocked(itemID, "evict-requested")
+
 		return
 	}
 

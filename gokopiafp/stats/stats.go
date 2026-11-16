@@ -145,7 +145,9 @@ func (ConflictEvent) Kind() string { return "conflict" }
 // resident-file cap), "evict-requested" (a caller explicitly dropped a
 // resident entry via Cache.Evict — prompts/076's EvictHierarchy action,
 // added 2026-09-14 so a FileProvider-level eviction actually frees this
-// cache's disk too, not just evictOldestLocked's LRU pressure), or
+// cache's disk too, not just evictOldestLocked's LRU pressure),
+// "evict-deferred" (Cache.Evict on an entry still being downloaded; it is
+// dropped as "evict-requested" when released, prompts/179), or
 // "reconcile-reset" (open-time bookkeeping distrust).
 // RegionStart/End and FetchedBytes are only meaningful for "new"/"extend".
 type PrefetchEvent struct {
