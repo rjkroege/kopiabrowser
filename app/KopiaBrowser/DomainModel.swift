@@ -605,6 +605,8 @@ final class DomainModel: ObservableObject {
         let domain = NSFileProviderDomain(
             identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
             displayName: uniqueName)
+        // prompts/172: no trash (Q9); tell fileproviderd not to sync one.
+        domain.supportsSyncingTrash = false
 
         registry.add(domain) { error in
             Task { @MainActor in
