@@ -293,13 +293,22 @@ struct SnapshotPickerView: View {
         // Snapshot lists for the pinned domains' sources (prompts/075). A
         // failed list leaves that source out, so its domains stay unmarked.
         let listed = Set(repoSources.map(\.source))
+        let pinnedSources = BackingCheck.sourcesNeedingSnapshots(domains: model.domains, sources: listed)
+        // prompts/176: also re-list the sources whose snapshot rows are
+        // cached, so a deleted snapshot's row doesn't stay with its switch on.
+        let cachedSources = Set(snapshotsBySource.keys.map(BackingCheck.source(ofRowKey:)))
         var ids: [String: Set<String>] = [:]
-        for source in BackingCheck.sourcesNeedingSnapshots(domains: model.domains, sources: listed) {
+        var relisted: [String: [ManifestOut]] = [:]
+        for source in pinnedSources.union(cachedSources) {
             if let manifests = try? await model.listSnapshots(source: source) {
-                ids[source] = Set(manifests.map(\.id))
+                relisted[source] = manifests
+                if pinnedSources.contains(source) {
+                    ids[source] = Set(manifests.map(\.id))
+                }
             }
         }
 
+        snapshotsBySource = BackingCheck.refreshedSnapshotRows(snapshotsBySource, relisted: relisted)
         pinnedSnapshotIDs = ids
         sourcesListed = true
     }
