@@ -72,6 +72,12 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()
+        KopiaFFI.badHandleHandler = { handle, via in
+            Self.writerLock.lock()
+            let all = Self.live.allObjects
+            Self.writerLock.unlock()
+            for e in all { e.sessionClosedUnderUs(handle: handle, transport: via) }
+        }
 
         Self.writerLock.lock()
         Self.live.add(self)
@@ -244,6 +250,30 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         guard had else { return }
         extLog.error("KopiaWriter went away; dropped the session for \(self.domain.identifier.rawValue, privacy: .public)")
+        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
+    }
+
+    /// A call answered `bad-handle`: the session (handle, transport) was
+    /// closed under a request that already held it (prompts/167):
+    /// reopenThroughWriter closed the in-process session, or repo.closeDomain
+    /// or a reconfiguring repo.open closed the writer session. If it is still
+    /// the cached one, forget it without repo.close (it's gone), so the next
+    /// request opens a fresh session. Matching the transport as well as the
+    /// handle keeps a late in-process failure from dropping a writer session
+    /// that happens to have the same number.
+    func sessionClosedUnderUs(handle: UInt64, transport: KopiaTransport?) {
+        sessionLock.lock()
+        guard let s = cachedSession, s.handle == handle, s.transport === transport else {
+            sessionLock.unlock()
+            return
+        }
+        pollTimer?.cancel()
+        pollTimer = nil
+        cachedSession = nil
+        sessionLock.unlock()
+        Self.noteSession(s, opened: false)
+
+        extLog.error("session \(handle) for \(self.domain.identifier.rawValue, privacy: .public) was closed under us (bad-handle); dropped it, the next request reopens")
         NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
     }
 
@@ -1386,7 +1416,13 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
             switch ffi.code {
             case "not-found":
                 return NSFileProviderError(.noSuchItem)
-            case "bad-handle", "bad-password", "repo-not-found":
+            case "bad-handle":
+                // prompts/167: the session was closed under this request
+                // (sessionClosedUnderUs has dropped it). Transient: the
+                // retry opens a fresh session. Never .notAuthenticated,
+                // which asks for a sign-in nothing resolves.
+                return NSFileProviderError(.serverUnreachable)
+            case "bad-password", "repo-not-found":
                 // credentials/config problem the user must fix in the app
                 return NSFileProviderError(.notAuthenticated)
             case "read-only":

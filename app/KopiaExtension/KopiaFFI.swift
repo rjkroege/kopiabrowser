@@ -119,6 +119,9 @@ public enum KopiaFFI {
         let response = try decoder.decode(Response<Result>.self, from: Data(responseString.utf8))
 
         if let err = response.error {
+            if err.code == "bad-handle", let handle {
+                badHandleHandler?(handle, via)
+            }
             throw FFIError(code: err.code, message: err.message)
         }
 
@@ -151,18 +154,29 @@ public enum KopiaFFI {
     /// read through `via` (nil: in-process).
     public static func read(via: KopiaTransport?, handle: UInt64, itemID: String, offset: Int64,
                             into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        if let via {
-            return try via.read(handle: handle, itemID: itemID, offset: offset, into: buffer)
+        do {
+            if let via {
+                return try via.read(handle: handle, itemID: itemID, offset: offset, into: buffer)
+            }
+
+            let n = readInProcess(handle: handle, itemID: itemID, offset: offset, into: buffer)
+
+            if n < 0 {
+                throw FFIError(code: "read-\(n)", message: "kfp_read failed with \(n)")
+            }
+
+            return Int(n)
+        } catch let e as FFIError where e.code == "read--2" {
+            // kfp_read's bad handle (-2): as bad-handle in call (prompts/167).
+            badHandleHandler?(handle, via)
+            throw e
         }
-
-        let n = readInProcess(handle: handle, itemID: itemID, offset: offset, into: buffer)
-
-        if n < 0 {
-            throw FFIError(code: "read-\(n)", message: "kfp_read failed with \(n)")
-        }
-
-        return Int(n)
     }
+
+    /// Called when a call with a handle answers `bad-handle`: the session
+    /// behind (handle, transport) was closed under the caller (prompts/167),
+    /// so whoever caches it should drop it. May be invoked on any thread.
+    public static var badHandleHandler: ((UInt64, KopiaTransport?) -> Void)?
 
     /// Events arriving from Go (snapshot.completed, …) as raw JSON strings.
     /// Set before the first event source is triggered; the handler may be

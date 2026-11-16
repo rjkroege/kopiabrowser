@@ -603,6 +603,16 @@ stale session, meets a closed store: `store.Lookup` and the mutations answer
 (`.noSuchItem`, which makes fileproviderd delete the item's disk copy), and
 only a real absence makes `item.delete` report success.
 
+A request whose session was closed under it gets `bad-handle` (or
+`kfp_read` -2). Swift answers `.serverUnreachable`, never
+`.notAuthenticated`, and drops the cached session if that handle, on that
+transport, is still the cached one, so the retry opens a fresh session
+(prompts/167). A `repo.open` that adopts the open session counts as in
+flight from the moment it picks the session under `Manager.mu`. A close
+running at the same time therefore waits for the adopt's answer. If the
+close removed the session meanwhile, the open waits for that close and then
+opens a new session instead of answering the closed handle (prompts/168).
+
 **Packages (prompts/074).** fileproviderd may treat a bundle directory (seen
 live: an old-style `.nib` written by `git clone`) as one document-like item:
 `createItem`/`modifyItem` arrive once, with a contents URL that is the whole

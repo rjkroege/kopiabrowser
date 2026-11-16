@@ -16,9 +16,12 @@ final class ExtensionErrorMappingTests: XCTestCase {
         XCTAssertEqual(code(mapped), NSFileProviderError.noSuchItem.rawValue)
     }
 
-    func testBadHandleMapsToNotAuthenticated() {
+    // prompts/167: the session was closed under the request. Transient,
+    // never .notAuthenticated (a sign-in nothing resolves).
+    func testBadHandleMapsToServerUnreachable() {
         let mapped = Extension.mapError(KopiaFFI.FFIError(code: "bad-handle", message: "x"))
-        XCTAssertEqual(code(mapped), NSFileProviderError.notAuthenticated.rawValue)
+        XCTAssertEqual(domain(mapped), NSFileProviderErrorDomain)
+        XCTAssertEqual(code(mapped), NSFileProviderError.serverUnreachable.rawValue)
     }
 
     func testBadPasswordMapsToNotAuthenticated() {
