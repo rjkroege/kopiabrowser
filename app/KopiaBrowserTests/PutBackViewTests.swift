@@ -4,6 +4,7 @@
 // PutBackShareViewController's own test scope before it was removed — this
 // only covers the one pure, no-I/O function.
 
+import KopiaExtension
 import XCTest
 @testable import KopiaBrowser
 
