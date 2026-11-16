@@ -258,7 +258,11 @@ final class Item: NSObject, NSFileProviderItemProtocol {
             return [.userReadable, .userWritable]
         }
 
-        var flags: NSFileProviderFileSystemFlags = [.userReadable]
+        // prompts/170: readable only with the owner's r bit, as w and x.
+        var flags: NSFileProviderFileSystemFlags = []
+        if mode & 0o400 != 0 {
+            flags.insert(.userReadable)
+        }
         if mode & 0o200 != 0 {
             flags.insert(.userWritable)
         }
