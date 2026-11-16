@@ -788,7 +788,13 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
 - **Q9 *(resolved)* — feature cut**:
   - **No trash.** `deleteItem` deletes, `capabilities` never advertise
-    `.allowsTrashing`, `.trashContainer` enumerates empty. Recovery story
+    `.allowsTrashing`, `.trashContainer` enumerates empty. A new domain is
+    added with `supportsSyncingTrash = false` (prompts/172), so fileproviderd
+    doesn't ask for the trash container, and Finder's Move to Trash moves the
+    item to the user's `~/.Trash` (a `deleteItem` here; the next commit drops
+    it) instead of failing with "the volume doesn't have one" (Cocoa 3328).
+    The flag is set only when a domain is added, so a domain added before
+    172 gets it after a remove and re-add. Recovery story
     (updated by [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]],
     which removed the `.snapshots/<ts>/` subtree entirely): "Restore from…"
     mounts the snapshot from before the deletion as its own separate,
