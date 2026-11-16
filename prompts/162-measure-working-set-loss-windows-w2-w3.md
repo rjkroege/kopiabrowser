@@ -1,11 +1,11 @@
 ---
 id: 162
 title: "Measure whether working-set loss windows W2 and W3 happen in practice; decide on actions only from the measurement"
-status: review
+status: open
 priority: medium
 type: research
 created: 2026-11-10
-updated: 2026-11-11
+updated: 2026-11-16
 tags: [fileprovider, working-set, sync-anchor, measurement, 120]
 ---
 
@@ -243,3 +243,38 @@ user expects usage to grow, so 162 stays open: collect the 24 h window
 heavier-use period before deciding.
 
 **Collected 2026-11-12 08:09** (build/feedloss/host-day.{ndjson,txt,json}): W2 0 of 31 non-empty replies (333 IDs); W3 n/a; 0 crash losses, 0 unfinished, 0 gaps. **The data is incomplete:** at 05:08 the same window had 47 replies starting 08:00:17; by 08:09 the window starts 08:57 with 31. The `workingSet.`/`FEED` lines are `.info` and were purged early under a ~100k-item bulk download's log volume (081/128 test). A longer or busier measurement needs these lines at a persisted level (`.default`/notice) or in the Go log file, else heavy use (exactly the case of interest) erases its own evidence. Proposed next: raise those lines to `.default`, then measure over a heavier-use period.
+
+## Update 2026-11-16: the log store is the limit, not the log level; waiting for a rebase-heavy period
+
+**The 2026-11-12 reading was wrong about the cause.** The `workingSet.changes`, `workingSet.finished` and `FEED …` lines are already logged at `.error` (`Enumerator.swift`, `extLog.error`). They are lost because the host's persisted log store is size-capped: `/private/var/db/diagnostics/Persist` is about 500 MB in 51 files, and on 2026-11-15 the oldest file was from 05:52 that day, which is about 7 hours of history. Lines at every level go when a file rotates out. On 2026-11-15 there were no Provider lines at all before 05:47, even though the domains had been mounted since 2026-11-13. Raising the level would change nothing.
+
+**Data so far (host, Release, no rebases):**
+- 2026-11-11 08:00–16:31: W2 0 of 47 non-empty replies (430 IDs).
+- 2026-11-15 05:47–07:23 (887b5a25): W2 0 of 20 non-empty replies (2,350 IDs). 20 finished, 0 unfinished, 0 gaps, 0 crash losses.
+- W3: no host data, because nothing has rebased.
+
+**Decision (user, 2026-11-15):** W2 is adequately measured for now: 0 hits in every sample. 162 stays open for W3. The user will report when a period of heavy rebase activity happens (another client committing to a mounted source). We then run the analysis below straight away, before the log rotates.
+
+### When the user reports heavy rebase activity
+
+Do this at that time, not later. The store holds hours, not days.
+
+1. **Check what the log still holds before trusting any count.**
+   - `ls -lt /private/var/db/diagnostics/Persist | tail -1` shows the oldest file time. If that is after the start of the rebase period, the start is already gone; say so and record only the part that is left.
+   - Find the first and last kept Provider lines:
+     `/usr/bin/log show --start '<period start>' --style compact --predicate 'subsystem == "org.liqui.kopiabrowser" AND process == "Provider"' | sed -n '2p;$p'`.
+   - Count the feed lines per hour (same predicate as below, piped through `awk '{print $1, substr($2,1,2)}' | sort | uniq -c`). Look for hours with no lines inside a period when the user was active: those are rotation holes, not quiet hours.
+2. **Save the window at once:**
+   ```sh
+   mkdir -p build/feedloss
+   /usr/bin/log show --start '<period start>' --style ndjson --info --predicate 'subsystem == "org.liqui.kopiabrowser" AND (eventMessage BEGINSWITH "workingSet." OR eventMessage BEGINSWITH "FEED " OR eventMessage BEGINSWITH "FAULT exitAfterFeedReply")' > build/feedloss/rebase-<date>.ndjson
+   (cd gokopiafp && go run ./cmd/feedloss -ndjson ../build/feedloss/rebase-<date>.ndjson) | tee build/feedloss/rebase-<date>.txt
+   ```
+   If the period is longer than about 6 hours, save it every few hours with non-overlapping `--start`/`--end` windows, and run feedloss over the joined file.
+3. **Read the contents, not just the totals:**
+   - The `window:` line printed by feedloss has to cover the rebase period. If it starts late, the early part rotated out.
+   - `rebases` has to be > 0. If it is 0, check that the other client's commits actually reached this Mac: look for poll/rebase lines from the Provider in that window, and confirm that the commit times fall inside it.
+   - Any `FEED GAP W2 W3` or `FEED LOST AT CRASH W3` line: note the Provider pid and the time. Then check the surrounding lines for the exit (crash, reload, memory limit) and whether the mount shows the items concerned (cross-check with `fileproviderctl`, not the store alone).
+   - `unfinished replies` where the process kept logging may mean fileproviderd adopted `currentSyncAnchor` (see Limits). Inspect each one.
+   - Also note the number of Provider processes and why each one started.
+4. **Record** the counts and rates here (W3 = hits / rebases, plus crash losses and unfinished replies), with the window actually covered. Then propose: nothing, a narrow fix, or 147 §5's journal, for the user to decide.
