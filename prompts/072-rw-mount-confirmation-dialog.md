@@ -5,7 +5,7 @@ status: backlog
 priority: medium
 type: feature
 created: 2026-08-31
-updated: 2026-11-12
+updated: 2026-11-16
 tags: [ui, snapshotpickerview, domainmodel, confirmation, data-safety]
 related: [173, 092]
 ---
@@ -103,3 +103,11 @@ retention history, as opposed to KopiaBrowser's local bookkeeping.
 - Stays backlog, medium (user). The dialog is wanted regardless of the mount-alone commit: any small change (tag, autosave, stray drag) in a r/w mount of a source this Mac doesn't own adds a snapshot and advances kopia retention.
 - Mount-alone mechanism may be gone: the trash is now fileproviderd's container (answered empty, `fpdb.TrashID`), no `.Trash` record is created in the store, and `.DS_Store` never reaches the extension. 173 part 1 checks it live. Word the dialog after that: only claim "even without editing files" if 173 shows it still happens.
 - Code moved (092 picker rework): `readWriteBinding` is now `app/KopiaBrowser/SnapshotPickerView.swift:541`, the toggle at :461; the `:260-272` reference above is stale.
+
+## Update 2026-11-16: a mount alone no longer commits (173 part 1)
+
+Guest, macOS 27.2, build of main with 172 (`supportsSyncingTrash = false`):
+- KopiaTest was attached fresh (r/w, "session opened … via KopiaWriter") at 05:11. Its folders were listed and `README.txt` read, with no edits.
+- At 05:18:40, past the 5 min debounce maximum, `kopia snapshot list --all` showed only the fixture's three 05:11:18 snapshots. fpstate: store 0 dirty, backlog 0.
+
+So the mount-alone commit is gone. When the dialog is written, it should not claim "even without editing files". It should say that any change (a tag, an autosave, a stray drag) adds a snapshot to a source this Mac may not own. 072 stays open for the dialog itself (user, 2026-11-12).
