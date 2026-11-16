@@ -87,3 +87,11 @@ opening a new one.
 why it's low priority.
 
 
+
+## Update 2026-11-16
+
+[[178-adoption-races-repo-closedomain]] (filed 2026-11-15) was a duplicate and is superseded by this issue. It added:
+- Where: `opRepoOpen`'s adopt path (`session.go` about :907–944). `prev` is looked up under `Manager.mu`, but `prev.st.Get(store.RootID)`, `itemFromRecordLive` and `hasPendingChanges` run after `m.mu.Unlock()`, outside `Session.inflight`.
+- Since 152, a closed store answers an error rather than a missing record. So the likely outcome is `op-failed` from the root lookup, or a stale handle. It doesn't lose data.
+- Concrete fix: adopt through `Manager.enter` while the session is still registered (under `m.mu`). After the answer is built, re-check that `m.sessions[prevHandle]` is still `prev`, and if not, fall through to a fresh open.
+- Verify: the `-race` test above, `make test`, then the full runbook §10 list.

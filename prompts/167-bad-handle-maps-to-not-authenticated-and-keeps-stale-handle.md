@@ -88,3 +88,11 @@ On `bad-handle` for the cached handle, drop `cachedSession` and answer
 ## Notes
 
 - Swift tests only through `make vm-test-swift ARGS=--fixture`.
+
+## Update 2026-11-16
+
+[[177-bad-handle-maps-to-not-authenticated]] (filed 2026-11-15) was a duplicate and is superseded by this issue. It added:
+- Since 152 (`Session.inflight`, ErrClosed), Go removes the session from the table before closing it, so a late request always gets `bad-handle`, never `not-found`.
+- A third way in: a `repo.open` that reconfigures the domain (different source, subpath, r/o or manifest) closes the old writer session under the requests still in flight.
+- Keep `.notAuthenticated` for `bad-password` and `repo-not-found`. Change only `bad-handle`.
+- Verify: the full runbook §10 list before merging.

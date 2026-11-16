@@ -1,11 +1,11 @@
 ---
 id: 177
 title: "bad-handle maps to .notAuthenticated, and the Provider keeps the stale handle"
-status: backlog
+status: superseded
 priority: low
 type: bug
 created: 2026-11-15
-updated: 2026-11-15
+updated: 2026-11-16
 tags: [fileprovider, error-mapping, session-close, writer]
 related: [152, 135]
 ---
@@ -34,3 +34,7 @@ On `bad-handle` for the cached session's handle, drop `cachedSession` and answer
 
 - Swift test: a request whose handle was closed answers `.serverUnreachable`, and the next request reopens a session.
 - The full runbook §10 list before merging.
+
+## Superseded 2026-11-16
+
+A duplicate of [[167-bad-handle-maps-to-not-authenticated-and-keeps-stale-handle]], which was filed on 2026-11-10 from the same 152 finding. The details found here that weren't in it were copied there. Work it there.
