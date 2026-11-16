@@ -5,7 +5,7 @@ status: backlog
 priority: high
 type: test
 created: 2026-11-12
-updated: 2026-11-12
+updated: 2026-11-16
 tags: [writer, verify, putback, rw-mount]
 related: [072, 068, 124, 088]
 ---
@@ -36,3 +36,23 @@ On the guest (KopiaTest):
 
 - User reports Put Back is currently not working correctly (experiment on the host, 2026-11-12; symptoms not yet recorded). Part 2 is now a bug to diagnose and fix, not a re-check. 068 (UI polish) is blocked on it. Priority raised to high.
 - Symptom (user, 2026-11-12): Put Back grafted the selected file, but at an unexpected location in the destination. Suspects: the pathing choice (063's Share-Extension flow grafts at the destination root; same-source Put Back recreates the original path via `tipDirForPath`), or a wrong parent resolved through the writer. Need the expected vs actual path and the writer log lines for the accept.
+
+## Update 2026-11-16
+
+**Part 1 (072): no commit from a mount alone.** On the guest, a fresh r/w KopiaTest mount (through KopiaWriter) was browsed and read for 7 min, past the debounce maximum. No snapshot was made and the store had 0 dirty items. Details are in 072.
+
+**Part 2 (Put Back): likely cause found in the code (not reproduced live).**
+- Every mount on the host is a slice of `rjkroege@adaskin:/a` (091). A "Restore from…" pin (`addRestoreDomain`) mounts the whole source, with no subpath.
+- `opPutBackResolve` answers the item's parent relative to the source domain's root, e.g. `lifestages/x/y`.
+- `PutBackView.runPutBack` passed that `dirPath` unchanged to `history.putback.accept` on the destination slice. `tipDirForPath` resolves it from the slice's root, so it re-creates `lifestages/x/y` inside the slice.
+- The item lands at `/a/lifestages/lifestages/x/y`: "grafted, but at an unexpected location".
+
+Fix (branch fix-173-putback-slice, ee7ab6e0): `PutBackPath.destinationDirPath` moves the path from the source root to the destination root when both domains are of the same kopia source:
+- the full path is the source's subpath + `dirPath`;
+- the destination's subpath is stripped;
+- a path outside the destination slice is refused with a message saying where the item was;
+- domains of different sources keep the path unchanged, as before.
+
+Tests are in `PutBackViewTests`. File-rooted Put Back (061) already computes its path from the destination's mount, so it is unchanged.
+
+Still to do: the user confirms that the misplaced item was under `<slice>/<slice>/…`. A live Put Back after the fix needs the UI (NSOpenPanel), so it is the user's check after the next host redeploy.
