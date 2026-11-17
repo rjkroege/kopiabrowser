@@ -1,6 +1,7 @@
 package prefetch
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/pkg/errors"
 	bolt "go.etcd.io/bbolt"
@@ -641,23 +643,77 @@ func cloneFile(src, dst string) error {
 		return errors.Wrap(err, "cloning prefetch cache file")
 	}
 
+	return copyKeepingHoles(src, dst)
+}
+
+// Whence values for lseek on macOS (sys/unistd.h).
+const (
+	seekHole = 3
+	seekData = 4
+)
+
+// copyKeepingHoles copies src to a new dst, writing only src's data
+// extents, so its holes stay holes (prompts/180). A volume without
+// SEEK_DATA gets a plain copy.
+func copyKeepingHoles(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return errors.Wrap(err, "opening prefetch cache file")
 	}
 	defer in.Close() //nolint:errcheck
 
+	st, err := in.Stat()
+	if err != nil {
+		return errors.Wrap(err, "stat prefetch cache file")
+	}
+
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return errors.Wrap(err, "creating clone destination")
 	}
 
-	if _, err := io.Copy(out, in); err != nil {
+	if err := copyDataExtents(in, out, st.Size()); err != nil {
 		out.Close() //nolint:errcheck
 		return errors.Wrap(err, "copying prefetch cache file")
 	}
 
+	if err := out.Truncate(st.Size()); err != nil {
+		out.Close() //nolint:errcheck
+		return errors.Wrap(err, "sizing clone destination")
+	}
+
 	return errors.Wrap(out.Close(), "closing clone destination")
+}
+
+func copyDataExtents(in, out *os.File, size int64) error {
+	fd := int(in.Fd())
+
+	for off := int64(0); off < size; {
+		data, err := unix.Seek(fd, off, seekData)
+		if errors.Is(err, unix.ENXIO) {
+			return nil // only a hole is left
+		}
+		if err != nil {
+			if off == 0 && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP)) {
+				_, err = io.Copy(out, in) // no SEEK_DATA here
+				return err
+			}
+			return err
+		}
+
+		hole, err := unix.Seek(fd, data, seekHole)
+		if err != nil {
+			return err
+		}
+
+		if _, err := io.Copy(io.NewOffsetWriter(out, data), io.NewSectionReader(in, data, hole-data)); err != nil {
+			return err
+		}
+
+		off = hole
+	}
+
+	return nil
 }
 
 // growTo reads [from,to) through r and writes it directly into the item's
@@ -693,6 +749,8 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 	}
 
 	var (
+		holesMu sync.Mutex
+		holes   []Region     // all-zero blocks not written (prompts/180)
 		next    atomic.Int64 // next chunk index
 		failed  atomic.Bool
 		errOnce sync.Once
@@ -740,16 +798,154 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 					fail(errors.Errorf("short repository read: object ends at %d, wanted bytes up to %d", pos+int64(n), to))
 					return
 				}
-				if _, err := f.WriteAt(buf[:n], pos); err != nil {
+				zeros, err := writeSkippingZeros(f, buf[:n], pos)
+				if err != nil {
 					fail(errors.Wrap(err, "writing prefetch cache file"))
 					return
+				}
+				if len(zeros) > 0 {
+					holesMu.Lock()
+					holes = append(holes, zeros...)
+					holesMu.Unlock()
 				}
 			}
 		})
 	}
 	wg.Wait()
 
-	return first
+	if first != nil {
+		return first
+	}
+
+	return finishHoles(f, to, holes)
+}
+
+// holeBlock is the granularity of the zero check (prompts/180): an aligned
+// block of this size that reads as all zeros isn't written. A multiple of
+// APFS's 4 KiB block, so a hole punched over it frees whole blocks.
+const holeBlock = 64 << 10
+
+var zeroBlock [holeBlock]byte
+
+// writeSkippingZeros writes buf at pos except for the all-zero holeBlock
+// blocks aligned to absolute file offsets, and returns those blocks as
+// [start,end) pairs (merged). A kopia snapshot has no holes: a sparse
+// file's holes come back as zeros, and writing them would allocate a VM
+// image in full.
+func writeSkippingZeros(f *os.File, buf []byte, pos int64) ([]Region, error) {
+	var zeros []Region
+
+	end := pos + int64(len(buf))
+	runStart := pos // start of the pending data run
+
+	flush := func(upTo int64) error {
+		if upTo > runStart {
+			if _, err := f.WriteAt(buf[runStart-pos:upTo-pos], runStart); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for b := (pos + holeBlock - 1) / holeBlock * holeBlock; b+holeBlock <= end; b += holeBlock {
+		if !bytes.Equal(buf[b-pos:b-pos+holeBlock], zeroBlock[:]) {
+			continue
+		}
+		if err := flush(b); err != nil {
+			return nil, err
+		}
+		if k := len(zeros); k > 0 && zeros[k-1].End == b {
+			zeros[k-1].End = b + holeBlock
+		} else {
+			zeros = append(zeros, Region{Start: b, End: b + holeBlock})
+		}
+		runStart = b + holeBlock
+	}
+
+	return zeros, flush(end)
+}
+
+// finishHoles makes the file at least `to` bytes long and punches the
+// skipped zero ranges, so they are holes whatever APFS allocated around
+// them (it can allocate a skipped range that ends at EOF).
+func finishHoles(f *os.File, to int64, holes []Region) error {
+	st, err := f.Stat()
+	if err != nil {
+		return errors.Wrap(err, "stat prefetch cache file")
+	}
+	if st.Size() < to {
+		if err := f.Truncate(to); err != nil {
+			return errors.Wrap(err, "sizing prefetch cache file")
+		}
+	}
+
+	for _, h := range holes {
+		arg := punchHole{offset: h.Start, length: h.End - h.Start}
+		if _, _, errno := unix.Syscall(unix.SYS_FCNTL, f.Fd(), unix.F_PUNCHHOLE, uintptr(unsafe.Pointer(&arg))); errno != 0 {
+			if errno == unix.ENOTSUP || errno == unix.EINVAL {
+				return nil // no hole punching here: the zeros read as zeros anyway
+			}
+			return errors.Wrapf(errno, "punching a hole at %d", h.Start)
+		}
+	}
+
+	return nil
+}
+
+// FillHoles writes zeros into the holes of path within [start,end)
+// (prompts/180). fetchPartialContents reports that range as fetched, and
+// fileproviderd treats a hole in the returned file as not yet provided: the
+// guest re-requested each 16 KiB block of a zero run about four times. The
+// cache file itself keeps its holes; only this request's clone is filled.
+func FillHoles(path string, start, end int64) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return errors.Wrap(err, "opening fetched file")
+	}
+	defer f.Close() //nolint:errcheck
+
+	fd := int(f.Fd())
+
+	for off := start; off < end; {
+		hole, err := unix.Seek(fd, off, seekHole)
+		if err != nil {
+			if errors.Is(err, unix.ENXIO) {
+				return nil // off is at or past EOF
+			}
+			return errors.Wrap(err, "finding a hole")
+		}
+		if hole >= end {
+			return nil
+		}
+
+		data, err := unix.Seek(fd, hole, seekData)
+		if errors.Is(err, unix.ENXIO) {
+			data = end // a hole up to EOF
+		} else if err != nil {
+			return errors.Wrap(err, "finding data")
+		}
+		data = min(data, end)
+
+		for p := hole; p < data; {
+			n := min(data-p, holeBlock)
+			if _, err := f.WriteAt(zeroBlock[:n], p); err != nil {
+				return errors.Wrap(err, "filling a hole")
+			}
+			p += n
+		}
+
+		off = data
+	}
+
+	return nil
+}
+
+// punchHole is fpunchhole_t (sys/fcntl.h).
+type punchHole struct {
+	flags    uint32
+	reserved uint32
+	offset   int64
+	length   int64
 }
 
 // readAtFrom is gokopiafp.ReadAtFrom (this package doesn't import gokopiafp):

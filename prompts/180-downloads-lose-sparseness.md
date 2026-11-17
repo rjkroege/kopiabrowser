@@ -1,11 +1,11 @@
 ---
 id: 180
 title: "Downloaded files lose their holes: zero runs are written as data (VM disk images arrive fully allocated)"
-status: open
+status: done
 priority: medium
 type: enhancement
 created: 2026-11-15
-updated: 2026-11-15
+updated: 2026-11-17
 tags: [prefetch, download, sparse, kopia-fork, vm]
 related: [179, 181, 018, 128]
 ---
@@ -38,3 +38,38 @@ VMs habitually hold long zero runs, and they are big, so they're exactly the fil
 ## Not in scope
 
 Partial materialization (`NSFileProviderPartialContentFetching`, fetching only the ranges read) would let a VM image stay mostly dataless while browsing it, but a running VM writes, so it needs the whole file. File separately if wanted.
+
+## Done 2026-11-17
+
+The basic version needed no kopia change. The optimized version (reading no zero chunks, via the fork's seek table) wasn't done.
+
+**Changes (`gokopiafp/prefetch/cache.go`, `session/ops.go`):**
+- `growTo` → `writeSkippingZeros` skips every 64 KiB block that is all zeros, aligned to absolute file offsets. `finishHoles` then sizes the file and runs `F_PUNCHHOLE` over the skipped ranges. Punching is needed because APFS allocated a skipped range ending at EOF: on the host, a 1 MiB write at 40 MiB into a 48 MiB file allocated 8 MiB.
+- The `cloneFile` byte-copy fallback is `copyKeepingHoles` (SEEK_DATA/SEEK_HOLE).
+- **Partial fetches need real bytes.** With holes left in, the guest's `fetchPartialContents` asked for each 16 KiB block of a zero run about 4 times, so a plain `md5` of the file crawled. fileproviderd treats a hole in the returned file as not provided. So `content.ensure` with an alignment (partial) and a destPath now runs `prefetch.FillHoles` on the clone over the reported region. The cache file keeps its holes.
+
+**Tests** (`prefetch/sparse_test.go`):
+- `TestZeroRunsStayHoles` failed before the fix with all 64 MiB allocated; now about 16 MiB.
+- `TestTrailingZerosKeepTheLength`.
+- `TestCopyFallbackKeepsHoles`.
+- `TestFillHolesOnlyInTheRange`.
+
+**Guest (macOS 27.2, KopiaTest, `sparse180/disk.img`: 516 MiB with 32 MiB of data):**
+
+| From evicted | Time | Allocated afterwards | md5 |
+|---|---|---|---|
+| coordinated read (whole-file `fetchContents`, as for a package) | 1 s | 32 MiB (65,536 blocks) | same |
+| plain `md5` read (kernel partial fetches) | 12 s | 516 MiB | same |
+
+**Limits (in design.md, "Holes"):**
+- A file materialized range by range ends up fully allocated.
+- The byte cap still counts region bytes, not allocated blocks.
+- Uploads still read holes as zeros (181).
+
+**Gate (fix-180):**
+- `make test` PASS;
+- vm-test-swift: app 100 tests, 0 failures; ext 224, 1 skipped, 0 failures;
+- vm-ui-smoke, vm-package-roundtrip and vm-e2e PASS;
+- vm-fixture.
+
+Merged to main, not pushed.
