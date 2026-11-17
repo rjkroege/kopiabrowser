@@ -892,6 +892,54 @@ func finishHoles(f *os.File, to int64, holes []Region) error {
 	return nil
 }
 
+// FillHoles writes zeros into the holes of path within [start,end)
+// (prompts/180). fetchPartialContents reports that range as fetched, and
+// fileproviderd treats a hole in the returned file as not yet provided: the
+// guest re-requested each 16 KiB block of a zero run about four times. The
+// cache file itself keeps its holes; only this request's clone is filled.
+func FillHoles(path string, start, end int64) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return errors.Wrap(err, "opening fetched file")
+	}
+	defer f.Close() //nolint:errcheck
+
+	fd := int(f.Fd())
+
+	for off := start; off < end; {
+		hole, err := unix.Seek(fd, off, seekHole)
+		if err != nil {
+			if errors.Is(err, unix.ENXIO) {
+				return nil // off is at or past EOF
+			}
+			return errors.Wrap(err, "finding a hole")
+		}
+		if hole >= end {
+			return nil
+		}
+
+		data, err := unix.Seek(fd, hole, seekData)
+		if errors.Is(err, unix.ENXIO) {
+			data = end // a hole up to EOF
+		} else if err != nil {
+			return errors.Wrap(err, "finding data")
+		}
+		data = min(data, end)
+
+		for p := hole; p < data; {
+			n := min(data-p, holeBlock)
+			if _, err := f.WriteAt(zeroBlock[:n], p); err != nil {
+				return errors.Wrap(err, "filling a hole")
+			}
+			p += n
+		}
+
+		off = data
+	}
+
+	return nil
+}
+
 // punchHole is fpunchhole_t (sys/fcntl.h).
 type punchHole struct {
 	flags    uint32

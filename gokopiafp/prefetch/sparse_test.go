@@ -143,3 +143,35 @@ func TestCopyFallbackKeepsHoles(t *testing.T) {
 		t.Fatal("copy differs")
 	}
 }
+
+// A partial fetch's clone gets real zeros over its reported range; the
+// rest of the clone and the cache file keep their holes.
+func TestFillHolesOnlyInTheRange(t *testing.T) {
+	const mib = 1 << 20
+	z := &zeroRunReader{size: 64 * mib, zeroFrom: 8 * mib, zeroTo: 56 * mib}
+
+	c, err := OpenOptions(t.TempDir(), Options{Window: 128 * mib, MaxFiles: 4}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+
+	dest := filepath.Join(t.TempDir(), "partial")
+	if _, err := c.EnsureInto(context.Background(), z, nil, "vm", "obj", z.size, 0, z.size, dest); err != nil {
+		t.Fatal(err)
+	}
+	_, before := allocated(t, dest)
+
+	if err := FillHoles(dest, 6*mib, 12*mib); err != nil {
+		t.Fatal(err)
+	}
+
+	_, after := allocated(t, dest)
+	if grew := after - before; grew < 4*mib || grew > 5*mib {
+		t.Errorf("FillHoles allocated %d bytes, want the 4 MiB of hole in [6,12) MiB", grew)
+	}
+	if _, cacheAlloc := allocated(t, c.PathFor("vm")); cacheAlloc > 20*mib {
+		t.Errorf("the cache file lost its holes: %d allocated", cacheAlloc)
+	}
+	checkContent(t, dest, z)
+}

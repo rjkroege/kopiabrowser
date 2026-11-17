@@ -783,6 +783,14 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 
 	if a.Alignment > 0 {
 		region = alignedRegion(region, de.FileSize, a.Alignment)
+
+		// prompts/180: the cache keeps zero runs as holes, but a partial
+		// fetch must hand back real bytes for the range it reports.
+		if a.DestPath != "" {
+			if err := prefetch.FillHoles(a.DestPath, region.Start, region.End); err != nil {
+				return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
+			}
+		}
 	}
 
 	return okResponse(map[string]any{
