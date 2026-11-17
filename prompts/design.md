@@ -699,6 +699,17 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   only the content blocks covering the requested range are fetched and
   decrypted; `kfp_read` is already ranged. Needs macOS ≥ 12.3 — comfortably
   satisfied by Q11's macOS 26 target.
+- **Holes (prompts/180).** A kopia snapshot has no holes: a sparse file's holes
+  come back as zeros. The prefetch cache doesn't write all-zero 64 KiB
+  blocks; it punches them as holes (`F_PUNCHHOLE`), and the APFS clone
+  handed to `fetchContents` shares those extents. So a whole-file download
+  (a coordinated read, a package such as a `.utm`, Download Now) of a sparse
+  VM image lands sparse. `fetchPartialContents` is different: fileproviderd
+  treats a hole in the returned file as not provided and asks again, so
+  the clone for a partial fetch gets real zeros over the range it reports.
+  A file materialized range by range (a plain `read` of a dataless file)
+  therefore ends up fully allocated. The byte cap still counts region bytes,
+  not allocated blocks.
 - Symlinks: DirEntry supports them; map to `.symbolicLink` (fruitbasket shows how).
   A committed symlink's target is read from the repository for every item
   answer. If that read fails, the op answers `op-failed` (retried), never the
