@@ -887,3 +887,61 @@ final class BackingCheckTests: XCTestCase {
         XCTAssertFalse(BackingProblem.snapshotDeleted.removalNeedsLossCheck(pinned))
     }
 }
+
+// prompts/184: every available domain is a top-level row, so a mounted
+// pinned snapshot shows (with its own Unmount) without expanding its source.
+final class PickerRowsTests: XCTestCase {
+    private let src = "u@h:/home"
+
+    private func sources(_ names: String...) throws -> [SourceOut] {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .secondsSince1970
+        return try names.map {
+            try d.decode(SourceOut.self, from: Data(#"{"source":"\#($0)","latestSnapshot":1,"rootType":"d"}"#.utf8))
+        }
+    }
+
+    func testPinnedDomainIsItsOwnRowUnderItsSource() throws {
+        let pinned = DomainConfig(id: "p", displayName: "home @ Nov 12", source: src,
+                                  readOnly: true, pinnedManifestID: "m1")
+        let rows = SnapshotPickerView.pickerRows(domains: [pinned], repoSources: try sources(src, "u@h:/other"),
+                                                 unavailable: [])
+
+        XCTAssertEqual(rows.map(\.source), [src, src, "u@h:/other"])
+        XCTAssertFalse(rows[0].attached)
+        XCTAssertNil(rows[0].config, "the pinned domain doesn't take over the source row")
+        XCTAssertTrue(rows[1].attached)
+        XCTAssertEqual(rows[1].config?.id, "p")
+        XCTAssertEqual(SnapshotPickerView.attachedRowLabel(rows[1]), "snapshot, read-only")
+    }
+
+    func testPinnedRowsBesideRWAndRODomainsHaveDistinctIDs() throws {
+        let rw = DomainConfig(id: "rw", displayName: "home", source: src)
+        let ro = DomainConfig(id: "ro", displayName: "home ro", source: src, readOnly: true)
+        let p1 = DomainConfig(id: "p1", displayName: "home @ B", source: src, readOnly: true, pinnedManifestID: "m1")
+        let p2 = DomainConfig(id: "p2", displayName: "home @ A", source: src, readOnly: true, pinnedManifestID: "m2")
+        let rows = SnapshotPickerView.pickerRows(domains: [p1, rw, p2, ro], repoSources: try sources(src),
+                                                 unavailable: [])
+
+        XCTAssertEqual(rows.map { $0.config?.id }, ["rw", "ro", "p2", "p1"], "live r/o first, then pinned by name")
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+        XCTAssertEqual(rows.filter(\.attached).map { BackingCheck.source(ofRowKey: $0.id) }, [src, src, src])
+    }
+
+    func testPinnedDomainShowsWhenTheSourceListingFailed() {
+        let pinned = DomainConfig(id: "p", displayName: "home @ Nov 12", source: src,
+                                  readOnly: true, pinnedManifestID: "m1")
+        let rows = SnapshotPickerView.pickerRows(domains: [pinned], repoSources: [], unavailable: [])
+
+        XCTAssertEqual(rows.map(\.attached), [false, true])
+        XCTAssertEqual(rows[1].config?.id, "p")
+    }
+
+    func testUnavailablePinnedDomainIsLeftToTheUnavailableSection() throws {
+        let pinned = DomainConfig(id: "p", displayName: "home @ Nov 12", source: src,
+                                  readOnly: true, pinnedManifestID: "m1")
+        let rows = SnapshotPickerView.pickerRows(domains: [pinned], repoSources: try sources(src), unavailable: ["p"])
+
+        XCTAssertEqual(rows.map(\.attached), [false])
+    }
+}

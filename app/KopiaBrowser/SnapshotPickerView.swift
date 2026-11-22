@@ -18,7 +18,7 @@ struct SnapshotPickerView: View {
     /// One row: a source, discovered from the repository or from an
     /// existing domain (or both — `config` is set whenever a non-pinned
     /// domain already exists for it).
-    private struct PickerSource: Identifiable {
+    struct PickerSource: Identifiable {
         let source: String
         var config: DomainConfig?
         /// True when the source's latest (or currently-displayed) snapshot's
@@ -35,17 +35,23 @@ struct SnapshotPickerView: View {
         /// one.
         var subpath: String?
         /// prompts/125: true for a domain shown as its own row under its
-        /// source: a subpath domain, or a live read-only full-source one
+        /// source: a subpath domain, a live read-only full-source one
         /// (which may sit beside the source's r/w domain and must not take
-        /// over the source row).
+        /// over the source row), or (prompts/184) a pinned snapshot.
         var attached: Bool = false
+
+        /// prompts/184: the manifest an attached row's domain is pinned to.
+        var pinnedManifestID: String? { config?.pinnedManifestID }
 
         /// source alone is no longer unique once a source can have several
         /// subpath domains — distinguish each row by its subpath too, and by
-        /// read-only (prompts/125: a r/o and a r/w subdomain of one path coexist).
+        /// read-only (prompts/125: a r/o and a r/w subdomain of one path coexist),
+        /// and by pinned manifest (prompts/184).
         var id: String {
             guard attached else { return source }
-            return "\(source)\u{0}\(subpath ?? "")\(config?.readOnly == true ? "\u{0}ro" : "")"
+            let ro = config?.readOnly == true ? "\u{0}ro" : ""
+            let pin = pinnedManifestID.map { "\u{0}pin:\($0)" } ?? ""
+            return "\(source)\u{0}\(subpath ?? "")\(ro)\(pin)"
         }
 
         var displayName: String {
@@ -112,35 +118,50 @@ struct SnapshotPickerView: View {
     }
 
     private var pickerSources: [PickerSource] {
+        // Unavailable domains show in their own section instead (prompts/075).
+        Self.pickerRows(domains: model.domains, repoSources: repoSources, unavailable: Set(backingProblems.keys))
+    }
+
+    /// The picker's rows: one per source (from the repository listing or a
+    /// domain), each followed by its attached domain rows. Every available
+    /// domain appears as a row whether or not its source is expanded —
+    /// prompts/184: a pinned snapshot domain used to show only as the on
+    /// state of its snapshot's toggle inside the collapsed history, so the
+    /// window looked as if nothing were mounted.
+    static func pickerRows(domains: [DomainConfig], repoSources: [SourceOut],
+                           unavailable: Set<String>) -> [PickerSource] {
         var bySource: [String: PickerSource] = [:]
         var subpathRows: [PickerSource] = []
-        // Shown in the Unavailable section instead (prompts/075).
-        let unavailable = backingProblems
 
         for src in repoSources {
             bySource[src.source] = PickerSource(source: src.source, config: nil, isFile: src.isFile)
         }
-        for cfg in model.domains where cfg.pinnedManifestID == nil && unavailable[cfg.id] == nil {
+        for cfg in domains where !unavailable.contains(cfg.id) {
             // A domain can only exist for a source that was mountable in the
             // first place, so isFile is always false here in practice — but
             // preserve repoSources' answer if both exist rather than
             // silently defaulting to false.
             let isFile = bySource[cfg.source]?.isFile ?? false
 
-            if let subpath = cfg.subpath {
-                // prompts/091: a distinct row, never merged into the
-                // full-source browsing row (below) — multiple subpath
-                // domains of one source must all stay individually visible
-                // and individually removable.
-                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile, subpath: subpath,
-                                                attached: true))
-            } else if cfg.readOnly {
-                // prompts/125: a live r/o full-source domain gets its own row;
-                // the source row's config and toggle stay the r/w domain's.
-                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile, attached: true))
+            if cfg.pinnedManifestID != nil || cfg.subpath != nil || cfg.readOnly {
+                // prompts/091: a subpath domain is a distinct row, never
+                // merged into the full-source browsing row — multiple
+                // subpath domains of one source must all stay individually
+                // visible and individually removable. prompts/125: so is a
+                // live r/o full-source domain; the source row's config and
+                // toggle stay the r/w domain's. prompts/184: so is a pinned
+                // snapshot.
+                subpathRows.append(PickerSource(source: cfg.source, config: cfg, isFile: isFile,
+                                                subpath: cfg.subpath, attached: true))
             } else {
                 bySource[cfg.source] = PickerSource(source: cfg.source, config: cfg, isFile: isFile)
             }
+        }
+        // A pinned domain whose source has no listing (the listing failed)
+        // still gets a source row above it, so its snapshot history can be
+        // expanded as for any other source.
+        for row in subpathRows where bySource[row.source] == nil {
+            bySource[row.source] = PickerSource(source: row.source, config: nil, isFile: row.isFile)
         }
 
         // prompts/092: each slice renders directly under its own source row
@@ -155,12 +176,15 @@ struct SnapshotPickerView: View {
         var ordered: [PickerSource] = []
         for row in sourceRows {
             ordered.append(row)
+            // Live mounts (subpaths, then r/o) first, then pinned snapshots by name.
             ordered.append(contentsOf: (slicesBySource.removeValue(forKey: row.source) ?? []).sorted {
-                ($0.subpath ?? "").localizedStandardCompare($1.subpath ?? "") == .orderedAscending
+                let a = ($0.pinnedManifestID != nil, $0.subpath ?? "", $0.displayName)
+                let b = ($1.pinnedManifestID != nil, $1.subpath ?? "", $1.displayName)
+                if a.0 != b.0 { return !a.0 }
+                if a.1 != b.1 { return a.1.localizedStandardCompare(b.1) == .orderedAscending }
+                return a.2.localizedStandardCompare(b.2) == .orderedAscending
             })
         }
-        // Slices whose source isn't listed (e.g. the source listing failed) still show.
-        ordered.append(contentsOf: slicesBySource.values.flatMap { $0 })
 
         return ordered
     }
@@ -494,23 +518,25 @@ struct SnapshotPickerView: View {
     /// closing note) staying as first-class here as it is for any domain.
     private func subpathDomainRow(_ row: PickerSource) -> some View {
         HStack {
-            Image(systemName: "folder.fill")
+            Image(systemName: row.pinnedManifestID != nil ? "clock.fill" : "folder.fill")
                 .foregroundStyle(.secondary)
                 .frame(width: 12)
             VStack(alignment: .leading) {
                 HStack(spacing: 4) {
                     Text(row.displayName).bold()
-                    Text(attachedRowLabel(row)).italic().font(.caption2).foregroundStyle(.secondary)
+                    Text(Self.attachedRowLabel(row)).italic().font(.caption2).foregroundStyle(.secondary)
                 }
-                Text(row.subpath.map { "\(row.source) → \($0)" } ?? row.source)
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(attachedRowDetail(row))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Button("Unmount", role: .destructive) {
                 if let config = row.config { requestUnmount(config) }
             }
             .buttonStyle(.bordered)
-            .help(row.config?.readOnly == true
+            .help(row.pinnedManifestID != nil
+                  ? "Unmount this snapshot (repository files are not deleted)"
+                  : row.config?.readOnly == true
                   ? "Unmount this read-only mount (repository files are not deleted)"
                   : "Unmount this subpath (edits are saved first; repository files are not deleted)")
         }
@@ -518,12 +544,23 @@ struct SnapshotPickerView: View {
         .padding(.vertical, 2)
     }
 
-    private func attachedRowLabel(_ row: PickerSource) -> String {
+    static func attachedRowLabel(_ row: PickerSource) -> String {
+        if row.pinnedManifestID != nil {
+            return row.subpath != nil ? "snapshot subpath, read-only" : "snapshot, read-only"
+        }
         switch (row.subpath != nil, row.config?.readOnly == true) {
         case (true, true): return "subpath, read-only"
         case (true, false): return "subpath"
         default: return "read-only"
         }
+    }
+
+    /// The attached row's second line: where it comes from, and for a
+    /// pinned snapshot (prompts/184) which manifest.
+    private func attachedRowDetail(_ row: PickerSource) -> String {
+        var detail = row.subpath.map { "\(row.source) → \($0)" } ?? row.source
+        if let pin = row.pinnedManifestID { detail += " @ \(pin)" }
+        return detail
     }
 
     private func snapshotRow(_ snapshot: ManifestOut, row: PickerSource) -> some View {
