@@ -42,6 +42,8 @@ docs). The domain flag was never tried.
   - fpstate: backlog 0, nothing pending or retrying.
 - Finder's own AppleEvent `delete` timed out over ssh (an Automation prompt, most likely). It wasn't used. `trashItem` is the API Finder's Move to Trash uses.
 
+**Correction 2026-11-22 (185):** this was checked with `FileManager.trashItem`, which skips Finder's capability check. In Finder, Move to Trash also needs `.allowsTrashing` on the item; without it Finder offers only "Delete Immediately". 185 adds it.
+
 **User-visible change.** Move to Trash now works: the item goes to the user's Trash and is deleted from the mount. Older snapshots still have it. The user chose to ship it.
 
 **Change.** `DomainModel.addDomain` sets `domain.supportsSyncingTrash = false`. That covers r/w, slices and pins (`addRestoreDomain` calls `addDomain`). Test: `testAddedDomainsDoNotSyncTrash`. design.md Q9 is updated.

@@ -913,7 +913,7 @@ final class EnumeratorTests: XCTestCase {
         XCTAssertNotNil(fresh["meta/xattr.txt"])
         XCTAssertNotNil(fresh["link-to-readme"])
         let readWrite: NSFileProviderItemCapabilities = [.allowsReading, .allowsWriting, .allowsRenaming,
-                                                         .allowsReparenting, .allowsDeleting]
+                                                         .allowsReparenting, .allowsDeleting, .allowsTrashing]
         XCTAssertEqual(fresh["README.txt"]?["capabilities"], "\(readWrite.rawValue)",
                        "a r/w domain's file must have r/w capabilities")
 

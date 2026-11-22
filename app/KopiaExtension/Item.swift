@@ -308,13 +308,17 @@ final class Item: NSObject, NSFileProviderItemProtocol {
             return ffi.type == "d" && !isPackage ? [.allowsReading, .allowsContentEnumerating] : [.allowsReading]
         }
 
-        // Mutable top: full read/write (no trashing — Q9 deletes for real).
+        // Mutable top: full read/write. `.allowsTrashing` is what makes Finder
+        // offer Move to Trash at all (prompts/185). The domain has no trash
+        // of its own (Q9): it is added with supportsSyncingTrash = false
+        // (prompts/172), so a trash arrives here as a real deleteItem and the
+        // item goes to the user's ~/.Trash.
         if ffi.type == "d" && !isPackage {
             return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems,
-                    .allowsRenaming, .allowsReparenting, .allowsDeleting]
+                    .allowsRenaming, .allowsReparenting, .allowsDeleting, .allowsTrashing]
         }
 
         return [.allowsReading, .allowsWriting, .allowsRenaming,
-                .allowsReparenting, .allowsDeleting]
+                .allowsReparenting, .allowsDeleting, .allowsTrashing]
     }
 }

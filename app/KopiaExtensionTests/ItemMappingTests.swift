@@ -125,13 +125,13 @@ final class ItemMappingTests: XCTestCase {
         let item = Item(ffi(id: "live1", type: "d"), readOnlyDomain: false)
         XCTAssertEqual(item.capabilities,
                        [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems,
-                        .allowsRenaming, .allowsReparenting, .allowsDeleting])
+                        .allowsRenaming, .allowsReparenting, .allowsDeleting, .allowsTrashing])
     }
 
     func testCapabilitiesMutableFile() {
         let item = Item(ffi(id: "live1", type: "f"), readOnlyDomain: false)
         XCTAssertEqual(item.capabilities,
                        [.allowsReading, .allowsWriting, .allowsRenaming,
-                        .allowsReparenting, .allowsDeleting])
+                        .allowsReparenting, .allowsDeleting, .allowsTrashing])
     }
 }

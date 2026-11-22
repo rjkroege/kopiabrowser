@@ -798,14 +798,16 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
     2026-11-05, prompts/075 E2); only files already on the Mac survive.
   - Full three-way merge/conflict UI (fruitbasket's `Action` target) deferred.
 - **Q9 *(resolved)* — feature cut**:
-  - **No trash.** `deleteItem` deletes, `capabilities` never advertise
-    `.allowsTrashing`, `.trashContainer` enumerates empty. A new domain is
-    added with `supportsSyncingTrash = false` (prompts/172), so fileproviderd
-    doesn't ask for the trash container, and Finder's Move to Trash moves the
-    item to the user's `~/.Trash` (a `deleteItem` here; the next commit drops
-    it) instead of failing with "the volume doesn't have one" (Cocoa 3328).
-    The flag is set only when a domain is added, so a domain added before
-    172 gets it after a remove and re-add. Recovery story
+  - **No trash of our own.** `deleteItem` deletes and `.trashContainer`
+    enumerates empty. A new domain is added with `supportsSyncingTrash =
+    false` (prompts/172), so fileproviderd doesn't ask for the trash
+    container. r/w items advertise `.allowsTrashing` (prompts/185): without
+    it Finder offers only "Delete Immediately". With both, Finder's Move to
+    Trash sends a `deleteItem` (recursive for a directory) and puts the item
+    in the user's `~/.Trash`; the next commit drops it. Read-only and pinned
+    domains advertise no trashing. The flag is set only when a domain is
+    added, so a domain added before 172 gets it after a remove and re-add;
+    the capability needs no re-add. Recovery story
     (updated by [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]],
     which removed the `.snapshots/<ts>/` subtree entirely): "Restore from…"
     mounts the snapshot from before the deletion as its own separate,
