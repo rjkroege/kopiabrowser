@@ -804,7 +804,9 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
     container. r/w items advertise `.allowsTrashing` (prompts/185): without
     it Finder offers only "Delete Immediately". With both, Finder's Move to
     Trash sends a `deleteItem` (recursive for a directory) and puts the item
-    in the user's `~/.Trash`; the next commit drops it. Read-only and pinned
+    in the user's `~/.Trash`; the next commit drops it. This works only for
+    a downloaded item: for a dataless one Finder offers "deleted
+    immediately" instead (185, accepted; README Limitations). Read-only and pinned
     domains advertise no trashing. The flag is set only when a domain is
     added, so a domain added before 172 gets it after a remove and re-add;
     the capability needs no re-add. Recovery story

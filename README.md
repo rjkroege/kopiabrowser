@@ -86,6 +86,18 @@ git config --global url."file:///".insteadOf "/"
 The Unmount dialog's **Loss Check and Unmount** lists such files before anything
 is lost. Details are in [prompts/116](prompts/116-hard-linked-files-never-reach-the-store.md).
 
+## Move to Trash works only on downloaded items
+
+Finder's **Move to Trash** puts an item in your own `~/.Trash`. A mount has no
+trash of its own. macOS can't move an item out of a mount unless it is downloaded.
+For an item that isn't downloaded, Finder shows "This item will be deleted
+immediately" instead. Deleting it removes it from the mount, and the next
+snapshot doesn't have it.
+
+To keep a copy in the Trash, open or download the item first. You can always
+recover a deleted item from an earlier snapshot with **Restore from…**. Details
+are in [prompts/185](prompts/185-finder-move-to-trash-needs-allows-trashing.md).
+
 ## Permissions and ownership
 
 FileProvider carries only the owner's permission bits, and fileproviderd runs as
