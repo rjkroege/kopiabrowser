@@ -1,7 +1,7 @@
 ---
 id: 171
 title: "Rerun fp120 on the host against the fixed build"
-status: backlog
+status: done
 priority: medium
 type: test
 created: 2026-11-12
@@ -72,3 +72,7 @@ the host.
   (06:36:48), `e6713d3e0929d36b9fe5abcacb98dd56` (06:37:46) and
   `2729a2291882b112efe3d13650429819` (06:39:45, latest). Later snapshots
   will contain the folder until it is deleted.
+
+## Closed 2026-11-23
+
+The user closed 171 after the host run above (0 MISMATCH).
