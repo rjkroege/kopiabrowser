@@ -1,11 +1,11 @@
 ---
 id: 184
 title: "A mounted read-only pinned-snapshot domain doesn't show as mounted in the app"
-status: backlog
+status: in-progress
 priority: medium
 type: bug
 created: 2026-11-21
-updated: 2026-11-21
+updated: 2026-11-23
 tags: [ui, picker, pinned, readonly, deploy]
 related: [071, 075, 091]
 ---
@@ -44,3 +44,20 @@ Nothing at the top level says that a pinned snapshot is mounted.
   with a count of pinned snapshots), and each can be unmounted from there.
 - First, reproduce on the guest: mount one pinned snapshot, collapse its
   source, and look at what the window shows.
+
+## Done on branch fix-184 (2026-11-23)
+
+- Confirmed the cause in code: `pickerSources` skipped every pinned domain.
+- `SnapshotPickerView.pickerRows(domains:repoSources:unavailable:)` (pure,
+  unit-tested in `PickerRowsTests`) makes every available domain a row.
+  A pinned snapshot is an attached row under its source row (clock icon,
+  "snapshot, read-only", `source @ manifest`), with its own Unmount, so it
+  shows with the source collapsed. Under each source: live subpath and r/o
+  rows first, then pinned rows by name. Row IDs carry the manifest. A
+  domain whose source listing failed still gets a source row above it.
+- Guest check (build 2b11d168): `--add-domain Pin184 <source> --manifest
+  1a418ad3...` with the source collapsed; `ui-smoke.sh --dump` shows the
+  `Pin184` / `snapshot, read-only` row. Its Unmount → "Loss Check and
+  Unmount" removed the domain (gone from CloudStorage and
+  `fileproviderctl dump`).
+- Not yet run: the runbook §10 merge checklist.
