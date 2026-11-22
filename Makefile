@@ -24,7 +24,7 @@
 #   make vm-*         — VM test tooling (prompts/123, tools/vm/README.md):
 #                       vm-start vm-stop vm-restart vm-health vm-ssh
 #                       vm-build vm-deploy vm-make-repo vm-attach vm-fixture
-#                       vm-ui-smoke vm-enable-extension vm-package-roundtrip vm-e2e
+#                       vm-ui-smoke vm-finder-trash vm-enable-extension vm-package-roundtrip vm-e2e
 #                       vm-run CMD='...'  vm-kopia ARGS='...'
 #                       None of them runs quit-app or touches the host's live app.
 #   make clean
@@ -251,6 +251,9 @@ vm-fixture:
 	./tools/vm/vm.sh fixture
 vm-ui-smoke:
 	./tools/vm/ui-smoke.sh
+# prompts/185: Finder's own Move to Trash on a file and a directory.
+vm-finder-trash:
+	./tools/vm/finder-trash.sh
 vm-enable-extension:
 	./tools/vm/enable-extension.sh
 # Swift unit tests on the guest, built on the host: ARGS='--fixture', 'ext', 'app', '--no-build'.

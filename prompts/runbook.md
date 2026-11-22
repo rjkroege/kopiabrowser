@@ -1945,6 +1945,7 @@ make vm-make-repo        # P0 repo on the guest (/tmp/kopiabrowser-testrepo)
 make vm-attach           # --add-test-domain on the guest; waits for the KopiaTest mount
 make vm-health           # VERDICT: healthy | unhealthy | unreachable | icloud
 make vm-ui-smoke         # the app's window lists KopiaTest
+make vm-finder-trash     # prompts/185: Finder's Cmd-Delete moves a file and a dir to ~/.Trash
 make vm-test-swift       # Swift unit tests (both suites) on the guest; ARGS='--fixture' for a fresh repo first
 
 make vm-kopia ARGS='snapshot list --all'
