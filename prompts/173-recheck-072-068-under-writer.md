@@ -1,11 +1,11 @@
 ---
 id: 173
 title: "Re-check 072 (r/w mount commits with no edits) and 068 (Put Back UI) now that r/w sessions run in KopiaWriter"
-status: backlog
+status: done
 priority: high
 type: test
 created: 2026-11-12
-updated: 2026-11-16
+updated: 2026-11-22
 tags: [writer, verify, putback, rw-mount]
 related: [072, 068, 124, 088]
 ---
@@ -66,3 +66,9 @@ Still to do: the user confirms that the misplaced item was under `<slice>/<slice
 The first Swift run failed to build because `PutBackViewTests` lacked `import KopiaExtension`. Fixed. Merged to main, not pushed.
 
 173 stays open until two things happen: the user confirms the symptom (an item under `<slice>/<slice>/…`), and a live Put Back on the redeployed host lands in the right folder.
+
+## Closed 2026-11-22
+
+The user closed 173. Host Release 2b98a186 (build 3677). Live Put Back at 10:39:03: Finder's Put Back action moved `juggler.pdf` from the pinned snapshot `declutter@synthetic:/all-pdfs` (at `1996/08/06/juggler.pdf`) into the debugexercise slice of `/a`. It landed at `debugexercise/juggler.pdf`, not under `debugexercise/debugexercise/`. It was committed to `/a` at 10:39:38 (file count +1, size and mtime kept) and shows on the `a` mount.
+
+This run used Finder's action. debugexercise was the only r/w domain, so `resolvePutBackDestination` grafted at the slice root. The app's File › Put Back… path translation (whole-source pin → slice, the code this issue fixed) was not exercised live. Its tests are in `PutBackViewTests`.
