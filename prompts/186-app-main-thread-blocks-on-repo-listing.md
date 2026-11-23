@@ -73,3 +73,27 @@ Rule: no repository FFI call or synchronous XPC call on the main actor.
   when the call fails.
 - The same check for the action Step 1 found.
 - `make vm-test-swift ARGS=app`, then the full runbook §10 list.
+
+## Restart notes (2026-11-24)
+
+Nothing started yet: no `fix-186` branch, Step 1 not done, no code
+changed. main is at c3d60c13 (not pushed). The host runs Release c1bbbbfa
+(build 3692). 183 passed its live check on the host this morning, so
+nothing else is waiting on the host.
+
+Locations checked against main today:
+- `DomainModel.listSubpathChildren` is still at `DomainModel.swift:712`,
+  with no `nonisolated`. Its only caller is `SubpathPickerView.swift:201`.
+- `listSources` (`DomainModel.swift:758`) is the `nonisolated async`
+  pattern to copy.
+
+To resume:
+1. `git switch -c fix-186 main`.
+2. Step 1 on the host: open the subpath picker, step into a directory of
+   a large source (e.g. /a), and run `sample KopiaBrowser 5` while it
+   hangs. Record the main-thread stack above. Taking a sample only
+   reads the process, which is safe while the Provider runs.
+3. Make the fix, then the guest checks under Verify. Don't `make app` /
+   `make release` on the host while KopiaBrowser runs (see the
+   kopiabrowser-deployment skill).
+4. Run the full runbook §10 gate on the branch's own build before merging.
