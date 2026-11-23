@@ -1,7 +1,7 @@
 ---
 id: 183
 title: "A commit by a sibling slice of the same kTLD is reported as a CONFLICT (external snapshot) on the next slice's commit"
-status: in-progress
+status: done
 priority: low
 type: bug
 created: 2026-11-16
@@ -99,3 +99,15 @@ Slices A (media), B (docs) and C (media) are opened on one source. B
 commits, then A's check is false. A commits, then C's check is true. On
 the old code the test fails at A's check. `TestConcurrentWriterConflict`
 and the other subpath tests pass.
+
+## Merge gate (2026-11-23)
+
+Runbook §10 on guest build a89543f1: make test PASS; vm-test-swift
+--fixture PASS (ext 224, 1 skipped; app 104); vm-ui-smoke PASS;
+vm-package-roundtrip PASS (the first run refused with "KopiaWriter isn't
+running" right after vm-deploy, before anything had connected; it passed
+on the re-run); vm-e2e PASS (accept, write-accept); vm-fixture restored.
+I didn't run actionaudit: the change only affects whether the
+conflict.detected event fires, not what a commit writes. Merged to main.
+Host not redeployed. The live check: with several slices of /a mounted,
+no CONFLICT line after a sibling's commit.
