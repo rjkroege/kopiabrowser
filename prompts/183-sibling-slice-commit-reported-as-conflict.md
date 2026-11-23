@@ -1,11 +1,11 @@
 ---
 id: 183
 title: "A commit by a sibling slice of the same kTLD is reported as a CONFLICT (external snapshot) on the next slice's commit"
-status: backlog
+status: in-progress
 priority: low
 type: bug
 created: 2026-11-16
-updated: 2026-11-16
+updated: 2026-11-23
 tags: [subpath, conflict, commit, logging, 091, 124, 126]
 related: [091, 124, 126, 162]
 ---
@@ -83,3 +83,19 @@ committing). There a moved slice is a real rebase, not a log line.
   with an edit, after A commits: `conflict.detected`.
 - `TestConcurrentWriterConflict` still passes (full source).
 - `make test`, then the full runbook §10 list.
+
+## Fix (2026-11-23)
+
+`detectConflict` keeps the manifest-ID check for a full-source session.
+For a subpath session, once the IDs differ it calls `sliceMoved`, which
+descends `s.subpath` in the base manifest and in latest and reports a
+conflict only if the slice's object ID changed. If the base manifest is
+gone (retention) or the slice is missing from either manifest, it reports
+a conflict, the old answer. 126 (rebase before commit) is still the larger
+fix and stays in the backlog.
+
+Test: `TestSubpathSiblingCommitIsNotConflict` (session/subpath_test.go).
+Slices A (media), B (docs) and C (media) are opened on one source. B
+commits, then A's check is false. A commits, then C's check is true. On
+the old code the test fails at A's check. `TestConcurrentWriterConflict`
+and the other subpath tests pass.
