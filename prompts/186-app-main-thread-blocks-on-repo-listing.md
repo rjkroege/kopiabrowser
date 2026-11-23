@@ -1,0 +1,72 @@
+---
+id: 186
+title: "The app's UI blocks on the main thread while it fetches a list from the repository; do the fetch off the main thread"
+status: open
+priority: medium
+type: bug
+created: 2026-11-23
+updated: 2026-11-23
+tags: [app, ui, concurrency, main-thread, picker, 075, 091]
+related: [075, 091, 054]
+---
+
+## Reported (host, Release c1bbbbfa / build 3692, 2026-11-23)
+
+The user: "kopiabrowser ui should not block the ui main on fetching a list
+of domains. needs to do that on a separate block". It isn't recorded yet
+which window or action showed the hang. Find out first (see Step 1).
+
+## What the code does now
+
+Calls into the Go FFI (`KopiaFFI.call`) are synchronous and block until the
+repository answers. Over B2 that can take seconds, or much longer when the
+network is down (see the 2026-09-02 DNS outage). If one runs on the main
+actor, the whole app hangs (beachball).
+
+- **Already off the main thread** (075): `DomainModel.listSources()` and
+  `listSnapshots(source:)` are `nonisolated async`. The target builds in
+  Swift 5 mode (`SWIFT_VERSION = 5.0`), so they run on the global executor
+  (SE-0338). `validateAndAddDomain` uses `Task.detached`.
+- **On the main actor, blocking:** `DomainModel.listSubpathChildren(source:path:)`
+  (`app/KopiaBrowser/DomainModel.swift:712`) isn't `nonisolated`, so the
+  `source.listDir` FFI call runs on the main thread. It's called from
+  `SubpathPickerView.swift:201` for every directory level the subpath picker
+  opens. This is the one the code confirms.
+- **To check:**
+  - `FileRootedPutBack.run` (`FileRootedPutBack.swift:36`, `repo.open` +
+    `history.putback.resolve`), called from `SnapshotPickerView.swift:646`:
+    which executor it runs on depends on the isolation of its caller's Task.
+  - `PutBackXPC.resolve` (`PutBackView.swift:180`), a synchronous XPC call
+    made inside an `async` loop in the view.
+  - `NSFileProviderManager.getDomainsWithCompletionHandler` is asynchronous
+    already, so the FileProvider domain list itself isn't the problem
+    unless a caller waits for it.
+
+## Step 1: find the hang that was seen
+
+Reproduce the user's action and capture where the main thread waits:
+`sample KopiaBrowser 5` (or `spindump KopiaBrowser`) while it beachballs,
+then look for `KopiaFFI.call` / `kopiafp_call` / an XPC send on thread 1.
+Record the action and the stack here.
+
+## Fix
+
+Rule: no repository FFI call or synchronous XPC call on the main actor.
+- Make `listSubpathChildren` `nonisolated async`, like `listSources` (it
+  reads only `RepositoryStore.openSpec()` and calls the FFI).
+- Make sure `FileRootedPutBack.run` and the `PutBackXPC.resolve` loop run
+  off the main actor (`nonisolated`, or `Task.detached`), hopping back
+  with `MainActor.run` only to update view state.
+- Fix whatever Step 1 finds, if it's somewhere else.
+- The UI shows a spinner while a fetch is running and stays responsive. A
+  fetch the user leaves behind (closing the sheet) mustn't write into a
+  view that's gone.
+
+## Verify
+
+- Guest: make the repository unreachable (as in 075's check: repo
+  unreadable), open the subpath picker and step into a directory. The app
+  stays responsive (the window moves, Cancel works) and shows the error
+  when the call fails.
+- The same check for the action Step 1 found.
+- `make vm-test-swift ARGS=app`, then the full runbook §10 list.
