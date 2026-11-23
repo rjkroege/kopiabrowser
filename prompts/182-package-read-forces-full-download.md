@@ -68,3 +68,20 @@ Answers question 1 on the host, without private log data. With UTM quit, the use
 So Finder's thumbnailer reads the package root to draw its icon, and fileproviderd answers that read by materializing the whole package. UTM isn't needed for this. It explains the 07:45:31 re-download as well, and it means any evict of a large package shown in a Finder window comes straight back.
 
 Next for question 2/3: does the thumbnailer still read if the package's members are reported with a thumbnail or `contentPolicy`? Or does a QuickLook thumbnail extension for `.utm`, or Finder in list view without icon previews, avoid the read? (Try icon view vs list view, and `qlmanage -r cache`.)
+
+## Restart notes (2026-11-24)
+
+182 is next. No branch yet, and no code changed. main is at e335dd23 (not
+pushed). The host runs c1bbbbfa (build 3692); 186's redeploy is pending.
+The guest runs a30196c8, fixture restored, healthy.
+
+To resume:
+1. `git switch -c investigate-182 main`.
+2. Reproduce on the guest (the "Reproduce" section above): an `.rtfd`
+   holding a 2 GB file in KopiaTest, snapshot it, materialize it,
+   EvictHierarchy, then show its folder in a Finder icon view. Watch
+   fileproviderd for `forcing recursive materialize of demoted package`
+   and ThumbnailsAgent's coordinated read.
+3. Work through questions 2–5. First test: does a list view, or icon
+   previews off, avoid the read? Then try item metadata: `contentPolicy`,
+   capabilities, a thumbnail.
