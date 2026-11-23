@@ -47,7 +47,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e vm-feedloss-check
+.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-ui-picker-check vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e vm-feedloss-check
 .PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
@@ -251,6 +251,9 @@ vm-fixture:
 	./tools/vm/vm.sh fixture
 vm-ui-smoke:
 	./tools/vm/ui-smoke.sh
+# prompts/186: the subpath picker stays responsive while the repo stalls.
+vm-ui-picker-check:
+	./tools/vm/ui-picker-check.sh
 # prompts/185: Finder's own Move to Trash on a file and a directory.
 vm-finder-trash:
 	./tools/vm/finder-trash.sh
