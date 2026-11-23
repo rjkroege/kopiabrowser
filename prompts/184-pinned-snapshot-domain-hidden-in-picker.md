@@ -69,3 +69,5 @@ Runbook §10 on build 2b11d168 (guest): make test PASS; vm-test-swift
 vm-package-roundtrip PASS; vm-e2e PASS (accept, write-accept);
 vm-fixture restored. actionaudit not needed (UI-only change).
 Merged to main. Host not redeployed.
+
+Live-verified on host build 3688 (2026-11-23): the user mounted a pinned snapshot and it showed as its own row, as expected. Fixed.
