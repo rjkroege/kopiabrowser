@@ -111,3 +111,14 @@ I didn't run actionaudit: the change only affects whether the
 conflict.detected event fires, not what a commit writes. Merged to main.
 Host not redeployed. The live check: with several slices of /a mounted,
 no CONFLICT line after a sibling's commit.
+
+## Restart notes (2026-11-23 evening)
+
+Deployed to host as Release c1bbbbfa (build 3692). The live check was
+started but not finished: the session stopped when the user switched
+networks. To finish it: mount two or more slices of /a, commit in one, and
+then in another. Watch with `/usr/bin/log stream --level info --style compact
+--predicate 'subsystem == "org.liqui.kopiabrowser"'` and grep for
+`CONFLICT|conflict\.detected|snapshot\.completed`. Pass: no CONFLICT line.
+Before blaming the code for a failure after the network change, check for
+B2 dial/DNS errors.
