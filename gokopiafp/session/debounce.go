@@ -29,6 +29,7 @@ import (
 
 	"github.com/pkg/errors"
 
+	"github.com/rjkroege/kopiabrowser/gokopiafp"
 	"github.com/rjkroege/kopiabrowser/gokopiafp/stats"
 )
 
@@ -357,5 +358,52 @@ func (s *Session) detectConflict(ctx context.Context) bool {
 		return false
 	}
 
-	return latest.ID != base
+	if latest.ID == base {
+		return false
+	}
+
+	if s.subpath == "" {
+		return true
+	}
+
+	return s.sliceMoved(ctx, base, latest)
+}
+
+// sliceMoved reports whether this subpath slice's subtree differs between
+// the base manifest and latest (prompts/183). Sibling slices share one
+// lineage (091), so a sibling's commit advances the source without touching
+// this slice; that is not a conflict. When the answer can't be worked out
+// (base aged out of the repository, slice missing from either manifest),
+// it reports true, the full-source answer.
+func (s *Session) sliceMoved(ctx context.Context, base string, latest gokopiafp.ManifestInfo) bool {
+	baseInfo, err := s.repo.LoadManifestInfo(ctx, base)
+	if err != nil {
+		return true
+	}
+
+	was, err := sliceObjectID(ctx, s.repo, baseInfo.RootEntry, s.subpath)
+	if err != nil {
+		return true
+	}
+
+	now, err := sliceObjectID(ctx, s.repo, latest.RootEntry, s.subpath)
+	if err != nil {
+		return true
+	}
+
+	return was != now
+}
+
+func sliceObjectID(ctx context.Context, dl gokopiafp.DirLister, rootJSON []byte, subpath string) (string, error) {
+	entryJSON, err := gokopiafp.DescendVia(ctx, dl, rootJSON, subpath)
+	if err != nil {
+		return "", err
+	}
+
+	de, err := gokopiafp.DecodeDirEntry(entryJSON)
+	if err != nil {
+		return "", err
+	}
+
+	return de.ObjectID.String(), nil
 }
