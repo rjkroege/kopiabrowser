@@ -1,7 +1,7 @@
 ---
 id: 184
 title: "A mounted read-only pinned-snapshot domain doesn't show as mounted in the app"
-status: in-progress
+status: done
 priority: medium
 type: bug
 created: 2026-11-21
@@ -61,3 +61,11 @@ Nothing at the top level says that a pinned snapshot is mounted.
   Unmount" removed the domain (gone from CloudStorage and
   `fileproviderctl dump`).
 - Not yet run: the runbook §10 merge checklist.
+
+## Merge gate (2026-11-23)
+
+Runbook §10 on build 2b11d168 (guest): make test PASS; vm-test-swift
+--fixture PASS (ext 224, 1 skipped; app 104); vm-ui-smoke PASS;
+vm-package-roundtrip PASS; vm-e2e PASS (accept, write-accept);
+vm-fixture restored. actionaudit not needed (UI-only change).
+Merged to main. Host not redeployed.
