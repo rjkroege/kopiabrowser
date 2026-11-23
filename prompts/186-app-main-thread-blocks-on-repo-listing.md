@@ -97,3 +97,20 @@ To resume:
    `make release` on the host while KopiaBrowser runs (see the
    kopiabrowser-deployment skill).
 4. Run the full runbook §10 gate on the branch's own build before merging.
+
+## Progress (2026-11-24, branch fix-186)
+
+- Fix: `DomainModel.listSubpathChildren` is now `nonisolated async`. Its
+  caller (`SubpathPickerView.loadChildren`, a `Task { @MainActor }`) awaits
+  it, so `source.listDir` runs on the global executor. The view's
+  `loadingPaths` spinner and `loadErrorByPath` already existed. A sheet
+  closed mid-fetch only writes dropped `@State`, which is harmless.
+- Audit of every `KopiaFFI.call` / `PutBackXPC` site in the app: nothing
+  else runs on the main actor. `FileRootedPutBack.run` (static on a
+  non-actor enum, called from `Task.detached`) and the `PutBackXPC.resolve`
+  loop (`Task.detached` in `PutBackView.runPutBack`) are already off it.
+  `repo.validate` is in `Task.detached`. `cancelConnect`'s
+  `request.cancel` stays on main because it's local and returns at once.
+- `make vm-test-swift ARGS=app`: 104 tests, 0 failures.
+- Still to do: Step 1 sample on the host (optional now), the guest live
+  check under Verify, and the §10 gate.
