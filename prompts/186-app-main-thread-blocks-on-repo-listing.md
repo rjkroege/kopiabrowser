@@ -13,8 +13,10 @@ related: [075, 091, 054]
 ## Reported (host, Release c1bbbbfa / build 3692, 2026-11-23)
 
 The user: "kopiabrowser ui should not block the ui main on fetching a list
-of domains. needs to do that on a separate block". It isn't recorded yet
-which window or action showed the hang. Find out first (see Step 1).
+of domains. needs to do that on a separate block". The user then
+confirmed that the hang was in the subpath picker, i.e.
+`listSubpathChildren`, the call the code shows blocking the main actor
+(below).
 
 ## What the code does now
 
@@ -42,9 +44,10 @@ actor, the whole app hangs (beachball).
     already, so the FileProvider domain list itself isn't the problem
     unless a caller waits for it.
 
-## Step 1: find the hang that was seen
+## Step 1: confirm the stack
 
-Reproduce the user's action and capture where the main thread waits:
+The user identified the subpath picker. To be sure nothing else on that
+path blocks, capture the main thread while it hangs:
 `sample KopiaBrowser 5` (or `spindump KopiaBrowser`) while it beachballs,
 then look for `KopiaFFI.call` / `kopiafp_call` / an XPC send on thread 1.
 Record the action and the stack here.
