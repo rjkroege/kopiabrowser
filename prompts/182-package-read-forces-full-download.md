@@ -1,14 +1,25 @@
 ---
 id: 182
-title: "Investigate: a coordinated read of an evicted package (.utm) re-downloads the whole package, disk images included"
+title: "Investigate: QuickLook's thumbnailer reads an evicted package (.utm) and fileproviderd re-downloads all of it, disk images included"
 status: open
 priority: medium
 type: investigation
 created: 2026-11-15
-updated: 2026-11-15
-tags: [fileprovider, packages, evict, download, vm]
+updated: 2026-11-24
+tags: [fileprovider, packages, evict, download, vm, quicklook, thumbnail]
 related: [074, 076, 179, 180, 181]
 ---
+
+## Summary (2026-11-24)
+
+**The reader is known.** QuickLook's thumbnailer
+(`com.apple.quicklook.ThumbnailsAgent`) takes a coordinated read of each
+package root to draw its Finder icon. fileproviderd answers that read by
+materializing the whole package, disk images included. UTM isn't involved:
+it reproduces with UTM quit (see "Update 2026-11-15 (afternoon)" below).
+So evicting any large package that a Finder window shows brings it straight
+back. Question 1 is answered. The open work is questions 2–5: how to stop
+the thumbnail read, or keep it from forcing a recursive materialize.
 
 ## Seen live (host, Release 887b5a25, 2026-11-15)
 
@@ -22,7 +33,7 @@ Domain "software" (C67C81C8), folder `virtual-machines`, holding two UTM bundles
 
 So one coordinated read of the bundle, probably for `config.plist` or the screenshot, brought back 58 GB, 5 s after the user freed it.
 
-**Who read it is not known.** The log redacts the consumer. UTM (pid 5672) was running with both VMs in its library, but had no file in the mount open. The likely mechanism is UTM's file presenter re-reading a bundle that changed on disk; both bundles were read in the same millisecond. The Finder package thumbnailer (`PackageThumbnailExtension`) is the other candidate.
+~~Who read it is not known.~~ The log redacted the consumer. At first UTM's file presenter looked likely (UTM, pid 5672, was running), with Finder's thumbnailer the other candidate. The afternoon check below settled it: it's QuickLook ThumbnailsAgent, and UTM doesn't need to be running.
 
 ## Constraint
 
@@ -30,7 +41,7 @@ VM bundles have to stay bundles (packages) in Finder, and UTM opens them as pack
 
 ## Questions
 
-1. **Who** made the read? Turn on private log data on the guest (`sudo log config --mode "private_data:on"`), reproduce, and read the consumer name. Then try with UTM quit, with Finder closed on the folder, and with Spotlight off for the volume.
+1. ~~**Who** made the read?~~ **Answered 2026-11-15:** QuickLook ThumbnailsAgent drawing the Finder icon, with UTM quit (see the update below). Still open: whether Finder's view mode matters (icon view vs list view, icon previews off), and whether Spotlight reads the package too.
 2. **What makes a package "demoted"**, and when does fileproviderd force a recursive materialize? Is it on any coordinated read of the package root, a read of a member, or only one without `.withoutChanges`/`.immediatelyAvailableMetadataOnly`? Is it the same for a package whose members were never downloaded, or only after an eviction?
 3. **Does our item metadata change it?** Things to try, all keeping the package's content type:
    - `contentPolicy` (macOS 15+: `.downloadLazily` on the package and its members);
