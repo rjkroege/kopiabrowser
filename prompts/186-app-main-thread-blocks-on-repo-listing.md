@@ -1,11 +1,11 @@
 ---
 id: 186
 title: "The app's UI blocks on the main thread while it fetches a list from the repository; do the fetch off the main thread"
-status: open
+status: closed
 priority: medium
 type: bug
 created: 2026-11-23
-updated: 2026-11-23
+updated: 2026-11-24
 tags: [app, ui, concurrency, main-thread, picker, 075, 091]
 related: [075, 091, 054]
 ---
@@ -97,3 +97,37 @@ To resume:
    `make release` on the host while KopiaBrowser runs (see the
    kopiabrowser-deployment skill).
 4. Run the full runbook §10 gate on the branch's own build before merging.
+
+## Progress (2026-11-24, branch fix-186)
+
+- Fix: `DomainModel.listSubpathChildren` is now `nonisolated async`. Its
+  caller (`SubpathPickerView.loadChildren`, a `Task { @MainActor }`) awaits
+  it, so `source.listDir` runs on the global executor. The view's
+  `loadingPaths` spinner and `loadErrorByPath` already existed. A sheet
+  closed mid-fetch only writes dropped `@State`, which is harmless.
+- Audit of every `KopiaFFI.call` / `PutBackXPC` site in the app: nothing
+  else runs on the main actor. `FileRootedPutBack.run` (static on a
+  non-actor enum, called from `Task.detached`) and the `PutBackXPC.resolve`
+  loop (`Task.detached` in `PutBackView.runPutBack`) are already off it.
+  `repo.validate` is in `Task.detached`. `cancelConnect`'s
+  `request.cancel` stays on main because it's local and returns at once.
+- `make vm-test-swift ARGS=app`: 104 tests, 0 failures.
+- Still to do: Step 1 sample on the host (optional now), the guest live
+  check under Verify, and the §10 gate.
+
+## Closed (2026-11-24)
+
+- Step 1 (host stack sample) skipped. The code shows the block directly, and
+  the guest check below shows it live.
+- Live check: `make vm-ui-picker-check` (new). It stalls the test repo by
+  making `repo/.shards` a FIFO. `chmod 000` can't be used because kopia
+  fails at once with "permission denied", which hides the block. With the
+  stall, the check expands a directory in the picker. On a89543f1 (before
+  the fix) the app showed Accessibility no window while listDir was pending.
+  On the fix it answered in 1 s, showed "Loading…", and Cancel closed the
+  sheet. The app was still running after the late fetch finished.
+- Gate on a30196c8 (deployed to the guest, healthy): make test, vm-test-swift
+  --fixture (ext 224 / app 104, 0 failures), vm-ui-smoke,
+  vm-ui-picker-check, vm-package-roundtrip, vm-e2e (accept, write-accept),
+  vm-fixture: all PASS.
+- Host not redeployed yet: it still runs c1bbbbfa (build 3692).

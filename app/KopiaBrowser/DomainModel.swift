@@ -709,7 +709,10 @@ final class DomainModel: ObservableObject {
     /// subpath picker's (prompts/091 Task 1/4) lazy, one-level-at-a-time
     /// browsing primitive. `path` is relative to source's root, no leading
     /// slash; empty lists source's own top-level children.
-    func listSubpathChildren(source: String, path: String) async throws -> [SourceDirEntryOut] {
+    // nonisolated (prompts/186): same reason as listSnapshots below. On the
+    // main actor, source.listDir blocked the app for every directory level
+    // the subpath picker opened (beachball on a large source over B2).
+    nonisolated func listSubpathChildren(source: String, path: String) async throws -> [SourceDirEntryOut] {
         guard let spec = RepositoryStore.openSpec() else {
             throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no repository connected"])
         }
