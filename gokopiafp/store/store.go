@@ -153,9 +153,10 @@ type Record struct {
 	// PackageType is the UTType identifier of a directory that fileproviderd
 	// handed us as a package (a bundle such as an old-style `.nib`): one
 	// document-like item whose children it never sees individually. Empty for
-	// ordinary directories. Set only by a local create/modify — a record
-	// faulted in from a snapshot is an ordinary directory, which is what
-	// fileproviderd sees for any directory it materialized from us. Echoed
+	// ordinary directories. Set by a local create/modify, and on a record
+	// faulted in from a snapshot by the entry's PackageTypeXattr or, without
+	// one, by the package type its extension declares (prompts/182,
+	// packagetype.go). Decided when the record is registered and kept. Echoed
 	// back as the item's contentType so the kind stays consistent: answering
 	// a package create with `.folder` is an itemKindMismatch
 	// (prompts/074, 2026-10-14).
@@ -1344,13 +1345,21 @@ func decodeDirEntryHead(dirEntryJSON []byte) (dirEntryHead, error) {
 	return de, nil
 }
 
-// packageType is the package mark the snapshot recorded, "" for none.
+// packageType is the package mark the snapshot recorded or, for a directory
+// without one, the package type its extension declares (prompts/182,
+// packagetype.go); "" for an ordinary directory or a non-directory.
 func (de dirEntryHead) packageType() string {
-	if de.Type != "d" || de.Attrs == nil {
+	if de.Type != "d" {
 		return ""
 	}
 
-	return string(de.Attrs.Xattrs[PackageTypeXattr])
+	if de.Attrs != nil {
+		if t := de.Attrs.Xattrs[PackageTypeXattr]; len(t) > 0 {
+			return string(t)
+		}
+	}
+
+	return packageTypeByName(de.Name)
 }
 
 // Register ensures a record exists for the base snapshot entry (placeholder

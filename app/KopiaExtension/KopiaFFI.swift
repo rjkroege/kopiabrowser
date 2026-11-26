@@ -7,6 +7,7 @@
 // (app, appex) must not need the module map on their own search paths.
 @_implementationOnly import CKopiaFP
 import Foundation
+import UniformTypeIdentifiers
 
 /// Where kfp_call / kfp_read go: the Go archive linked into this process
 /// (the default; the app, the iOS-style in-process path, and the writer
@@ -205,6 +206,30 @@ public enum KopiaFFI {
         kfp_set_event_callback { cJSON in
             guard let cJSON else { return }
             KopiaFFI.eventHandler?(String(cString: cJSON))
+        }
+    }
+
+    /// The package type a directory extension declares to LaunchServices, or
+    /// nil (prompts/182). A directory an app wrote on a real disk (a UTM
+    /// `.utm` bundle) has no package mark in its snapshot, yet Finder shows
+    /// it as a package; the Go store asks this when it registers such a
+    /// directory, so it reports one package item rather than a folder whose
+    /// root an evict leaves local. A dynamic type (an extension no installed
+    /// app declares) is never a package.
+    static func packageType(forExtension ext: String) -> String? {
+        guard let t = UTType(filenameExtension: ext, conformingTo: .directory),
+              !t.isDynamic, t.conforms(to: .package) else { return nil }
+        return t.identifier
+    }
+
+    /// Hand `packageType(forExtension:)` to the Go archive in this process.
+    /// Call once per process that opens sessions (the extension, the writer,
+    /// the app), before the first repo open.
+    public static func installPackageTypeLookup() {
+        kfp_set_package_type_callback { cExt in
+            guard let cExt,
+                  let id = KopiaFFI.packageType(forExtension: String(cString: cExt)) else { return nil }
+            return strdup(id)
         }
     }
 }

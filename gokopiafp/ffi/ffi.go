@@ -23,7 +23,13 @@
 //	  goroutine; the callee must be thread-safe). Events are JSON with a
 //	  "kind" field, e.g. {"kind":"snapshot.completed",…}.
 //
-// One auxiliary control sits outside that core ABI:
+// Two auxiliary controls sit outside that core ABI:
+//
+//	void    kfp_set_package_type_callback(kfp_package_type_cb cb)
+//	  Register the Swift lookup that maps a directory extension (no dot,
+//	  lower case) to the UTType identifier of the package type it declares
+//	  (prompts/182). cb returns a malloc'd string, which Go frees, or NULL
+//	  for "not a package". May be called from any goroutine.
 //
 //	void    kfp_set_log_path(const char* path)
 //	  Enable/disable durable logging. A non-empty path points the durable log
@@ -37,11 +43,16 @@ package main
 #include <stdlib.h>
 
 typedef void (*kfp_event_cb)(const char* event_json);
+typedef char* (*kfp_package_type_cb)(const char* ext);
 
 static void kfp_invoke_event_cb(kfp_event_cb cb, const char* json) {
 	if (cb != NULL) {
 		cb(json);
 	}
+}
+
+static char* kfp_invoke_package_type_cb(kfp_package_type_cb cb, const char* ext) {
+	return cb != NULL ? cb(ext) : NULL;
 }
 */
 import "C"
@@ -55,6 +66,7 @@ import (
 	"unsafe"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp/session"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 var (
@@ -159,6 +171,27 @@ func kfp_set_event_callback(cb C.kfp_event_cb) {
 		defer C.free(unsafe.Pointer(cs))
 
 		C.kfp_invoke_event_cb(fn, cs)
+	})
+}
+
+//export kfp_set_package_type_callback
+func kfp_set_package_type_callback(cb C.kfp_package_type_cb) {
+	if cb == nil {
+		store.SetPackageTypeResolver(nil)
+		return
+	}
+
+	store.SetPackageTypeResolver(func(ext string) string {
+		cs := C.CString(ext)
+		defer C.free(unsafe.Pointer(cs))
+
+		out := C.kfp_invoke_package_type_cb(cb, cs)
+		if out == nil {
+			return ""
+		}
+		defer C.free(unsafe.Pointer(out))
+
+		return C.GoString(out)
 	})
 }
 

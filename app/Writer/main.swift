@@ -108,6 +108,7 @@ KopiaFFI.eventHandler = { json in
     peers.deliver(json, handle: h?.uint64Value)
 }
 KopiaFFI.installEventCallback()
+KopiaFFI.installPackageTypeLookup()
 
 func errorJSON(_ code: String, _ message: String) -> String {
     let d = try? JSONSerialization.data(withJSONObject: ["error": ["code": code, "message": message]])

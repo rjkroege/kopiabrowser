@@ -80,6 +80,7 @@ final class DomainModel: ObservableObject {
             Task { @MainActor in self?.handleConnectEvent(json) }
         }
         KopiaFFI.installEventCallback()
+        KopiaFFI.installPackageTypeLookup()
 
         // Resync `domains` from persisted DomainConfig whenever it changes
         // out from under this instance — another window's DomainModel, a

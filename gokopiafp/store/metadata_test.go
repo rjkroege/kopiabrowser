@@ -217,7 +217,84 @@ func TestFaultedInPackageKeepsItsMark(t *testing.T) {
 	}
 }
 
-const baseWithMtime = `{"name":"m.txt","type":"f","mode":"0644","mtime":"2026-01-02T03:04:05Z","obj":"kaaaa",` +
+// prompts/182: a directory without the mark whose extension declares a
+// package type (a .utm an app wrote on a real disk) is a package too, once a
+// resolver is installed. The mark wins over the extension, only directories
+// qualify, the lookup ignores case and is cached, and a record keeps the
+// kind it was registered with when the resolver changes.
+func TestPackageTypeByExtension(t *testing.T) {
+	calls := map[string]int{}
+	SetPackageTypeResolver(func(ext string) string {
+		calls[ext]++
+		if ext == "utm" {
+			return "com.utmapp.utm"
+		}
+
+		return ""
+	})
+	defer SetPackageTypeResolver(nil)
+
+	s := hydrated(t, t.TempDir())
+	defer s.Close() //nolint:errcheck
+
+	marked := `{"name":"Marked.utm","type":"d","mode":"0755","obj":"kbbbb",` +
+		`"attrs":{"x":{"org.liqui.kopiabrowser.packageType":"Y29tLmFwcGxlLnBhY2thZ2U="}}}`
+
+	for _, tc := range []struct {
+		name, entry, want string
+		graft             bool
+	}{
+		{"utm", `{"name":"Debian.utm","type":"d","mode":"0755","obj":"kc001"}`, "com.utmapp.utm", false},
+		{"upper case", `{"name":"macOS.UTM","type":"d","mode":"0755","obj":"kc002"}`, "com.utmapp.utm", false},
+		{"graft", `{"name":"Grafted.utm","type":"d","mode":"0755","obj":"kc003"}`, "com.utmapp.utm", true},
+		{"mark wins", marked, "com.apple.package", false},
+		{"file", `{"name":"disk.utm","type":"f","mode":"0644","obj":"kc004"}`, "", false},
+		{"other ext", `{"name":"photos.d","type":"d","mode":"0755","obj":"kc005"}`, "", false},
+		{"no ext", `{"name":"Data","type":"d","mode":"0755","obj":"kc006"}`, "", false},
+		{"leading dot", `{"name":".utm","type":"d","mode":"0755","obj":"kc007"}`, "", false},
+	} {
+		register := s.Register
+		if tc.graft {
+			register = s.Graft
+		}
+
+		id, err := register(RootID, []byte(tc.entry))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+
+		if rec, _ := s.Get(id); rec.PackageType != tc.want {
+			t.Errorf("%s: PackageType = %q, want %q", tc.name, rec.PackageType, tc.want)
+		}
+	}
+
+	if calls["utm"] != 1 {
+		t.Errorf("resolver asked about utm %d times, want 1 (cached)", calls["utm"])
+	}
+
+	// Removing the resolver doesn't change a record already registered.
+	SetPackageTypeResolver(nil)
+
+	id, err := s.Register(RootID, []byte(`{"name":"Debian.utm","type":"d","mode":"0755","obj":"kc001"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rec, _ := s.Get(id); rec.PackageType != "com.utmapp.utm" {
+		t.Errorf("re-registered Debian.utm: PackageType = %q, want it kept", rec.PackageType)
+	}
+
+	id, err = s.Register(RootID, []byte(`{"name":"Later.utm","type":"d","mode":"0755","obj":"kc008"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rec, _ := s.Get(id); rec.PackageType != "" {
+		t.Errorf("without a resolver: PackageType = %q, want \"\"", rec.PackageType)
+	}
+}
+
+const baseWithMtime =`{"name":"m.txt","type":"f","mode":"0644","mtime":"2026-01-02T03:04:05Z","obj":"kaaaa",` +
 	`"attrs":{"x":{"org.liqui.keep":"a2VlcA=="}}}`
 
 // prompts/143: a date set on its own is local metadata. It keeps the Base's

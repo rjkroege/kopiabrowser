@@ -98,6 +98,17 @@ To keep a copy in the Trash, open or download the item first. You can always
 recover a deleted item from an earlier snapshot with **Restore from…**. Details
 are in [prompts/185](prompts/185-finder-move-to-trash-needs-allows-trashing.md).
 
+## Bundles download and evict whole
+
+A directory that Finder shows as a bundle (a UTM `.utm` virtual machine, an
+`.app`, an `.rtfd`) is one item in a mount. Opening anything in it downloads
+the whole bundle, disk images included, and **Remove Download** frees the whole
+bundle. Whether a directory is a bundle depends on the apps installed on this
+Mac: a `.utm` only counts as one when UTM is installed. That's decided when the
+mount first sees the directory, so after installing such an app, remount to
+pick it up. Details are in
+[prompts/182](prompts/182-package-read-forces-full-download.md).
+
 ## Permissions and ownership
 
 FileProvider carries only the owner's permission bits, and fileproviderd runs as

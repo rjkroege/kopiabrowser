@@ -345,3 +345,47 @@ gap closes when the fix is tested on the host.
 Side note: in the CLI `.t182vm` before the evict, `config.plist` and
 `screenshot.png` still showed 0x40000060 (dataless) after `find … -exec
 cat`, while `disk.img` showed 0x40. Not followed up.
+
+## Fix (branch fix-182, 2026-11-26)
+
+A directory with no package mark whose extension resolves to a type
+conforming to `com.apple.package` is now reported as a package.
+- **Go.** `store.SetPackageTypeResolver` (store/packagetype.go), cached per
+  extension. `dirEntryHead.packageType()` falls back to it when the
+  snapshot entry has no `PackageTypeXattr`, so `Register` and `Graft` set
+  `Record.PackageType`. Everything downstream (enumerate lists nothing,
+  `hierarchy.evictable` offers the root as one candidate, materialize,
+  versions) already keys off that field. The kind is decided at
+  registration and kept, so a later type registration never flips an item
+  fileproviderd already holds as a folder. The writer only adds the mark
+  on a local create or modify, so an unchanged package's snapshot entry
+  stays as it was.
+- **C ABI.** `kfp_set_package_type_callback` (ffi/ffi.go). Swift returns
+  a malloc'd identifier or NULL.
+- **Swift.** `KopiaFFI.installPackageTypeLookup()`: `UTType(filenameExtension:
+  conformingTo: .directory)`, not dynamic, conforming to `.package`. It's
+  installed in all three processes that host the Go archive: Provider.appex,
+  KopiaWriter (which serves the appex's calls over XPC) and the app.
+- **README:** "Bundles download and evict whole".
+
+Tests: `store.TestPackageTypeByExtension`,
+`session.TestPackageByExtensionAfterRemount` (a folder-written `.utm`
+reported as a package after a remount: lists nothing, one evictable
+candidate, materializes whole). `go test ./...` passes.
+
+Guest (build f492db57-dirty, fresh fixture), CLI-snapshotted `.t182vm`:
+- It now arrives as a package: root 0x40, members untracked.
+- `EVICT=hierarchy run none`: the root goes **dataless** (0x40000060).
+- `run coord`: one package fetch, with no "demoted package" or recursive
+  download in the log. The checksums of config.plist, screenshot.png and
+  disk.img match the source.
+- Gate: vm-test-swift (fresh build) PASS, vm-package-roundtrip PASS,
+  vm-e2e accept and write-accept PASS. Not run: vm-ui-smoke (guest screen
+  locked) and actionaudit (no write-path file changed).
+
+Still to do: a host check after a Release deploy and remount. Remove
+Download on `Debian 11 (Xfce).utm` should make its root dataless (stat
+0x40000000), and it should stay dataless with `virtual-machines` open in
+icon view. A whole-package download on an explicit open is expected.
+Behavior change: `.app`, `.xcodeproj`, `.photoslibrary` and the like
+already in snapshots are now packages too.
