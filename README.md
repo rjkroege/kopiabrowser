@@ -112,7 +112,7 @@ pick it up. Details are in
 Until you remount, such a bundle is still an ordinary folder in the mount, and
 a large file inside it can become unreadable: if it was only partly downloaded
 and you then evict the folder that holds the bundle, every read of the file
-fails with "Operation timed out". Restarting the app doesn't fix it;
+fails with "Operation timed out". Quitting the app doesn't fix it;
 unmounting and remounting does. To avoid it, remount after installing an app
 that defines a bundle type. Details are in
 [prompts/187](prompts/187-partial-download-stuck-unreadable-after-evict.md).
