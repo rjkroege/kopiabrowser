@@ -1,22 +1,39 @@
 ---
 id: 182
 title: "Investigate: QuickLook's thumbnailer reads an evicted package (.utm) and fileproviderd re-downloads all of it, disk images included"
-status: open
+status: closed
 priority: medium
 type: investigation
 created: 2026-11-15
 updated: 2026-11-26
 tags: [fileprovider, packages, evict, download, vm, quicklook, thumbnail]
-related: [074, 076, 179, 180, 181]
+related: [074, 076, 179, 180, 181, 187]
 ---
 
-## Restart notes (2026-11-26)
+## Status (2026-11-26, closed)
+
+**Fixed and confirmed on the host.** A directory whose extension resolves
+to a type conforming to `com.apple.package` is reported as a package, and
+evicting it makes the package root dataless. ThumbnailsAgent leaves a
+dataless root alone. See "Fix" and "Update 2026-11-26 (host)" at the end.
+Branch `fix-182`, Release 530631de (build 3704) on the host.
+
+Left over:
+- Item 4 of the revised plan below: does Finder's Remove Download on a
+  *parent* folder (`virtual-machines`) now evict each `.utm` whole and
+  make its root dataless? Not checked yet.
+- The stuck partial-download bug (guest i15, 2026-11-25) is filed as 187.
+- `tools/check-182-host.sh` was removed (stale domain prefix, broken
+  Swift lookups). Its checks are written up under "Update 2026-11-26:
+  host check results".
+
+## Restart notes (2026-11-26, historical)
 
 **State.** Branch `investigate-182` (off main f492db57), nothing
 committed, no app code changed. Uncommitted: `tools/vm/package-thumbnail-check.sh`
 (`stubtype`, `prep`, `run icon|list|live|ql|coord|none`; `KIND=vm`,
-`PKGSRC=cli`, `NAME=`, `EVICT=hierarchy`), `tools/check-182-host.sh` (its
-domain prefix is stale, see the host update), and this file. The guest is
+`PKGSRC=cli`, `NAME=`, `EVICT=hierarchy`), `tools/check-182-host.sh` (since
+removed), and this file. The guest is
 fresh from `make vm-fixture` and has `/Applications/T182Type.app` installed.
 
 **Where it stands.** Read the two 2026-11-26 updates at the end. A
@@ -389,3 +406,13 @@ Download on `Debian 11 (Xfce).utm` should make its root dataless (stat
 icon view. A whole-package download on an explicit open is expected.
 Behavior change: `.app`, `.xcodeproj`, `.photoslibrary` and the like
 already in snapshots are now packages too.
+
+## Update 2026-11-26 (host): the fix holds
+
+Host Release 530631de (build 3704), after a remount of "software". The
+user ran Remove Download on `Debian 11 (Xfce).utm` itself. Its root went
+dataless, and it stayed dataless with `virtual-machines` open in Finder
+icon view: ThumbnailsAgent did not re-download it. This is the first host
+evidence for a root we *evicted* (`macOS 2.utm` was only never
+enumerated), so the gap noted in the evening update is closed.
+An explicit open still downloads the whole package, as accepted.
