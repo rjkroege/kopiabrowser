@@ -19,9 +19,9 @@ dataless root alone. See "Fix" and "Update 2026-11-26 (host)" at the end.
 Branch `fix-182`, Release 530631de (build 3704) on the host.
 
 Left over:
-- Item 4 of the revised plan below: does Finder's Remove Download on a
-  *parent* folder (`virtual-machines`) now evict each `.utm` whole and
-  make its root dataless? Not checked yet.
+- Item 4 of the revised plan below: **answered 2026-11-26, it passes.**
+  Evicting the parent folder now evicts each `.utm` whole and makes its
+  root dataless (see the last update).
 - The stuck partial-download bug (guest i15, 2026-11-25) is filed as 187.
 - `tools/check-182-host.sh` was removed (stale domain prefix, broken
   Swift lookups). Its checks are written up under "Update 2026-11-26:
@@ -416,3 +416,20 @@ icon view: ThumbnailsAgent did not re-download it. This is the first host
 evidence for a root we *evicted* (`macOS 2.utm` was only never
 enumerated), so the gap noted in the evening update is closed.
 An explicit open still downloads the whole package, as accepted.
+
+## Update 2026-11-26 (host): evicting the parent folder works too
+
+Item 4 of the revised plan. Finder's Remove Download is offered only on an
+item that is fully materialized, and `virtual-machines` holds the dataless
+`macOS 2.utm`, so the parent was evicted with "Evict downloaded files"
+(EvictHierarchy), the same path as the 2026-11-15 morning incident.
+
+| Package | Before | After the evict | After browsing into `virtual-machines` |
+|---|---|---|---|
+| `Debian 11 (Xfce).utm` | `0x40` (local) | `0x40000060` (dataless) | `0x40000060` |
+| `macOS 2.utm` | `0x40000060` | `0x40000060` | `0x40000060` |
+
+So EvictHierarchy on a folder offers each package as one unit and the
+package root goes dataless. Opening the folder in Finder afterwards
+didn't bring Debian back. The 2026-11-15 re-download doesn't happen any
+more.
