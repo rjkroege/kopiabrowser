@@ -72,6 +72,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         KopiaFFI.eventHandler = { [weak self] json in self?.handleGoEvent(json) }
         KopiaFFI.installEventCallback()
+        KopiaFFI.installPackageTypeLookup()
         KopiaFFI.badHandleHandler = { handle, via in
             Self.writerLock.lock()
             let all = Self.live.allObjects
