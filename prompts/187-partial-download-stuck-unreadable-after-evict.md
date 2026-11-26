@@ -2,7 +2,7 @@
 id: 187
 title: "A file sampled with fetchPartialContents, then evicted, stays unreadable: every read fails with ETIMEDOUT and fileproviderd never calls fetchContents"
 status: open
-priority: medium
+priority: low
 type: bug
 created: 2026-11-26
 updated: 2026-11-26
@@ -106,9 +106,10 @@ fileproviderd` clears it; `make vm-fixture` does.
   recursive download. On 2026-11-25 the Provider was cold-started at the
   failing read, but `KILL=1` doesn't make a plain file fail.
 
-**Priority.** After 182 this needs a package type registered after its
-bundle was enumerated, so it should be rare. It is unrecoverable short of
-a remount when it happens.
+**Priority: low** (user, 2026-11-26). After 182 this needs a package type
+registered after its bundle was enumerated, so it should be rare. It is
+unrecoverable short of a remount when it happens. The README documents it
+under "Bundles download and evict whole".
 
 **Next, if pursued:** more runs of the failing and passing shapes, to
 see whether "first download + parent evict" is the rule. Then compare
