@@ -244,6 +244,13 @@ func (s *Session) createSnapshotChecked(ctx context.Context, trigger string) (go
 
 	s.releaseParked()
 
+	// No snapshot reads a package mid-replace (replacePackageContents,
+	// prompts/189): the overlay lists each directory's children while the
+	// upload runs, so the upload and its commit hold muPackage throughout.
+	// A package modify waits for an upload in flight, and the reverse.
+	s.muPackage.RLock()
+	defer s.muPackage.RUnlock()
+
 	var res gokopiafp.SnapshotResult
 
 	err := s.readRetryingMissingBlob(ctx, "snapshot", trigger, func() error {
