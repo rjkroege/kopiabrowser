@@ -240,3 +240,19 @@ and the second's 2 are the directories `a181` and `a181/sub`, whose
 children changed. `kopia ls -r` on both manifests shows the expected
 trees; README.txt has the edit; the snapshot's `big.bin` SHA-1 matches
 the mount's (e76f8c4f1ff4).
+
+## Update 2026-11-27: merged and deployed to the host
+
+Merged into main as 1d18df45 (not pushed). Host Release 1d18df45
+(build 3714) deployed with nothing mounted: notarization Accepted, and
+the DMG step failed on the known ambiguous Developer ID (harmless).
+ArchiveIntermediates records unregistered (count 0), and pluginkit
+points at `dist/export`. KopiaWriter was stopped by `quit-app` and will
+start from the new build. The user remounts.
+
+**Next (host):** remount "software", run the Debian VM from it, and use
+the writer log's `modified going into upload` lines to see which items
+each snapshot carried. If the disk image only shows up in the snapshot
+after shutdown, part 2 (200 MB / 10-min hold) isn't needed. Still
+avoid starting `macOS 2.utm` (56 GB, dataless) from the mount: the first
+read materializes all of it.
