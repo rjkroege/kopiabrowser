@@ -20,6 +20,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -35,8 +36,13 @@ import (
 )
 
 // afterPackageClearedHook, if non-nil, runs in replacePackageContents after
-// the old children are gone and before the bundle is imported. Tests only.
+// the old children are gone and before the imported ones move in. Tests
+// only.
 var afterPackageClearedHook func()
+
+// importEntryHook, if non-nil, runs in importTree before each entry is
+// created; an error fails the import there. Tests only (prompts/189).
+var importEntryHook func(path string) error
 
 // defaultPackageType is used when the caller did not say which UTType the
 // package has.
@@ -70,9 +76,20 @@ func (s *Session) createPackage(parentID, name, packageType, srcDir string, mode
 }
 
 // replacePackageContents makes package itemID's tree match the bundle at
-// srcDir: every current child is deleted (tombstoned where base-backed) and
-// the bundle re-imported. kopia deduplicates unchanged content at the next
-// snapshot, so wholesale replacement costs no re-upload of unchanged bytes.
+// srcDir. All or nothing (prompts/189): the bundle is imported into a
+// hidden staging directory inside the package first, and only once that
+// has worked are the current children deleted (tombstoned where
+// base-backed) and the staged ones moved up. A failed import removes the
+// staging tree and leaves the package as it was; before, the children
+// were cleared first, and a member that failed to import (EPERM on the
+// host, 2026-11-27) left a half-imported package that the next snapshot
+// committed. kopia deduplicates unchanged content at the next snapshot, so
+// wholesale replacement costs no re-upload of unchanged bytes.
+//
+// It holds muPackage for writing throughout. Snapshots hold it for
+// reading (createSnapshotChecked), so none sees the staging directory or
+// a package between clearing and moving in, and neither does
+// package.materialize.
 func (s *Session) replacePackageContents(ctx context.Context, itemID, packageType, srcDir string, modTime time.Time) error {
 	s.muPackage.Lock()
 	defer s.muPackage.Unlock()
@@ -86,7 +103,24 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 		return err
 	}
 
+	stageID, err := s.st.CreateDir(itemID, s.stagingName(itemID), 0o700, time.Now())
+	if err != nil {
+		return errors.Wrap(err, "creating the package staging directory")
+	}
+
+	if err := s.importTree(stageID, srcDir); err != nil {
+		if derr := s.st.Delete(stageID, true); derr != nil {
+			log.Printf("[%s] package replace: removing the staging tree of %q failed: %v", tag, itemID, derr)
+		}
+
+		return err
+	}
+
 	for _, kid := range s.st.ChildrenOf(itemID) {
+		if kid.ID == stageID {
+			continue
+		}
+
 		if err := s.st.Delete(kid.ID, true); err != nil {
 			return errors.Wrapf(err, "clearing %q", kid.Name)
 		}
@@ -96,8 +130,14 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 		afterPackageClearedHook()
 	}
 
-	if err := s.importTree(itemID, srcDir); err != nil {
-		return err
+	for _, kid := range s.st.ChildrenOf(stageID) {
+		if err := s.st.Rename(kid.ID, itemID, kid.Name); err != nil {
+			return errors.Wrapf(err, "moving %q into the package", kid.Name)
+		}
+	}
+
+	if err := s.st.Delete(stageID, false); err != nil {
+		return errors.Wrap(err, "removing the package staging directory")
 	}
 
 	if packageType == "" {
@@ -105,6 +145,21 @@ func (s *Session) replacePackageContents(ctx context.Context, itemID, packageTyp
 	}
 
 	return s.markPackage(itemID, orDefaultPackageType(packageType), srcDir, modTime)
+}
+
+// packageStagingPrefix starts the name of the directory a package's new
+// tree is imported into before it replaces the old one.
+const packageStagingPrefix = ".kopiabrowser-replacing-"
+
+// stagingName is a name for that directory that no child of package
+// itemID has.
+func (s *Session) stagingName(itemID string) string {
+	for i := 0; ; i++ {
+		name := fmt.Sprintf("%s%d-%d", packageStagingPrefix, time.Now().UnixNano(), i)
+		if _, taken := s.st.ChildID(itemID, name); !taken {
+			return name
+		}
+	}
 }
 
 // markPackage gives package root id the bundle root's own xattrs (its
@@ -231,6 +286,12 @@ func (s *Session) importTree(parentID, srcDir string) error {
 		default:
 			log.Printf("[%s] package import: skipping %q (mode %v)", tag, p, info.Mode())
 			continue
+		}
+
+		if importEntryHook != nil {
+			if err := importEntryHook(p); err != nil {
+				return err
+			}
 		}
 
 		id, err := s.createEntry(parentID, e.Name(), typ, p, target, info.Mode().Perm(), info.ModTime())

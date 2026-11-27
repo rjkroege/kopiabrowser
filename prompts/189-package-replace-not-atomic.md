@@ -76,3 +76,52 @@ After the fixed build is on the host: copy
 commit, and check the snapshot has every member at the right size.
 Snapshots before 4b6e8cd6 still have the bundle as of its previous
 commit.
+
+## Update 2026-11-27: fix (branch fix-189, 85065c76)
+
+Both options were needed, because a snapshot could also catch a replace
+that *succeeds*. The overlay lists each directory's children lazily while
+the upload runs (`overlay.go`, `ChildrenOf` in the directory iterator),
+and snapshots never took `muPackage`.
+
+- **Import first, swap after** (`replacePackageContents`): the bundle is
+  imported into a hidden directory inside the package
+  (`.kopiabrowser-replacing-<ns>-<n>`). Only once that has worked are the
+  old children deleted and the staged ones `Rename`d up, then the staging
+  directory is removed. A failed import deletes the staging tree and
+  leaves the package as it was.
+- **Exclusion** (`createSnapshotChecked`): `muPackage.RLock` across the
+  upload and its commit. A snapshot waits for a replace in flight and a
+  replace waits for an upload. Nothing in the snapshot path takes
+  `muPackage` again (checked), so a writer waiting on it can't deadlock a
+  snapshot. Cost: a package modify that arrives during a long upload
+  waits for it (the same as `package.materialize` already did).
+
+Tests (`session/package_atomic_test.go`):
+- `TestPackageModifyFailingPartWayChangesNothing`: an import failing at
+  the 1st, 3rd and 6th entry (`importEntryHook`) leaves no staging
+  directory, materialize returns the old tree, the snapshot that another
+  item's edit triggers has the old tree, and a retry replaces it.
+- `TestSnapshotDuringPackageReplaceSeesWholeTree`: a snapshot started
+  mid-replace records the whole new tree.
+Mutation checks: without the RLock the second test's snapshot recorded
+the staging directory inside the package; with the old clear-first order
+the first test's failed import left the package empty.
+
+## Update 2026-11-28: gate and actionaudit pass on 95176a37
+
+§10 gate PASS: `go test -race -timeout 30m ./session/ ./store/` (about
+12 min, over Go's 10-minute default timeout), `make test`,
+`vm-test-swift ARGS=--fixture` (ext 224/1 skipped/0 failures, app
+104/0), `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e`, `vm-fixture`.
+
+actionaudit over a live package modify on the guest: `R189.rtfd`
+(`TXT.rtf` + a 50 MB `attach/blob.bin`) ditto'd into the mount (an
+`.rtfd` is a package to fileproviderd; a `.t182vm` ditto'd in was
+handled as a folder), then `TXT.rtf` rewritten and 1 MB of `blob.bin`
+rewritten in place: `item.modify package ok`, 2 uploads,
+**0 UNEXPLAINED, 0 MISMATCH**, 6 MISSING. The MISSING are the children of
+the new package (first upload) and the package's directories, re-created
+by the replace (second upload): the usual diff blind spots. Snapshot
+49baf901 has `TXT.rtf` = v2, `blob.bin` with the mount's SHA-1
+(570337d4c71b), and no staging directory.
