@@ -12,6 +12,10 @@ related: [180, 179, 072, 182, 074]
 
 ## Restart notes (2026-11-27)
 
+**Answered 2026-11-27, see the Update at the bottom.** A member write arrives
+as a plain file modify (not a package modify), and each one `io.Copy`s the
+whole file into the delta area. Next: clone instead of copy, then debounce.
+
 **State.** Nothing started on 181. main is at the 182 merge (bfed5863)
 plus the 182 host note (b64ba2d7), not pushed. Branch `investigate-187`
 (8338647f) holds 187's repro and README note, not merged. Host runs
@@ -91,3 +95,50 @@ The user ran `virtual-machines/Debian 11 (Xfce).utm` from the r/w "software" dom
 - Go test on the debouncer: a large dirty file keeps being held while modifies keep arriving, and commits once it has been quiet for the threshold; small files in the same batch commit on the normal schedule.
 - Guest: a ~4 GB image in KopiaTest, rewritten every 30 s for 10 minutes. One snapshot after the writes stop, not one every 5 minutes.
 - actionaudit over the window, and the full runbook §10 list before merging.
+
+## Update 2026-11-27: guest check (build 9e93d0c0)
+
+Ran the first step from the restart notes. `KIND=vm PKGSRC=cli` prep
+(`t182cli/ThumbCLI.t182vm`, 1 GB `Data/disk.img`), materialized it with
+`cat`, then `dd bs=4m count=1 conv=notrunc` at a random offset every 10 s
+through the mount.
+
+**The package path doesn't run. A member write is a plain file modify.**
+fileproviderd sent one `modifyItem item=i13 name=disk.img fields=129
+contents=true` per write (18 in a 3-minute loop, 42 in a 7-minute loop),
+never a modify of the package root. So `replacePackageContents` isn't
+involved, and 182 is no regression here. The plain-file baseline
+(`t187/big.bin`) would take the same path, so I skipped it.
+
+**Each modify copies the whole file.** `item.modify` took 0.9–1.5 s for
+1 GB, each time. `Store.UpdateContent` → `writeContent` (`store/store.go`)
+`io.Copy`s the new contents into the delta area and `fsync`s it, then
+drops the previous generation. The delta area went from 1 MB to 1025 MB on
+the first modify, stayed at 1025 MB while the writes went on (one
+generation at a time), and was cleared by the commit. So disk use is
+bounded at one copy, but the I/O is a **full read + write + fsync of the
+file per write burst**. For `macOS 2.utm` (56 GB) that's 56 GB copied per
+modify, which at the guest's ~1 GB/s is close to a minute each, possibly
+more often than one per minute. This is a bigger cost than the rehash at
+snapshot time.
+
+**The debounce behaves as the issue says.**
+- 3-minute loop (18:35:26–18:38:18): one snapshot at 18:38:48, 30 s after
+  the last write. `files_hashed:1`, 2.3 s.
+- 7-minute loop (18:41:33–~18:48:30): a snapshot at 18:46:38 *while the
+  writes went on* (5 min max latency), then one at 18:48:58 (30 s quiet).
+  Each one hashed `disk.img` whole (`files_hashed:1`, 2.2–2.5 s for 1 GB).
+
+**What this changes in the plan.**
+1. Fix the per-modify copy first: clone the contents URL into the delta
+   area (`unix.Clonefile`, as `prefetch/cache.go` does) when both are on
+   one volume, and fall back to the copy otherwise. That makes a modify
+   O(1) whatever the file size. It applies to every file, not just VM
+   images. (The package re-import in `importTree` → `CreateFile` copies
+   the same way and should get the same change, even though this test
+   didn't reach it.)
+2. Then the original 181 options (2)+(3) for the snapshot-time rehash and
+   the mid-run snapshots.
+
+Fixture state after the check: `t182cli/ThumbCLI.t182vm` is in KopiaTest
+with three extra snapshots. `make vm-fixture` resets it.
