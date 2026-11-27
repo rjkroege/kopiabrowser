@@ -142,3 +142,33 @@ snapshot time.
 
 Fixture state after the check: `t182cli/ThumbCLI.t182vm` is in KopiaTest
 with three extra snapshots. `make vm-fixture` resets it.
+
+## Update 2026-11-27: part 1 done (branch fix-181-clone, 7105acfe)
+
+`Store.writeContent` now `fclonefileat`s an `*os.File` source into the
+delta area and falls back to the copy when it can't clone (not a regular
+file, not at offset 0, another volume). The clone gets mode 0600 and loses
+the source's xattrs except `com.apple.provenance` (the kernel puts that on
+every new file, so a copy has it too). That covers `UpdateContent`,
+`CreateFile` and the package import. Tests: `store/clone_test.go` uses
+sparse sources, since a copy fills the holes and a clone doesn't (checked
+by disabling the clone: both tests fail with "copied, not cloned").
+`go test -race ./...` passes (after `tools/rmrepo.sh && tools/mkrepo.sh`:
+the host fixture was half-built, with no `config`).
+
+Guest, same 3-minute loop on the deployed 7105acfe:
+- `modifyItem` 8–13 ms (was 900–1500 ms). The first took 345 ms,
+  including the writer's launch.
+- Free space didn't drop 1 GB on the first modify (8396 → 8392 MB; before
+  the fix, 8969 → 7944 MB). `du` of the store still reports 1025 MB
+  because it counts the clone's shared blocks.
+- One debounce snapshot, 30 s after the last write, `files_hashed:1`,
+  2.9 s: part 2 (the rehash and the 5-min snapshots) is still open.
+
+Not merged: the §10 gate is still to run, and part 2 goes on the same
+branch.
+
+Part 2 (next): options (2)+(3), i.e. a large dirty file (or anything
+inside a VM bundle type) is held until it has been quiet for M minutes,
+outside the 5-minute max latency, while the rest of the batch commits on
+the normal schedule. N and M are still to be picked.
