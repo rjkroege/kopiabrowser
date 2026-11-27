@@ -284,3 +284,38 @@ quarantined would have caught this.
 
 Next: remount "software", replace the empty package with the backup,
 check the snapshot, then the Debian run again.
+
+## Update 2026-11-27: Debian run on the host (build 3718)
+
+The bundle was first restored: the user deleted the empty package and
+copied the backup back in (`createItem` of the ~2 GB package in 56 ms,
+quarantined members included). Snapshot b5962ef7 has it with 5 files,
+2 dirs, 2,052,790,993 bytes, the exact sum of its members.
+
+Then a ~3.5-minute Debian run from the mount (QEMU pid held the `.qcow2`
+and `efi_vars.fd` open from 17:15:37 to 17:18:10):
+
+    17:14:48  package modify (VM start)       → snapshot 78b359ef 17:15:35
+    17:15:52  package modify (image open)     → snapshot e47556ab 17:16:50
+    17:16:52  package modify                  → snapshot 328f37d1 17:17:49
+    17:17:51  package modify
+    17:18:10  package modify (QEMU closed it) → snapshot 68e72020 17:19:06
+
+**A package is reported about once a minute while a member changes, even
+with the member held open.** That's unlike the guest's held-open plain
+file, which got nothing until close (Update above): the "part 2 may be
+unneeded" note there is wrong for packages. Since the debouncer's 30 s
+quiet period is shorter than that 60 s cadence, every modify got its own
+snapshot: 4 snapshots, 3 of them mid-run, each hashing the whole 2 GB
+bundle (17–28 s) and adding a manifest to `/a`. For `macOS 2.utm`
+(56 GB), hashing alone would outlast the minute between modifies.
+
+Every package modify succeeded (no EPERM, no Finder badge): the
+quarantine fix holds.
+
+**Part 2 is needed, at the package level.** Hold a dirty package whose
+content is over 200 MB (or a dirty file over 200 MB) until it has had no
+modify for 10 minutes; it is exempt from the 5-minute max latency, and
+everything else in the batch commits on the normal schedule. For this
+run that would have been one snapshot, about 10 minutes after the
+shutdown.
