@@ -219,3 +219,42 @@ func TestUpdateContentFromFileRepeated(t *testing.T) {
 		prev = p
 	}
 }
+
+// The sandboxed writer can't remove com.apple.quarantine from the clone
+// (EPERM, host 2026-11-27, prompts/181). The write must still succeed, as a
+// clone: the record, not the delta file, carries the item's xattrs.
+func TestUpdateContentCloneKeepsXattrItCannotRemove(t *testing.T) {
+	orig := removeXattr
+	t.Cleanup(func() { removeXattr = orig })
+
+	removeXattr = func(p, n string) error {
+		if n == "com.apple.quarantine" {
+			return unix.EPERM
+		}
+
+		return orig(p, n)
+	}
+
+	s := hydrated(t, t.TempDir())
+
+	id, err := s.CreateFile(RootID, "disk.img", bytes.NewReader([]byte("old")), 0o644, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	head := []byte("quarantined")
+	if err := s.UpdateContent(id, sparseSource(t, 64<<20, head), time.Now()); err != nil {
+		t.Fatalf("UpdateContent with an unremovable quarantine xattr: %v", err)
+	}
+
+	rec, _ := s.Get(id)
+	p := s.ContentPath(&rec)
+
+	if a := allocated(t, p); a > 16<<20 {
+		t.Fatalf("delta file allocates %d bytes: fell back to a copy", a)
+	}
+
+	if rec.Size != 64<<20 {
+		t.Fatalf("record size %d", rec.Size)
+	}
+}

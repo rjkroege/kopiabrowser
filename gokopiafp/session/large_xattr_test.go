@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 const largeSize = 256 << 20
@@ -267,4 +269,54 @@ func TestLargePackageMemberKeepsXattrs(t *testing.T) {
 	})
 
 	check("package modify")
+}
+
+// A package whose members carry a quarantine xattr the sandboxed writer
+// can't remove from their clones (host, 2026-11-27): the package modify
+// must succeed and keep every member. It failed with EPERM after clearing
+// the package's children, and the next snapshot recorded the bundle empty.
+func TestPackageModifyWithUnremovableQuarantine(t *testing.T) {
+	t.Cleanup(store.SetRemoveXattrForTest(func(p, n string) error {
+		if n == "com.apple.quarantine" {
+			return unix.EPERM
+		}
+
+		return unix.Lremovexattr(p, n)
+	}))
+
+	m, handle, s := heldSession(t)
+
+	q := map[string][]byte{"com.apple.quarantine": []byte("0083;00000000;UTM;")}
+
+	bundle := filepath.Join(t.TempDir(), "Test.utm")
+	largeSparse(t, filepath.Join(bundle, "Data"), "disk.img", []byte("v1"), q)
+
+	if err := os.WriteFile(filepath.Join(bundle, "config.plist"), []byte("<plist/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pkg := decodeItem(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle,
+		"args": map[string]any{"parentID": "root", "name": "Test.utm", "type": "d", "contentPath": bundle, "packageType": "com.utmapp.utm"},
+	}))
+	snapshotNow(t, m, handle)
+
+	largeSparse(t, filepath.Join(bundle, "Data"), "disk.img", []byte("v2"), q)
+
+	call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": pkg.ID, "contentPath": bundle, "packageType": "com.utmapp.utm"},
+	})
+	snapshotNow(t, m, handle)
+
+	latest, err := s.repo.LatestSnapshot(contextForTest(), s.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if de := descendFixture(t, s, latest.RootEntry, "Test.utm/Data/disk.img"); de.FileSize != largeSize {
+		t.Fatalf("snapshot disk.img size %d, want %d", de.FileSize, largeSize)
+	}
+
+	descendFixture(t, s, latest.RootEntry, "Test.utm/config.plist")
 }
