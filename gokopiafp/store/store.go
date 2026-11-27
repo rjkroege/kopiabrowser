@@ -27,6 +27,7 @@ import (
 
 	"github.com/pkg/errors"
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/sys/unix"
 
 	"github.com/kopia/kopia/snapshot"
 
@@ -1592,6 +1593,17 @@ func (s *Store) writeContent(itemID string, gen uint64, content io.Reader) (stri
 	name := contentName(itemID, gen)
 	path := filepath.Join(s.deltaDir, name)
 
+	if src, ok := content.(*os.File); ok {
+		size, cloned, err := cloneContent(src, path)
+		if err != nil {
+			return "", 0, err
+		}
+
+		if cloned {
+			return name, size, nil
+		}
+	}
+
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", 0, errors.Wrap(err, "creating delta content")
@@ -1613,6 +1625,98 @@ func (s *Store) writeContent(itemID string, gen uint64, content io.Reader) (stri
 	}
 
 	return name, size, nil
+}
+
+// cloneContent makes dst an APFS clone of the regular file src, read from
+// its start, so new content costs no copy whatever its size (prompts/181:
+// a running VM's disk image was copied whole on every modify). The clone
+// gets what a copy would have: mode 0600, no xattrs, and it is synced.
+// cloned is false, with no error, when src can't be cloned (not a regular
+// file, not at offset 0, another volume, a filesystem without clones); the
+// caller then copies.
+func cloneContent(src *os.File, dst string) (size int64, cloned bool, err error) {
+	fi, err := src.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false, nil //nolint:nilerr // the copy reports a real read error
+	}
+
+	if off, serr := src.Seek(0, io.SeekCurrent); serr != nil || off != 0 {
+		return 0, false, nil //nolint:nilerr // the copy reads from where src is
+	}
+
+	os.Remove(dst) //nolint:errcheck // a generation left by a crash; the copy truncated it
+
+	if err := unix.Fclonefileat(int(src.Fd()), unix.AT_FDCWD, dst, unix.CLONE_NOFOLLOW|unix.CLONE_NOOWNERCOPY); err != nil {
+		return 0, false, nil //nolint:nilerr // ENOTSUP, EXDEV and the like: copy instead
+	}
+
+	ok := false
+	defer func() {
+		if !ok {
+			os.Remove(dst) //nolint:errcheck
+		}
+	}()
+
+	if err := stripXattrs(dst); err != nil {
+		return 0, false, err
+	}
+
+	f, err := os.OpenFile(dst, os.O_RDWR, 0)
+	if err != nil {
+		return 0, false, errors.Wrap(err, "opening cloned delta content")
+	}
+	defer f.Close() //nolint:errcheck
+
+	if err := f.Chmod(0o600); err != nil {
+		return 0, false, errors.Wrap(err, "chmod cloned delta content")
+	}
+
+	if err := f.Sync(); err != nil {
+		return 0, false, errors.Wrap(err, "syncing cloned delta content")
+	}
+
+	st, err := f.Stat()
+	if err != nil {
+		return 0, false, errors.Wrap(err, "stat cloned delta content")
+	}
+
+	ok = true
+
+	return st.Size(), true, nil
+}
+
+// provenanceXattr is the kernel's own tag on every file a process creates;
+// a copied delta file has it too, so a clone keeps it.
+const provenanceXattr = "com.apple.provenance"
+
+// stripXattrs removes every listable xattr but provenanceXattr from p. The
+// clone source is the staged contents FileProvider handed over, whose xattrs
+// (quarantine, FileProvider's own) the record carries separately
+// (SetMetadata).
+func stripXattrs(p string) error {
+	sz, err := unix.Llistxattr(p, nil)
+	if err != nil || sz == 0 {
+		return errors.Wrap(err, "listing xattrs of cloned delta content")
+	}
+
+	buf := make([]byte, sz)
+
+	sz, err = unix.Llistxattr(p, buf)
+	if err != nil {
+		return errors.Wrap(err, "listing xattrs of cloned delta content")
+	}
+
+	for _, n := range strings.Split(string(buf[:sz]), "\x00") {
+		if n == "" || n == provenanceXattr {
+			continue
+		}
+
+		if err := unix.Lremovexattr(p, n); err != nil && !errors.Is(err, unix.ENOATTR) {
+			return errors.Wrapf(err, "removing xattr %q of cloned delta content", n)
+		}
+	}
+
+	return nil
 }
 
 // UpdateContent replaces the item's content (marks it dirty). The content is

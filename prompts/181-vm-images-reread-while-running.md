@@ -142,3 +142,101 @@ snapshot time.
 
 Fixture state after the check: `t182cli/ThumbCLI.t182vm` is in KopiaTest
 with three extra snapshots. `make vm-fixture` resets it.
+
+## Update 2026-11-27: part 1 done (branch fix-181-clone, 7105acfe)
+
+`Store.writeContent` now `fclonefileat`s an `*os.File` source into the
+delta area and falls back to the copy when it can't clone (not a regular
+file, not at offset 0, another volume). The clone gets mode 0600 and loses
+the source's xattrs except `com.apple.provenance` (the kernel puts that on
+every new file, so a copy has it too). That covers `UpdateContent`,
+`CreateFile` and the package import. Tests: `store/clone_test.go` uses
+sparse sources, since a copy fills the holes and a clone doesn't (checked
+by disabling the clone: both tests fail with "copied, not cloned").
+`go test -race ./...` passes (after `tools/rmrepo.sh && tools/mkrepo.sh`:
+the host fixture was half-built, with no `config`).
+
+Guest, same 3-minute loop on the deployed 7105acfe:
+- `modifyItem` 8–13 ms (was 900–1500 ms). The first took 345 ms,
+  including the writer's launch.
+- Free space didn't drop 1 GB on the first modify (8396 → 8392 MB; before
+  the fix, 8969 → 7944 MB). `du` of the store still reports 1025 MB
+  because it counts the clone's shared blocks.
+- One debounce snapshot, 30 s after the last write, `files_hashed:1`,
+  2.9 s: part 2 (the rehash and the 5-min snapshots) is still open.
+
+Not merged: the §10 gate is still to run, and part 2 goes on the same
+branch.
+
+Part 2 (next): options (2)+(3), i.e. a large dirty file (or anything
+inside a VM bundle type) is held until it has been quiet for M minutes,
+outside the 5-minute max latency, while the rest of the batch commits on
+the normal schedule. N and M are still to be picked.
+
+## Update 2026-11-27: open files, mmap, overlapping snapshots, xattrs
+
+**No overlapping snapshots.** The debouncer is the session's single
+execution slot (`session/debounce.go`, prompts/047): a debounce fire, a
+manual snapshot and a poll/rebase never run at once, and its timer isn't
+read while a snapshot runs. Modifies during a snapshot fold into one
+follow-up snapshot (`TestDebounceCoalescesWhileSnapshotInFlight`). The
+running snapshot uploads a hard-linked freeze of each delta file
+(`overlay.freezeContent`), so a modify during the upload doesn't change
+what it reads; the item stays dirty for the next one.
+
+**fileproviderd reports a file held open only when it's closed** (guest,
+`/tmp/t181mmap.py`, writes of 4 MB every 10 s to `disk.img`):
+- mmap `MAP_SHARED`, no `msync`, 2 min of writes, held open 1 min more:
+  no `modifyItem` until the close, then one, `fields=1` (contents, no
+  mtime change). The snapshot after it matches the file (SHA-256 of the
+  mount file = SHA-256 of the snapshot's file), so the mapped writes
+  were in the contents handed over.
+- `pwrite` on one fd, 2 min plus 1 min held: one `modifyItem` at the
+  close, `fields=129`.
+- `pwrite` on one fd for 12 min: none during, one at the close, one
+  snapshot after.
+The earlier `dd` loop got a modify per write only because `dd` closes
+the file every time.
+
+So a VM that keeps its disk image open for its whole run (QEMU, VZ)
+should cause one modify and one snapshot of the image, at shutdown, not
+one every 5 minutes. The host's 2026-11-15 sequence (snapshots at
+07:13:41, 07:18:53, 07:23:03, with modifies of the `.qcow2` and
+`efi_vars.fd` together at 07:14:49) looks more like a VM stopped or
+restarted than writes during a run. The log lines from then are gone
+(the writer log was reset on 2026-11-26, and the unified log has rotated
+past it). Not tested: a process that closes the fd but keeps writing
+through a mapping that is still in place.
+
+**Part 2 threshold:** the user picked 200 MB (not 1 GB) for the 10-minute
+quiet hold. But since files held open don't produce modifies, check
+whether part 2 is needed first: deploy part 1 to the host, run the Debian
+VM from "software", and look at which items each snapshot carried
+(`modified going into upload`).
+
+**Xattr test.** `session/large_xattr_test.go`: a 256 MB sparse file
+keeps its xattrs (Finder tag, FinderInfo, an app xattr) through
+item.create, a contents-only modify, a contents+xattrs modify, and the
+snapshot after each. A package member keeps them through a package
+create and a package modify (`importTree` reads them from the bundle on
+disk). Each step also checks that the delta file is a clone, so the test
+covers the clone path. Checked by mutation: skipping the xattr store in
+item.create or in `importTree` fails both tests.
+
+## Update 2026-11-27: §10 gate PASS on d78fe2be
+
+Guest build d78fe2be: `make test` PASS; `vm-test-swift ARGS=--fixture`
+(ext 224 tests, 1 skipped, 0 failures; app 104 tests, 0 failures);
+`vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e` (accept, write-accept)
+PASS; `vm-fixture` restored.
+
+actionaudit (§9) over a fresh write run on the guest (mkdir `a181`,
+small + 300 MB files, mkdir, then an in-place 4 MB modify of the big
+file, a rename into `sub/`, a delete, an append to README.txt): 2
+debounce uploads, **0 UNEXPLAINED, 0 MISMATCH**, 6 MISSING. All six are
+diff limitations: the first upload's 4 are the children of the new
+`a181` (SnapshotDiff doesn't recurse into an added subtree, as in 164),
+and the second's 2 are the directories `a181` and `a181/sub`, whose
+children changed. `kopia ls -r` on both manifests shows the expected
+trees; README.txt has the edit; the snapshot's `big.bin` SHA-1 matches
+the mount's (e76f8c4f1ff4).
