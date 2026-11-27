@@ -256,3 +256,31 @@ each snapshot carried. If the disk image only shows up in the snapshot
 after shutdown, part 2 (200 MB / 10-min hold) isn't needed. Still
 avoid starting `macOS 2.utm` (56 GB, dataless) from the mount: the first
 read materializes all of it.
+
+## Update 2026-11-27: regression on the host, fixed (ef45b9b6)
+
+The host's first Debian run on 1d18df45 failed every package modify of
+`Debian 11 (Xfce).utm`: the sandboxed writer got EPERM removing
+`com.apple.quarantine` from a member's clone, and part 1 failed the whole
+write over it. `replacePackageContents` had already cleared the package,
+and a debounce snapshot (4b6e8cd6) recorded the bundle with no files.
+Filed as 189 (a package replace isn't atomic). The local bundle was
+cloned to `~/kopiabrowser-181-backup/` first; the user said the run's
+changes needn't be kept.
+
+Fix (2e5233a2, merged ef45b9b6): the strip is best-effort, since
+snapshots and the op layer take xattrs from the record, not from the
+delta file. Tests fake the EPERM in the store and through a package
+modify. §10 gate PASS on 2e5233a2. actionaudit skipped: the only change
+is that an xattr removal failure no longer fails the write, and nothing
+on the guest's audit path removes xattrs that way. Host Release ef45b9b6 (build
+3718) deployed with nothing mounted (notarization Accepted, ArchiveIntermediates
+count 0, pluginkit → dist/export).
+
+Lesson: the guest checks never had a quarantined bundle member, and the
+guest's writer may remove xattrs the host's can't. A guest check that
+writes through the mount a package whose members a sandboxed app
+quarantined would have caught this.
+
+Next: remount "software", replace the empty package with the backup,
+check the snapshot, then the Debian run again.
