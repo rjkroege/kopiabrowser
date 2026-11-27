@@ -222,3 +222,21 @@ create and a package modify (`importTree` reads them from the bundle on
 disk). Each step also checks that the delta file is a clone, so the test
 covers the clone path. Checked by mutation: skipping the xattr store in
 item.create or in `importTree` fails both tests.
+
+## Update 2026-11-27: §10 gate PASS on d78fe2be
+
+Guest build d78fe2be: `make test` PASS; `vm-test-swift ARGS=--fixture`
+(ext 224 tests, 1 skipped, 0 failures; app 104 tests, 0 failures);
+`vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e` (accept, write-accept)
+PASS; `vm-fixture` restored.
+
+actionaudit (§9) over a fresh write run on the guest (mkdir `a181`,
+small + 300 MB files, mkdir, then an in-place 4 MB modify of the big
+file, a rename into `sub/`, a delete, an append to README.txt): 2
+debounce uploads, **0 UNEXPLAINED, 0 MISMATCH**, 6 MISSING. All six are
+diff limitations: the first upload's 4 are the children of the new
+`a181` (SnapshotDiff doesn't recurse into an added subtree, as in 164),
+and the second's 2 are the directories `a181` and `a181/sub`, whose
+children changed. `kopia ls -r` on both manifests shows the expected
+trees; README.txt has the edit; the snapshot's `big.bin` SHA-1 matches
+the mount's (e76f8c4f1ff4).
