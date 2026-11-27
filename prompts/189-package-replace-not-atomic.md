@@ -76,3 +76,34 @@ After the fixed build is on the host: copy
 commit, and check the snapshot has every member at the right size.
 Snapshots before 4b6e8cd6 still have the bundle as of its previous
 commit.
+
+## Update 2026-11-27: fix (branch fix-189, 85065c76)
+
+Both options were needed, because a snapshot could also catch a replace
+that *succeeds*. The overlay lists each directory's children lazily while
+the upload runs (`overlay.go`, `ChildrenOf` in the directory iterator),
+and snapshots never took `muPackage`.
+
+- **Import first, swap after** (`replacePackageContents`): the bundle is
+  imported into a hidden directory inside the package
+  (`.kopiabrowser-replacing-<ns>-<n>`). Only once that has worked are the
+  old children deleted and the staged ones `Rename`d up, then the staging
+  directory is removed. A failed import deletes the staging tree and
+  leaves the package as it was.
+- **Exclusion** (`createSnapshotChecked`): `muPackage.RLock` across the
+  upload and its commit. A snapshot waits for a replace in flight and a
+  replace waits for an upload. Nothing in the snapshot path takes
+  `muPackage` again (checked), so a writer waiting on it can't deadlock a
+  snapshot. Cost: a package modify that arrives during a long upload
+  waits for it (the same as `package.materialize` already did).
+
+Tests (`session/package_atomic_test.go`):
+- `TestPackageModifyFailingPartWayChangesNothing`: an import failing at
+  the 1st, 3rd and 6th entry (`importEntryHook`) leaves no staging
+  directory, materialize returns the old tree, the snapshot that another
+  item's edit triggers has the old tree, and a retry replaces it.
+- `TestSnapshotDuringPackageReplaceSeesWholeTree`: a snapshot started
+  mid-replace records the whole new tree.
+Mutation checks: without the RLock the second test's snapshot recorded
+the staging directory inside the package; with the old clear-first order
+the first test's failed import left the package empty.
