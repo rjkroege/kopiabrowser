@@ -1657,9 +1657,7 @@ func cloneContent(src *os.File, dst string) (size int64, cloned bool, err error)
 		}
 	}()
 
-	if err := stripXattrs(dst); err != nil {
-		return 0, false, err
-	}
+	stripXattrs(dst)
 
 	f, err := os.OpenFile(dst, os.O_RDWR, 0)
 	if err != nil {
@@ -1689,21 +1687,26 @@ func cloneContent(src *os.File, dst string) (size int64, cloned bool, err error)
 // a copied delta file has it too, so a clone keeps it.
 const provenanceXattr = "com.apple.provenance"
 
-// stripXattrs removes every listable xattr but provenanceXattr from p. The
-// clone source is the staged contents FileProvider handed over, whose xattrs
-// (quarantine, FileProvider's own) the record carries separately
-// (SetMetadata).
-func stripXattrs(p string) error {
+// stripXattrs removes, as far as it can, every listable xattr but
+// provenanceXattr from p. The clone source is the staged contents
+// FileProvider handed over, whose xattrs the record carries separately
+// (SetMetadata); snapshots and the op layer take xattrs from the record,
+// never from the delta file (overlay.go), so one left behind is harmless.
+// It is best-effort: the sandboxed writer may not remove
+// com.apple.quarantine (EPERM, seen on the host with a UTM bundle,
+// prompts/181), and failing the write over that left a package
+// half-imported.
+func stripXattrs(p string) {
 	sz, err := unix.Llistxattr(p, nil)
 	if err != nil || sz == 0 {
-		return errors.Wrap(err, "listing xattrs of cloned delta content")
+		return
 	}
 
 	buf := make([]byte, sz)
 
 	sz, err = unix.Llistxattr(p, buf)
 	if err != nil {
-		return errors.Wrap(err, "listing xattrs of cloned delta content")
+		return
 	}
 
 	for _, n := range strings.Split(string(buf[:sz]), "\x00") {
@@ -1711,13 +1714,13 @@ func stripXattrs(p string) error {
 			continue
 		}
 
-		if err := unix.Lremovexattr(p, n); err != nil && !errors.Is(err, unix.ENOATTR) {
-			return errors.Wrapf(err, "removing xattr %q of cloned delta content", n)
-		}
+		removeXattr(p, n) //nolint:errcheck // best-effort, see above
 	}
-
-	return nil
 }
+
+// removeXattr is unix.Lremovexattr; tests replace it to fail like the
+// sandboxed writer does.
+var removeXattr = unix.Lremovexattr
 
 // UpdateContent replaces the item's content (marks it dirty). The content is
 // durable in the delta area before the metadata mutation is applied.
@@ -2689,4 +2692,14 @@ func sortedKeys(m map[string]bool) []string {
 	sort.Strings(out)
 
 	return out
+}
+
+// SetRemoveXattrForTest replaces the xattr remover cloneContent uses and
+// returns a function that restores it. For tests in other packages that
+// need it to fail like the sandboxed writer does (prompts/181).
+func SetRemoveXattrForTest(f func(path, name string) error) (restore func()) {
+	orig := removeXattr
+	removeXattr = f
+
+	return func() { removeXattr = orig }
 }

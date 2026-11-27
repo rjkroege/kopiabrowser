@@ -1,0 +1,78 @@
+---
+id: 189
+title: "A package modify that fails part-way leaves the package half-imported, and the next snapshot commits it"
+status: open
+priority: high
+type: bug
+created: 2026-11-27
+updated: 2026-11-27
+tags: [package, writer, snapshot, data-integrity]
+related: [181, 182, 139, 074]
+---
+
+## Seen live (host, 2026-11-27, Release 1d18df45)
+
+The user started `virtual-machines/Debian 11 (Xfce).utm` from the r/w
+"software" domain. fileproviderd sent `modifyItem i18 fields=1
+contents=true` for the package (182 reports a `.utm` as one item), and
+every attempt failed after ~15 ms:
+
+    replacing package contents: removing xattr "com.apple.quarantine" of
+    cloned delta content: operation not permitted
+
+(181 part 1's clone path tried to strip the quarantine xattr off a cloned
+member; the sandboxed writer may not. Fixed separately on
+`fix-181-quarantine`, 2e5233a2: the strip is best-effort.)
+
+Two metadata-only modifies of the same package (`fields=8` last-used
+date, `fields=128` mtime) had succeeded just before and scheduled the
+debouncer. The debounce snapshot at 16:46:55 (manifest 4b6e8cd6, source
+`rjkroege@adaskin:/a`) recorded the package as **0 files, 2 dirs**: the
+`.qcow2`, `efi_vars.fd`, `config.plist`, `screenshot.png` and
+`snapshots.plist` are missing from it. The store after that held only an
+empty `Data` directory under i18. Finder showed an error badge on the
+bundle while fileproviderd retried. The local bundle was intact; it was
+cloned to `~/kopiabrowser-181-backup/` before anything else was done.
+
+## Problem
+
+`replacePackageContents` (`session/package.go`) deletes every child of
+the package, then calls `importTree`. Any error in `importTree` (this
+EPERM, ENOSPC, a member vanishing mid-walk, a read error) returns with the
+children deleted and the import half done. Nothing rolls back, and the
+op's failure doesn't stop a snapshot: any other successful op schedules
+the debouncer, and the session close flush commits too. The snapshot then
+records the package as whatever was imported before the error.
+
+## Options
+
+1. **Import first, swap after.** Build the new tree under a hidden
+   staging parent (or in memory), and only on success delete the old
+   children and reparent the new ones, under `muPackage`. On failure,
+   delete the staging tree; the package stays as it was.
+2. **Block commits of a package mid-replace.** Mark the package
+   "replacing" in the store before clearing it and clear the mark on
+   success. The overlay serves the Base (last committed) tree for a
+   marked package, and a failed replace leaves the mark, so snapshots keep
+   the last good version until a retry succeeds.
+
+(1) is cleaner; (2) is smaller. Either needs the failure to leave the
+package as it was before the modify.
+
+## Verify
+
+- Go test: a package modify whose `importTree` fails part-way (a hook
+  that fails on the Nth member) leaves the package's children and the
+  next snapshot exactly as before the modify; a retry that succeeds
+  replaces them.
+- Same for a failure in the first member and in the last.
+- §10 gate.
+
+## Recovery of the host's Debian bundle
+
+After the fixed build is on the host: copy
+`~/kopiabrowser-181-backup/Debian 11 (Xfce).utm` back into
+`virtual-machines/` in the mount (replacing the empty package), let it
+commit, and check the snapshot has every member at the right size.
+Snapshots before 4b6e8cd6 still have the bundle as of its previous
+commit.
