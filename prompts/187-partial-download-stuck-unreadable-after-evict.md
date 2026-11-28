@@ -304,3 +304,41 @@ read.
 - Worth reporting to Apple (Feedback Assistant). The undocumented
   minimum, and the permanent stuck state after one rejected reply, both
   look like fileproviderd bugs.
+
+## Update 2026-11-28, chunks: the order rule, exactly
+
+The user's idea: track which 32 MiB-aligned chunks have been fetched, and
+reply with whole chunks. Prototype modes (in `build/187-prototype-superset.patch`):
+`chunk` replies with only the 32 MiB-aligned chunks the request touches.
+`chunkup` replies from those chunks up to the end of the highest chunk
+reported so far. Each row is a fresh file, judged by the sample reads
+(`NOFULL=1`):
+
+| Mode | Reads (MiB) | Replies (MiB) | Result |
+|---|---|---|---|
+| chunk | 700 | [672, 704) | ok |
+| chunk | 0, 512 | [0, 32), [512, 544) | ok |
+| chunk, 2 runs | 0, 512, 256 | …, then [256, 288) | **FAIL** at 256 |
+| chunkup, 2 runs | 0, 512, 256 | …, then [256, 544) | ok |
+| chunkup | 512, 0 | [512, 544), then [0, 544) | ok |
+| chunk, 1000 MiB file | 995 | [992, 1000), 8 MiB, ends at EOF | ok |
+| chunk, 1000 MiB file | 990 | [960, 992) | ok |
+
+**Order rule, stated to fit every run so far.** A partial reply R is
+rejected for good if fileproviderd already holds a range H with H.start >
+R.start and H.end > R.end. In words: a reply may start below a held
+range only if it reaches past that range's end. A reply above everything
+held is always fine, and holes below the top are fine until something
+fills them. The earlier failures all fit: 512 → 0 `[0, 32)`, 0/512 then
+`[0, 96)`, and the stride reads from 0 after an evict.
+
+**Size rule, refined.** A reply must be at least 32 MiB, or end at EOF:
+the 8 MiB last chunk `[992, 1000)` was accepted (1 run). Whole-file
+replies remain fine.
+
+**For the chunk design:** forward reads fetch and report only the chunks
+they touch. A backward read, or a read into a hole, reports from its
+chunk to the end of the highest chunk held, fetching every missing chunk
+in between first (288 MiB for the 256 MiB read above). The reboot
+question (does fileproviderd forget its ranges?) wasn't tested:
+`make vm-restart` rebuilds the fixture, so the item doesn't survive.
