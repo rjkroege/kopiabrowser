@@ -1,11 +1,11 @@
 ---
 id: 181
 title: "A running VM's disk image in a r/w mount is re-read whole at every debounce snapshot"
-status: open
+status: done
 priority: medium
 type: enhancement
 created: 2026-11-15
-updated: 2026-11-27
+updated: 2026-11-28
 tags: [snapshot, debounce, upload, vm, writer]
 related: [180, 179, 072, 182, 074]
 ---
@@ -357,3 +357,27 @@ memory, so a writer restart releases them.
 Host Release ffec32b4 (build 3726), with 189, deployed with nothing
 mounted: notarization Accepted (DMG step failed on the known ambiguous
 Developer ID), ArchiveIntermediates count 0, pluginkit → dist/export.
+
+## Closed 2026-11-28: host Debian run on build 3726
+
+Debian run from "software" on host Release ffec32b4 (build 3726), the
+VM's QEMU process holding the `.qcow2` and `efi_vars.fd` open from
+04:45:25 to 04:58:01:
+
+    04:45:26  package modify (VM start, 51 ms)
+    04:58:00  package modify (shutdown, 148 ms)
+
+No snapshot of "software" during the run (on build 3718 the same run
+made 4). No package modifies between start and shutdown either: on
+3718 they came once a minute, each just after a commit, so the commits
+themselves seem to have caused fileproviderd to recheck the bundle. The
+qcow2 inode QEMU held matched the path throughout. A `README.md` edit in
+"making" (another slice of `/a`) committed normally at 04:54:23
+(aa540c1f), so only the held item waited. The release snapshot was due
+about 05:08:30; the user closed the issue before it, and the guest
+already showed a held 300 MB file committed 10 min 31 s after its write
+(da0dc510).
+
+Closed by the user. Follow-ups not filed: a held item renamed while held
+is out of snapshots until its hold ends; holds are in memory and a
+writer restart releases them.

@@ -1,11 +1,11 @@
 ---
 id: 189
 title: "A package modify that fails part-way leaves the package half-imported, and the next snapshot commits it"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-28
 tags: [package, writer, snapshot, data-integrity]
 related: [181, 182, 139, 074]
 ---
@@ -125,3 +125,10 @@ the new package (first upload) and the package's directories, re-created
 by the replace (second upload): the usual diff blind spots. Snapshot
 49baf901 has `TXT.rtf` = v2, `blob.bin` with the mount's SHA-1
 (570337d4c71b), and no staging directory.
+
+## Closed 2026-11-28
+
+Merged into main as 27b48d0d and deployed in host Release ffec32b4 (build
+3726) with 181 part 2. On the host's Debian run on 3726 both package
+modifies succeeded, and no snapshot ran while the package was held. Closed with
+181.
