@@ -393,6 +393,12 @@ func (f *fakeRepo) Materialize(_ context.Context, _ *store.Store, id, _ string) 
 	return fmt.Errorf("fakeRepo: Materialize(%q) not modeled", id)
 }
 
+// CreateSnapshotHolding ignores held: the fake has no overlay to hold
+// anything in. Holding is tested against the real repository (hold_test.go).
+func (f *fakeRepo) CreateSnapshotHolding(ctx context.Context, st *store.Store, source, trigger string, r *stats.Recorder, _ map[string]bool) (gokopiafp.SnapshotResult, error) {
+	return f.CreateSnapshot(ctx, st, source, trigger, r)
+}
+
 func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, trigger string, _ *stats.Recorder) (gokopiafp.SnapshotResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

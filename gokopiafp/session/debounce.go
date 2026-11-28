@@ -293,11 +293,23 @@ func (s *Session) doSnapshot(trigger string) {
 		return
 	}
 
+	// Large items still being written stay at their committed version
+	// (hold.go, prompts/181). If nothing else changed, there's nothing to
+	// commit yet; try again when the earliest hold expires.
+	held := s.heldItems(trigger)
+	if len(held) > 0 {
+		defer s.armHoldWake(held)
+
+		if s.onlyHeldModified(held) {
+			return
+		}
+	}
+
 	// Items whose Finder badge changes across this push: dirty now (→ spinner),
 	// clean when it completes (→ badge clears). Captured before the upload so the
 	// SAME items can be re-reported as clean afterwards, even though they've left
-	// the modified set by then.
-	affected := s.dirtyItemIDs()
+	// the modified set by then. A held item's badge doesn't change.
+	affected := s.dirtyItemIDsExcept(gokopiafp.HeldSubtree(s.st, held))
 
 	// Mark the push in flight so currently-dirty items report `uploading`
 	// (P2 spinner), and re-report them through the working-set change feed so
@@ -315,7 +327,7 @@ func (s *Session) doSnapshot(trigger string) {
 
 	conflict := s.detectConflict(ctx)
 
-	res, err := s.createSnapshotChecked(ctx, trigger)
+	res, err := s.createSnapshotChecked(ctx, trigger, held)
 	if err != nil {
 		s.rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
 		s.emit("snapshot.failed", map[string]any{"trigger": trigger, "error": err.Error()})

@@ -232,7 +232,7 @@ func (s *Session) releaseParked() {
 //
 // Any other failure, including a failed listing, is returned as is, so the
 // next commit tries again. The caller holds the actor slot.
-func (s *Session) createSnapshotChecked(ctx context.Context, trigger string) (gokopiafp.SnapshotResult, error) {
+func (s *Session) createSnapshotChecked(ctx context.Context, trigger string, held map[string]bool) (gokopiafp.SnapshotResult, error) {
 	if s.commitsBlocked() {
 		return gokopiafp.SnapshotResult{}, errors.Wrapf(ErrCommitsBlocked, "source %q", s.source)
 	}
@@ -255,7 +255,7 @@ func (s *Session) createSnapshotChecked(ctx context.Context, trigger string) (go
 
 	err := s.readRetryingMissingBlob(ctx, "snapshot", trigger, func() error {
 		var cerr error
-		res, cerr = s.repo.CreateSnapshot(ctx, s.st, s.source, trigger, s.rec)
+		res, cerr = s.repo.CreateSnapshotHolding(ctx, s.st, s.source, trigger, s.rec, held)
 
 		return cerr
 	})

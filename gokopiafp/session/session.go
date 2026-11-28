@@ -93,6 +93,7 @@ type repoBackend interface {
 	LatestSnapshot(ctx context.Context, source string) (gokopiafp.ManifestInfo, error)
 	Refresh(ctx context.Context) error
 	CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (gokopiafp.SnapshotResult, error)
+	CreateSnapshotHolding(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder, held map[string]bool) (gokopiafp.SnapshotResult, error)
 	Materialize(ctx context.Context, st *store.Store, id, destDir string) error
 	Close(ctx context.Context) error
 }
@@ -205,6 +206,10 @@ type Session struct {
 	muPackage sync.RWMutex
 
 	closeOnce sync.Once
+
+	// hold leaves large items still being written out of debounce
+	// snapshots (hold.go, prompts/181).
+	hold holdState
 
 	// inflight counts the requests running on the session (prompts/152).
 	// withSession and Read add under Manager.mu while the session is
@@ -464,10 +469,15 @@ func (s *Session) drainPendingPage(n int) (upd, del []string, left bool) {
 // tombstones (already gone from Finder). Captured before a push so the same
 // items can be re-reported as clean when it completes.
 func (s *Session) dirtyItemIDs() []string {
+	return s.dirtyItemIDsExcept(nil)
+}
+
+// dirtyItemIDsExcept is dirtyItemIDs without the IDs in except.
+func (s *Session) dirtyItemIDsExcept(except map[string]bool) []string {
 	var ids []string
 
 	for _, rec := range s.st.ModifiedRecords() {
-		if !rec.Tombstone {
+		if !rec.Tombstone && !except[rec.ID] {
 			ids = append(ids, rec.ID)
 		}
 	}
@@ -1256,7 +1266,17 @@ func (s *Session) closeNow(ctx context.Context) {
 	// (prompts/152).
 	s.waitInflight()
 
+	s.stopHoldWake()
+
 	if s.deb != nil {
+		// A held item (hold.go) must not stay only local: the shutdown
+		// flush holds nothing, but only runs for a burst the debouncer
+		// hasn't fired yet, and a debounce run that held everything left
+		// none.
+		if s.hasHolds() {
+			s.deb.schedule()
+		}
+
 		// flushAndClose snapshots any pending edits and waits for a running
 		// upload (Q7). Bound that wait: if it exceeds the grace, cancel the
 		// snapshot context so a wedged upload aborts and close() returns.

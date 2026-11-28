@@ -66,6 +66,15 @@ type overlay struct {
 	// capturedMeta pins each modified record's MetaGeneration (prompts/112),
 	// for CommitSnapshot to spot a metadata change made mid-upload.
 	capturedMeta map[string]uint64
+
+	// held are the items this snapshot leaves at their last committed
+	// version (prompts/181: a large file or package still being written),
+	// and excluded the modified records at or under them. A held item is
+	// left out of its parent's store listing without masking its name, so
+	// the parent's base listing supplies its committed entry, or nothing if
+	// it was never committed; its records don't mark anything dirty.
+	held     map[string]bool
+	excluded map[string]bool
 }
 
 // OverlayResult carries the live upload counters plus the frozen-content
@@ -97,7 +106,15 @@ func SweepStaging(st *store.Store) error {
 // local edit during the upload can't corrupt it. The returned counters are live
 // during the upload; the caller removes OverlayResult.StageDir afterwards.
 func BuildOverlay(rep repo.Repository, st *store.Store) (fs.Directory, *OverlayResult, error) {
+	return buildOverlay(rep, st, nil, nil)
+}
+
+// buildOverlay is BuildOverlay leaving the items in held (and the modified
+// records in excluded, HeldSubtree's answer for held) at their last
+// committed version.
+func buildOverlay(rep repo.Repository, st *store.Store, held, excluded map[string]bool) (fs.Directory, *OverlayResult, error) {
 	ov := newOverlay(rep, st)
+	ov.held, ov.excluded = held, excluded
 	stageBase := filepath.Join(stagingRoot(st), fmt.Sprintf("%d", time.Now().UnixNano()))
 
 	err := ov.markModified(func(rec store.Record) error {
@@ -164,6 +181,10 @@ func newOverlay(rep repo.Repository, st *store.Store) *overlay {
 // never a full store scan. visit, if set, is called for each modified record.
 func (ov *overlay) markModified(visit func(rec store.Record) error) error {
 	for _, rec := range ov.st.ModifiedRecords() {
+		if ov.excluded[rec.ID] {
+			continue // held at its committed version (prompts/181)
+		}
+
 		for pid := rec.ParentID; ; {
 			if ov.dirtyDirs[pid] {
 				break
@@ -191,6 +212,43 @@ func (ov *overlay) markModified(visit func(rec store.Record) error) error {
 	}
 
 	return nil
+}
+
+// HeldSubtree returns the IDs of the modified records that are, or lie
+// under, an item in held (tombstones by their placement), for
+// CreateSnapshotHolding to leave out of the upload and the commit.
+func HeldSubtree(st *store.Store, held map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	if len(held) == 0 {
+		return out
+	}
+
+	for _, rec := range st.ModifiedRecords() {
+		if held[rec.ID] {
+			out[rec.ID] = true
+			continue
+		}
+
+		for pid, depth := rec.ParentID, 0; pid != "" && depth <= store.MaxAncestorDepth; depth++ {
+			if held[pid] {
+				out[rec.ID] = true
+				break
+			}
+
+			if pid == store.RootID {
+				break
+			}
+
+			p, ok := st.Get(pid)
+			if !ok {
+				break
+			}
+
+			pid = p.ParentID
+		}
+	}
+
+	return out
 }
 
 // freezeLinkHook, if non-nil, runs in freezeContent just before the link, with
@@ -608,6 +666,13 @@ func (d *overlayDir) buildEntries(ctx context.Context) ([]fs.Entry, error) {
 
 	// store children (registered, dirty, created, renamed-in)
 	for _, rec := range d.ov.st.ChildrenOf(d.rec.ID) {
+		if d.ov.held[rec.ID] {
+			// Held at its last committed version (prompts/181): not
+			// overridden, so the base listing below supplies that entry, or
+			// nothing for an item never committed.
+			continue
+		}
+
 		if rec.ParkedFrom != "" {
 			// Parked under a temporary name until its own rename arrives
 			// (prompts/158, decision 23): not in snapshots. Its temporary

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"sort"
 	"sync"
 	"time"
 
@@ -62,6 +63,15 @@ func lockSourceCommit(source string) (unlock func()) {
 // flags clear, tombstones and delta content are released (prompts/design.md §7).
 // trigger is recorded in the statistics log (§9.1).
 func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder) (SnapshotResult, error) {
+	return r.CreateSnapshotHolding(ctx, st, source, trigger, rec, nil)
+}
+
+// CreateSnapshotHolding is CreateSnapshot leaving the items in held (item
+// IDs: files, or directories such as packages) at their last committed
+// version: the snapshot has the version the previous one had, or nothing
+// for an item never committed, and the items stay modified for a later
+// snapshot (prompts/181).
+func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder, held map[string]bool) (SnapshotResult, error) {
 	// Held for the whole commit: from reading the latest snapshot (inside
 	// the subpath branch below) through SaveSnapshot and the store commit.
 	defer lockSourceCommit(source)()
@@ -80,9 +90,19 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, errors.Wrapf(err, "parsing source %q", source)
 	}
 
+	excluded := HeldSubtree(st, held)
+
 	for _, rec := range st.ModifiedRecords() {
+		if excluded[rec.ID] {
+			continue
+		}
+
 		log.Printf("[snapshot] modified going into upload (trigger=%s): id=%q type=%q parent=%q name=%q dirty=%v tombstone=%v",
 			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
+	}
+
+	if len(held) > 0 {
+		log.Printf("[snapshot] held at their committed version (trigger=%s): items=%v, %d modified records", trigger, sortedIDs(held), len(excluded))
 	}
 
 	// Another client may have written since either handle last looked: a
@@ -102,7 +122,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		return SnapshotResult{}, errors.Wrap(rerr, "refreshing upload handle before commit")
 	}
 
-	root, ov, err := BuildOverlay(r.upload, st)
+	root, ov, err := buildOverlay(r.upload, st, held, excluded)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -228,7 +248,7 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		}
 	}
 
-	skipped, err := r.commitSnapshotToStore(ctx, st, man, storeRootJSON, ov.Captured, ov.CapturedMeta)
+	skipped, err := r.commitSnapshotToStore(ctx, st, man, storeRootJSON, ov.Captured, ov.CapturedMeta, excluded)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -263,6 +283,18 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 		Counters: *ov.Counters,
 		Expired:  expired,
 	}, nil
+}
+
+// sortedIDs is m's keys, sorted, for logs.
+func sortedIDs(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+
+	sort.Strings(out)
+
+	return out
 }
 
 // errNotInUploadedTree marks a modified item (or an ancestor directory) that
@@ -329,8 +361,17 @@ func logCommitSkip(st *store.Store, rec store.Record, reason string, siblings ma
 // or (prompts/091) that manifest's subpath subtree for a subpath-scoped one;
 // callers resolve this distinction (CreateSnapshot, above) since it depends
 // on st's "subpath" meta, which this function has no other reason to know.
-func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, rootJSON []byte, captured, capturedMeta map[string]uint64) (int, error) {
-	modified := st.ModifiedRecords() // O(delta); parent chains resolve via point lookups
+func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *snapshot.Manifest, rootJSON []byte, captured, capturedMeta map[string]uint64, excluded map[string]bool) (int, error) {
+	// O(delta); parent chains resolve via point lookups. Records held at
+	// their committed version (prompts/181) weren't uploaded: they stay
+	// modified, untouched, and so do their ancestors' Bases.
+	var modified []store.Record
+
+	for _, rec := range st.ModifiedRecords() {
+		if !excluded[rec.ID] {
+			modified = append(modified, rec)
+		}
+	}
 
 	dirCache := map[string]map[string]json.RawMessage{} // itemID -> child name -> DirEntry JSON
 
@@ -494,7 +535,7 @@ func (r *Repo) commitSnapshotToStore(ctx context.Context, st *store.Store, man *
 		updates[id] = j
 	}
 
-	if err := st.CommitSnapshot(updates, captured, capturedMeta, string(man.ID), man.StartTime.ToTime()); err != nil {
+	if err := st.CommitSnapshotKeeping(updates, captured, capturedMeta, string(man.ID), man.StartTime.ToTime(), excluded); err != nil {
 		return 0, err
 	}
 
