@@ -709,10 +709,9 @@ func (s *Session) opItemGet(ctx context.Context, args json.RawMessage) []byte {
 // cachePath is still returned, but with destPath it may already be gone.
 //
 // alignment (optional, prompts/149): fetchPartialContents' alignment. With
-// it, [offset, offset+length) is fileproviderd's minimal range as given: it
-// is rounded outward and clamped to the file (alignedRequest), and the
-// region returned is trimmed to the alignment (alignedRegion), so it can be
-// reported as the fetched range as is. Without it (fetchContents), the
+// it, [offset, offset+length) is fileproviderd's minimal range as given,
+// and the region returned is the range to report, exactly
+// (contentEnsurePartial, prompts/187). Without it (fetchContents), the
 // range is used as given and the region returned whole.
 func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []byte {
 	var a struct {
@@ -750,8 +749,7 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 	}
 
 	if a.Alignment > 0 {
-		start, end := alignedRequest(de.FileSize, a.Offset, a.Length, a.Alignment)
-		a.Offset, a.Length = start, end-start
+		return s.contentEnsurePartial(ctx, a.ItemID, rec.Base, de.ObjectID.String(), de.FileSize, a.Offset, a.Length, a.Alignment, a.DestPath)
 	}
 
 	var (
@@ -773,23 +771,51 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		return rerr
 	})
 	if err != nil {
-		if isContentGone(err) {
-			log.Printf("[%s] content.ensure: content gone from the repository: item=%s: %v", tag, a.ItemID, err)
-			return errResponse(CodeBackingGone, "content.ensure %q: %v", a.ItemID, err)
-		}
-
-		return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
+		return contentEnsureError(a.ItemID, err)
 	}
 
-	if a.Alignment > 0 {
-		region = alignedRegion(region, de.FileSize, a.Alignment)
+	// fetchContents: fileproviderd now holds the whole file, and the next
+	// partial reply after an evict must cover it (prompts/187).
+	if a.Offset == 0 && a.Length >= de.FileSize && a.DestPath != "" {
+		s.prefetch.MarkHeld(a.ItemID, de.ObjectID.String(), de.FileSize, prefetch.Region{Start: 0, End: de.FileSize})
+	}
 
-		// prompts/180: the cache keeps zero runs as holes, but a partial
-		// fetch must hand back real bytes for the range it reports.
-		if a.DestPath != "" {
-			if err := prefetch.FillHoles(a.DestPath, region.Start, region.End); err != nil {
-				return errResponse(CodeOpFailed, "content.ensure %q: %v", a.ItemID, err)
-			}
+	return okResponse(map[string]any{
+		"cachePath":   path,
+		"regionStart": region.Start,
+		"regionEnd":   region.End,
+	})
+}
+
+// contentEnsurePartial is content.ensure for fetchPartialContents
+// (prompts/187): [offset, offset+length) is fileproviderd's minimal range,
+// aligned outward here (alignedRequest, prompts/149). The region returned
+// is the range to report, exactly: prefetch.ReplyRange picks it from what
+// fileproviderd already holds, so that fileproviderd accepts it.
+func (s *Session) contentEnsurePartial(ctx context.Context, itemID string, base []byte, objectID string, size, offset, length, alignment int64, destPath string) []byte {
+	start, end := alignedRequest(size, offset, length, alignment)
+
+	var (
+		path   string
+		region prefetch.Region
+	)
+
+	err := s.readRetryingMissingBlob(ctx, "content.ensure", itemID, func() error {
+		var rerr error
+
+		path, region, rerr = s.prefetch.EnsurePartialInto(ctx, s.repo, base, itemID, objectID, size, start, end, alignment, destPath)
+
+		return rerr
+	})
+	if err != nil {
+		return contentEnsureError(itemID, err)
+	}
+
+	// prompts/180: the cache keeps zero runs as holes, but a partial
+	// fetch must hand back real bytes for the range it reports.
+	if destPath != "" {
+		if err := prefetch.FillHoles(destPath, region.Start, region.End); err != nil {
+			return errResponse(CodeOpFailed, "content.ensure %q: %v", itemID, err)
 		}
 	}
 
@@ -798,6 +824,15 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		"regionStart": region.Start,
 		"regionEnd":   region.End,
 	})
+}
+
+func contentEnsureError(itemID string, err error) []byte {
+	if isContentGone(err) {
+		log.Printf("[%s] content.ensure: content gone from the repository: item=%s: %v", tag, itemID, err)
+		return errResponse(CodeBackingGone, "content.ensure %q: %v", itemID, err)
+	}
+
+	return errResponse(CodeOpFailed, "content.ensure %q: %v", itemID, err)
 }
 
 // opDirEnumerate returns the merged listing of a directory: store children

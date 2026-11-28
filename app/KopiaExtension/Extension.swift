@@ -591,6 +591,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 return
             }
 
+            // prompts/187: one fetch of an item at a time, from content.ensure
+            // through the completion handler, so fileproviderd gets the
+            // item's replies in the order Go chose them. A reply computed
+            // against stale knowledge of what it holds can leave the file
+            // unreadable until a remount.
+            let itemLock = Self.itemLocks.acquire(DomainSession.storeID(itemIdentifier))
+            defer { Self.itemLocks.release(itemLock) }
+
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
@@ -682,6 +690,14 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 return
             }
 
+            // prompts/187: one fetch of an item at a time, from content.ensure
+            // through the completion handler, so fileproviderd gets the
+            // item's replies in the order Go chose them. A reply computed
+            // against stale knowledge of what it holds can leave the file
+            // unreadable until a remount.
+            let itemLock = Self.itemLocks.acquire(DomainSession.storeID(itemIdentifier))
+            defer { Self.itemLocks.release(itemLock) }
+
             do {
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
@@ -725,25 +741,23 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         return PartialFetch(url: try session.makeScratchFile(domain: self.domain),
                                             start: 0, length: 0, alignedStart: start, alignedEnd: end)
                     } else if ffi.dirty == true {
-                        // Dirty content: unchanged direct read from the delta area
-                        // (prompts/018-prefetch-cache.md scope — never cached).
+                        // Dirty content: a direct read from the delta area
+                        // (prompts/018-prefetch-cache.md scope — never cached),
+                        // of the whole file. fileproviderd rejects a partial
+                        // reply under 32 MiB for good (prompts/187), and the
+                        // prefetch cache's reply rule doesn't cover dirty items.
                         let url = try session.makeScratchFile(domain: self.domain)
-                        let fh = try FileHandle(forWritingTo: url)
-                        try fh.truncate(atOffset: UInt64(end))
-                        try fh.close()
-
-                        _ = try session.read(itemID: storeID, offset: start, length: length, into: url, progress: progress)
-                        return PartialFetch(url: url, start: start, length: length, alignedStart: start, alignedEnd: end)
+                        progress.totalUnitCount = max(ffi.size, 1)
+                        _ = try session.read(itemID: storeID, offset: 0, length: ffi.size, into: url, progress: progress)
+                        return PartialFetch(url: url, start: 0, length: ffi.size, alignedStart: start, alignedEnd: end)
                     } else {
-                        // Materialize (or reuse an already-materialized) region
-                        // covering the request and hand back a clone of it. The
-                        // completion handler reports the *whole* covering region,
-                        // not just [start,end) — deliberately larger when more is
-                        // already resident, per prompts/018-prefetch-cache.md: this is
-                        // what collapses a sequential reader's request count
-                        // instead of just answering each one a bit faster. Go
-                        // aligns the request and trims the region to the
-                        // alignment (prompts/149), so it is passed as given.
+                        // Materialize the range Go chose and hand back a clone.
+                        // Go aligns the request (prompts/149) and picks the range
+                        // to report from what fileproviderd already holds
+                        // (prefetch.ReplyRange, prompts/187): at least 32 MiB,
+                        // never below or inside a held range without covering
+                        // it. It is reported exactly as returned; any other
+                        // range can leave the file unreadable until a remount.
                         let (region, clone) = try session.ensureMaterialized(
                             itemID: storeID, offset: Int64(requestedRange.location), length: Int64(requestedRange.length),
                             alignment: align, domain: self.domain)
@@ -779,6 +793,9 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         return progress
     }
+
+    /// Per-item fetch serialization (prompts/187).
+    static let itemLocks = ItemLocks()
 
     // MARK: item construction
 
@@ -1798,5 +1815,50 @@ extension Extension {
             documentSize: item.documentSize??.int64Value,
             uploadingError: item.uploadingError??.localizedDescription,
             downloadingError: item.downloadingError??.localizedDescription)
+    }
+}
+
+/// One lock per item ID, created on first use and dropped when no one holds
+/// or waits for it (prompts/187: an item's fetches run one at a time).
+final class ItemLocks {
+    final class Handle {
+        let id: String
+        let lock = NSLock()
+        var users = 0
+
+        init(id: String) { self.id = id }
+    }
+
+    private let mu = NSLock()
+    private var handles: [String: Handle] = [:]
+
+    /// Blocks until the item's lock is free, and takes it.
+    func acquire(_ id: String) -> Handle {
+        mu.lock()
+        let h = handles[id] ?? Handle(id: id)
+        h.users += 1
+        handles[id] = h
+        mu.unlock()
+
+        h.lock.lock()
+        return h
+    }
+
+    func release(_ h: Handle) {
+        h.lock.unlock()
+
+        mu.lock()
+        h.users -= 1
+        if h.users == 0, handles[h.id] === h {
+            handles[h.id] = nil
+        }
+        mu.unlock()
+    }
+
+    /// Items with a holder or a waiter (tests).
+    var count: Int {
+        mu.lock()
+        defer { mu.unlock() }
+        return handles.count
     }
 }
