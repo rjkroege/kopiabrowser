@@ -25,6 +25,9 @@
 #                     no evict at all (prompts/187 Update 2026-11-28)
 #   0                 no partial reads: read the file whole (control)
 # PREREAD=tail reads the last 64 KB before the full read.
+# READSZ: bytes per sample read (default 65536). NOCACHE=1 sets F_NOCACHE on
+# the reader. NOFULL=1 skips the full read and passes when every sample read
+# succeeded (the prompts/187 reply-size runs).
 # make vm-partial-range runs the cases that fail before the fix.
 # SIZE_MB (prep): size of big.bin, default 1024.
 # KILL=1 kills the Provider after the evict, so the read goes to a fresh
@@ -112,7 +115,7 @@ swift $WORK/evict.swift $target"
 }
 
 run() {
-  local what=${1:-folder} since sum got
+  local what=${1:-folder} since sum got sample_out=
   guest "$T ls -l $FILE" >/dev/null || fail "$FILE missing; run prep"
   guest "mkdir -p $WORK"
   sum=$(guest "shasum -a 256 $GUEST_TESTREPO/source/$REL | cut -d' ' -f1")
@@ -133,13 +136,15 @@ run() {
   case ${SAMPLE:-stride} in at:*) at=${SAMPLE#at:} ;; esac
   local sample="$T /usr/bin/python3 -c '
 import os,sys
-fd=os.open(sys.argv[1],os.O_RDONLY); n=0
+fd=os.open(sys.argv[1],os.O_RDONLY); n=0; rsz=int(sys.argv[5])
+if sys.argv[6] == \"1\":
+    import fcntl; fcntl.fcntl(fd, 48, 1)  # F_NOCACHE
 offs=range(int(sys.argv[3]), os.fstat(fd).st_size, int(sys.argv[2]))
 if sys.argv[4] != \"-\": offs=[int(m) << 20 for m in sys.argv[4].split(\",\")]
 for off in offs:
-    try: n+=len(os.pread(fd, 65536, off)); print(\"read at\", off >> 20, \"MB\")
+    try: n+=len(os.pread(fd, rsz, off)); print(\"read at\", off >> 20, \"MB\")
     except OSError as e: print(\"read at\", off >> 20, \"MB:\", e)
-print(\"sampled\", n, \"bytes\")' $FILE $stride $first $at"
+print(\"sampled\", n, \"bytes\")' $FILE $stride $first $at ${READSZ:-65536} ${NOCACHE:-0}"
   if [ "$what" = race ]; then
     guest "$sample" & local pid=$!
     sleep 3
@@ -147,7 +152,7 @@ print(\"sampled\", n, \"bytes\")' $FILE $stride $first $at"
     wait $pid || echo "sampling failed"
   elif [ "${SAMPLE:-stride}" != 0 ]; then
     # stride: 64 KB at 32 MB strides (2026-11-25); head: the first 64 KB only.
-    guest "$sample"
+    sample_out=$(guest "$sample" 2>&1 || true); echo "$sample_out"
   else
     guest "$T cat $FILE >/dev/null && echo 'read whole'"
   fi
@@ -172,6 +177,17 @@ import os,sys
 fd=os.open(sys.argv[1],os.O_RDONLY); sz=os.fstat(fd).st_size
 try: print(\"preread tail:\", len(os.pread(fd, 65536, sz-65536)))
 except OSError as e: print(\"preread tail:\", e)' $FILE"
+  fi
+  if [ "${NOFULL:-0}" = 1 ]; then
+    # Judge by the sample reads alone (prompts/187 reply-shape runs).
+    echo "== log since $since =="
+    guest "/usr/bin/log show --info --style compact --start '$since' --predicate \
+      '(process == \"fileproviderd\" AND eventMessage CONTAINS \"VFSFileError\") OR eventMessage BEGINSWITH \"PROTO187\" OR eventMessage BEGINSWITH \"fetchPartialContents start\" OR (process == \"fileproviderd\" AND eventMessage CONTAINS \"to provide item\")' \
+      2>/dev/null | grep -v '^Timestamp' | cut -c1-400 | tail -20" || true
+    [ -n "$sample_out" ] && ! grep -q 'timed out\|Error' <<<"$sample_out" ||
+      fail "a sample read failed"
+    echo "PARTIAL-EVICT: PASS (samples only, SAMPLE=${SAMPLE:-stride} READSZ=${READSZ:-65536} NOCACHE=${NOCACHE:-0})"
+    return
   fi
   local t0=$SECONDS
   got=$(guest "$T shasum -a 256 $FILE 2>&1 | cut -d' ' -f1" || true)

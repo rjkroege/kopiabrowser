@@ -241,10 +241,66 @@ unreadable until a remount, and reading out of order is common.
 
 ### Open questions
 
-4. Why does an exact or 4 MiB-rounded reply fail on a fresh file, while
-   the cache's 64 MB window around the request works? It matters for
-   how small A's first reply can be.
+4. ~~Why does an exact or 4 MiB-rounded reply fail on a fresh file?~~
+   Answered below: fileproviderd needs a partial reply of at least 32 MiB.
 5. Is a span that grows in both directions enough in every case, or does
    fileproviderd also reject a reply that starts below its own range but
    covers it? The superset runs say it accepts that. Recheck with the
    real implementation.
+
+## Update 2026-11-28, later: a partial reply must be at least 32 MiB (open question 4)
+
+Same guest and build, prototype modes `pad:N` (reply from the aligned
+request start to N MiB past its end) and `low:N` (from N MiB below the
+request start to its end), added to `build/187-prototype-superset.patch`.
+`partial-evict-check.sh` gained `READSZ`, `NOCACHE=1` (F_NOCACHE on the
+reader) and `NOFULL=1` (judge by the sample reads only). Every row is the
+first read of a fresh 1 GB file at 700 MiB, so no earlier range exists:
+
+| Reply | Length | Result |
+|---|---|---|
+| region (today: the 64 MiB cache window) | 64 MiB | ok |
+| exact (64 KiB request), 2 runs | 64 KiB | FAIL |
+| exact, 4 KiB read (reply rounded to 16 KiB) | 16 KiB | FAIL |
+| exact, F_NOCACHE, 64 KiB and 4 KiB reads | 64 / 16 KiB | FAIL |
+| pad:8, pad:16, pad:24, pad:30, pad:31 | 8–31 MiB + 64 KiB | FAIL |
+| pad:32, 2 runs | 32 MiB + 64 KiB | ok |
+| low:16, low:31 | 16 / 31 MiB + 64 KiB | FAIL |
+| low:32 | 32 MiB + 64 KiB | ok |
+
+Every FAIL is the usual `cannotMaterialize`, after which the file is stuck.
+
+**What this shows:**
+- **It isn't kernel read-ahead.** fileproviderd's request and the file
+  coordinator's range were exactly the reader's read (`range: <734003200,
+  65536>`, or `4096` with the small read). F_NOCACHE changed nothing.
+  `low:32` ends at the request's end and passes, so covering past the
+  read isn't needed.
+- **It's the length, not the position.** A reply of 32 MiB or more is
+  accepted on either side of the request, and anything up to 31 MiB +
+  64 KiB is rejected. Today's head reply, `[0, 32 MiB)` (exactly 2^25),
+  is accepted, so the bar is 32 MiB, give or take that last MiB.
+- **It's fileproviderd's limit, not ours.** The Go cache has no 32 MiB
+  constant. Its window is 64 MiB centred on the request
+  (`prefetch.DefaultWindow`), so a reply is never under 32 MiB, even at
+  offset 0. That window is the only reason partial fetching works at all.
+- Not tested: a reply under 32 MiB that ends at EOF but doesn't start at 0.
+  Whole-file replies of small files (`[0, EOF]`) are fine.
+
+The header says nothing about this ("any properly aligned range that
+covers the requested range"; "either the requested range … or <0, file
+size>"). Literally following its "requested range" advice breaks every
+read.
+
+**Effect on the proposal:**
+- **A:** every partial reply must be at least 32 MiB or the whole file.
+  This includes the first reply and any reply that grows the span.
+  Today's window gives that only by accident, so the fix should enforce
+  it explicitly. Check that nothing shrinks the window below 64 MiB: the
+  byte cap of prompts/132, or a configured `Window`.
+- The two rules are separate. The order rule stands: in 512 → 0 the
+  rejected second reply was `[0, 32 MiB)`, which is accepted as a first
+  reply.
+- Worth reporting to Apple (Feedback Assistant). The undocumented
+  minimum, and the permanent stuck state after one rejected reply, both
+  look like fileproviderd bugs.
