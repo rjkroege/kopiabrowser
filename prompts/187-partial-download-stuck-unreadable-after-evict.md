@@ -565,3 +565,22 @@ pluginkit points at `dist/export`, and the Go archive's vcs.revision is
 **Still to watch on the host:** fileproviderd log lines with
 `cannotMaterialize` / `VFSFileError 33` on the KopiaBrowser domains.
 There should be none for files read after this deploy.
+
+## Update 2026-11-28: host check on build 3742, clean
+
+The user remounted (bins, debugexercise, vmimages). Read-only tests on
+`vmimages`:
+
+- **basilisk.zip (152 MiB):** 64 KiB reads at the end, then 80 MiB,
+  then 0 (the zip pattern). Replies: `[128, EOF)` (a short last chunk),
+  `[64, EOF)`, then `[0, EOF)`, so the file was marked whole (`0x40`).
+  `unzip -t`: no errors.
+- **chopin.tar.bz2 (5.6 GiB, stays partial):** reads at 5000, then 4900
+  MiB. Replies: `[4992, 5024)`, then `[4896, 5024)` (backward, ending at
+  the top of the held data). A read at 4950 needed no fetch. After
+  `evictUbiquitousItem` on the file, the read at 4950 got `[4896, 5024)`,
+  exactly the held run, from the cache in 28 ms. 4900 and 5000 were then
+  covered. Every block had the same SHA-1 before and after the evict.
+  About 128 MiB was downloaded.
+- fileproviderd: 0 `cannotMaterialize` / `VFSFileError` lines since the
+  deploy.
