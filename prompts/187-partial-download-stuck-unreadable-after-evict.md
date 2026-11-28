@@ -342,3 +342,58 @@ chunk to the end of the highest chunk held, fetching every missing chunk
 in between first (288 MiB for the 256 MiB read above). The reboot
 question (does fileproviderd forget its ranges?) wasn't tested:
 `make vm-restart` rebuilds the fixture, so the item doesn't survive.
+
+## Update 2026-11-28, chunks again: 32 MiB chunk replies fail when they touch held data
+
+Before implementing the chunk design, two more prototype modes were run
+(fresh 1 GB file each, samples only). `chunkrun` extends a chunk reply
+down over adjacent held ranges to the start of their run, and up to cover
+every held range that isn't strictly below it with a gap.
+
+| Mode | Reads (MiB) | Replies (MiB) | Result |
+|---|---|---|---|
+| chunk | 0, 64 | [0, 32), [64, 96) | ok |
+| chunk, 3 runs | 0, 32 | [0, 32), then [32, 64) | **FAIL** at 32 |
+| chunkrun, 2 runs | 0, 32 | [0, 32), then [0, 64) | **FAIL** at 32 |
+| chunkrun | 0, 32, 64, evict, read 32 | (stuck at 32 already) | FAIL |
+| chunkrun | 512, 0 | [512, 544), then [0, 544) | ok |
+| chunkrun | 0, 512, 544 | …, [512, 544), then [512, 576) | **FAIL** at 544 |
+| region (today), whole-file read, evict, read at 300 | — | post-evict [268, 332) | FAIL |
+
+The table counts the chunk-mode `at:0,32,64` runs from the
+inside-a-held-range check, which failed at 32 before their evict, as
+adjacency evidence.
+
+**The chunk design doesn't work as stated.** A forward read that needs
+the next adjacent chunk fails, whether the reply is just that chunk or
+also covers the held chunk below. The passing region-mode runs grow their
+reply from the same start by about **64 MiB** each time (`[0, 32)`, then
+`[0, 96)`, `[0, 160)`, …; head and stride runs). Growth by **32 MiB**
+(`[0, 32)` → `[0, 64)`, `[512, 544)` → `[512, 576)`) fails.
+
+**What every observed run fits, so far:**
+1. A first reply needs at least 32 MiB, or to end at EOF.
+2. A reply disjoint from and **above** everything held is accepted at
+   32 MiB (`[0, 32)` then `[64, 96)`; `[0, 32)` then `[512, 544)`).
+3. A reply **below** a held range is rejected unless it covers it
+   (`[0, 32)` after `[512, 544)` fails; `[0, 544)` passes).
+4. A reply that **touches or overlaps** held data fails when it adds
+   only 32 MiB, and passes when it adds about 64 MiB or more. Where the
+   threshold lies between 32 and 64 MiB is untested. Nor is it known
+   whether it's the new bytes or the reply's length past the held end
+   that counts.
+5. A reply **inside** a held range (after an evict) fails, at least when
+   it doesn't cover the whole held run (`[268, 332)` after the whole file
+   was held).
+
+**Consequences:**
+- The superset prototype (proposal A) is the shape most consistent with
+  this. Its replies always cover every held range and grow by today's
+  window. It had 0 `cannotMaterialize` in 4 failing shapes, but it was
+  only ever tested with today's 64 MiB growth.
+- Any design that must re-report held ranges needs their bytes in our
+  cache. That fails for a file larger than the cache's byte cap (2 GiB,
+  or 10% of free space). Today's code likely has the same exposure:
+  after the oversized entry is dropped, a fresh window lands inside or
+  next to fileproviderd's held range. Packages don't hit it, because they
+  are fetched whole (`materializePackage`), so big plain files only.

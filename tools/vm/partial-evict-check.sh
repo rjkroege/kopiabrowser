@@ -25,6 +25,8 @@
 #                     no evict at all (prompts/187 Update 2026-11-28)
 #   0                 no partial reads: read the file whole (control)
 # PREREAD=tail reads the last 64 KB before the full read.
+# POSTREAD=A,B,...: 64 KB reads at these MB offsets right after the evict
+#   (with NOFULL=1 the run is judged by them too).
 # READSZ: bytes per sample read (default 65536). NOCACHE=1 sets F_NOCACHE on
 # the reader. NOFULL=1 skips the full read and passes when every sample read
 # succeeded (the prompts/187 reply-size runs).
@@ -177,6 +179,16 @@ import os,sys
 fd=os.open(sys.argv[1],os.O_RDONLY); sz=os.fstat(fd).st_size
 try: print(\"preread tail:\", len(os.pread(fd, 65536, sz-65536)))
 except OSError as e: print(\"preread tail:\", e)' $FILE"
+  fi
+  if [ -n "${POSTREAD:-}" ]; then
+    # 64 KB reads at these MB offsets after the evict, before anything else.
+    sample_out=$(guest "$T /usr/bin/python3 -c '
+import os,sys
+fd=os.open(sys.argv[1],os.O_RDONLY)
+for m in sys.argv[2].split(\",\"):
+    try: os.pread(fd, 65536, int(m) << 20); print(\"postread at\", m, \"MB\")
+    except OSError as e: print(\"postread at\", m, \"MB:\", e)' $FILE $POSTREAD" 2>&1 || true)
+    echo "$sample_out"
   fi
   if [ "${NOFULL:-0}" = 1 ]; then
     # Judge by the sample reads alone (prompts/187 reply-shape runs).
