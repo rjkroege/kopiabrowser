@@ -486,9 +486,9 @@ final class ExtensionTests: XCTestCase {
 
             XCTAssertEqual(returned.ffi.version, current.version, "contentVersion must be the version of the bytes")
             XCTAssertEqual(returned.documentSize?.int64Value, Int64(v2.count))
-            XCTAssertEqual(resultRange, NSRange(location: 0, length: 4096))
-            XCTAssertGreaterThanOrEqual(bytes.count, 4096)
-            XCTAssertEqual(bytes.prefix(4096), v2.prefix(4096))
+            // A dirty item's partial fetch replies with the whole file (prompts/187).
+            XCTAssertEqual(resultRange, NSRange(location: 0, length: v2.count))
+            XCTAssertEqual(bytes, v2)
         }
     }
 
@@ -661,23 +661,47 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(clean.range, NSRange(location: 0, length: size))
         XCTAssertEqual(clean.flags, .knownSparseRanges)
 
-        // dirty: the reported range is exactly the aligned request
+        // dirty: always the whole file (prompts/187: fileproviderd rejects a
+        // partial reply under 32 MiB for good, and the prefetch cache's
+        // reply rule doesn't cover dirty items)
         try withDirtyFile(ext, content: Data(repeating: 0x33, count: 10000)) { item in
-            let head = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: NSRange(location: 0, length: 4096))
-            XCTAssertNil(head.error)
-            XCTAssertEqual(head.range, NSRange(location: 0, length: 4096))
-            XCTAssertEqual(head.flags, [])
-
-            let tail = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: NSRange(location: 8192, length: 100))
-            XCTAssertNil(tail.error)
-            XCTAssertEqual(tail.range, NSRange(location: 8192, length: 10000 - 8192))
-            XCTAssertEqual(tail.flags, [])
-
-            let all = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: NSRange(location: 0, length: 10000))
-            XCTAssertNil(all.error)
-            XCTAssertEqual(all.range, NSRange(location: 0, length: 10000))
-            XCTAssertEqual(all.flags, .knownSparseRanges)
+            for range in [NSRange(location: 0, length: 4096), NSRange(location: 8192, length: 100),
+                          NSRange(location: 0, length: 10000)] {
+                let got = fetchPartial(ext, item.itemIdentifier, version: dummyVersion, range: range)
+                XCTAssertNil(got.error)
+                XCTAssertEqual(got.range, NSRange(location: 0, length: 10000), "request \(range)")
+                XCTAssertEqual(got.flags, .knownSparseRanges, "request \(range)")
+                XCTAssertEqual(try Data(contentsOf: XCTUnwrap(got.url)), Data(repeating: 0x33, count: 10000))
+            }
         }
+    }
+
+    // prompts/187: an item's fetches run one at a time; locks for other
+    // items don't wait, and a lock goes away when no one holds it.
+    func testItemLocksSerializePerItem() throws {
+        let locks = ItemLocks()
+        let a = locks.acquire("a")
+        let b = locks.acquire("b") // another item: doesn't block
+        XCTAssertEqual(locks.count, 2)
+
+        let second = expectation(description: "second holder of a")
+        var order: [String] = []
+        let orderLock = NSLock()
+        DispatchQueue.global().async {
+            let h = locks.acquire("a")
+            orderLock.lock(); order.append("second"); orderLock.unlock()
+            locks.release(h)
+            second.fulfill()
+        }
+
+        Thread.sleep(forTimeInterval: 0.2)
+        orderLock.lock(); order.append("first"); orderLock.unlock()
+        locks.release(a)
+        wait(for: [second], timeout: 5)
+
+        XCTAssertEqual(order, ["first", "second"])
+        locks.release(b)
+        XCTAssertEqual(locks.count, 0)
     }
 
     // MARK: makeItem

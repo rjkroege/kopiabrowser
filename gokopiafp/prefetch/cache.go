@@ -69,9 +69,20 @@ type Options struct {
 	GrowReaders         int
 	MaxBytes            int64
 	FreeSpace           FreeSpaceFunc
+	// ReplyChunk and ReplyGrowth are ReplyRange's sizes (prompts/187).
+	// Zero means DefaultReplyChunk and DefaultReplyGrowth. Tests shrink them.
+	ReplyChunk  int64
+	ReplyGrowth int64
 }
 
-var bucketPrefetch = []byte("prefetch")
+var (
+	bucketPrefetch = []byte("prefetch")
+	// bucketHeld: per item, the ranges reported to fileproviderd by partial
+	// fetches (prompts/187). Separate from bucketPrefetch, which is the
+	// cache's own bytes: dropping those must never forget what
+	// fileproviderd holds.
+	bucketHeld = []byte("held")
+)
 
 // Reader is the minimal repository-read seam this package depends on —
 // satisfied by the session's repoBackend / *gokopiafp.Repo — so a growth
@@ -90,6 +101,25 @@ type FileOpener interface {
 type persistedEntry struct {
 	ObjectID string   `json:"objectID"`
 	Regions  []Region `json:"regions"`
+}
+
+// heldEntry is what fileproviderd holds of an item's content, as far as we
+// know: the merged union of every range reported for it (prompts/187).
+// ObjectID names the content it belongs to: a new ObjectID is a new
+// content version, which fileproviderd materializes into a new file.
+type heldEntry struct {
+	ObjectID string   `json:"objectID"`
+	Size     int64    `json:"size"`
+	Ranges   []Region `json:"ranges"`
+}
+
+// partial reports whether fileproviderd holds some but not all of the file.
+func (h *heldEntry) partial() bool {
+	if h == nil || len(h.Ranges) == 0 {
+		return false
+	}
+
+	return !(len(h.Ranges) == 1 && h.Ranges[0].Start == 0 && h.Ranges[0].End >= h.Size)
 }
 
 // entry is one item's prefetch state. lock serializes every Ensure call for
@@ -127,6 +157,9 @@ type Cache struct {
 	readers   int // GrowReaders
 	rec       *stats.Recorder
 
+	replyChunk  int64
+	replyGrowth int64
+
 	mu       sync.Mutex
 	entries  map[string]*entry
 	lru      *list.List
@@ -134,6 +167,9 @@ type Cache struct {
 	bytes    int64 // sum of entry.bytes
 	reserved int64 // bytes of growths in flight, not yet in bytes
 	byteCap  int64 // cap from the latest free-space reading
+	// held (prompts/187) outlives entries: an entry's bytes can be dropped
+	// while fileproviderd still holds ranges of the file.
+	held map[string]*heldEntry
 }
 
 // Open opens (creating if necessary) the cache in dir. window/maxFiles/
@@ -168,6 +204,14 @@ func OpenOptions(dir string, o Options, rec *stats.Recorder) (*Cache, error) {
 		o.FreeSpace = StatfsFree
 	}
 
+	if o.ReplyChunk <= 0 {
+		o.ReplyChunk = DefaultReplyChunk
+	}
+
+	if o.ReplyGrowth <= 0 {
+		o.ReplyGrowth = DefaultReplyGrowth
+	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, errors.Wrap(err, "creating prefetch dir")
 	}
@@ -178,18 +222,21 @@ func OpenOptions(dir string, o Options, rec *stats.Recorder) (*Cache, error) {
 	}
 
 	c := &Cache{
-		dir:       dir,
-		db:        db,
-		window:    o.Window,
-		maxFiles:  o.MaxFiles,
-		maxBytes:  o.MaxBytes,
-		freeSpace: o.FreeSpace,
-		growSem:   make(chan struct{}, o.MaxConcurrentGrowth),
-		readers:   o.GrowReaders,
-		rec:       rec,
-		entries:   map[string]*entry{},
-		lru:       list.New(),
-		lruElem:   map[string]*list.Element{},
+		dir:         dir,
+		db:          db,
+		window:      o.Window,
+		maxFiles:    o.MaxFiles,
+		maxBytes:    o.MaxBytes,
+		freeSpace:   o.FreeSpace,
+		growSem:     make(chan struct{}, o.MaxConcurrentGrowth),
+		readers:     o.GrowReaders,
+		rec:         rec,
+		replyChunk:  o.ReplyChunk,
+		replyGrowth: o.ReplyGrowth,
+		held:        map[string]*heldEntry{},
+		entries:     map[string]*entry{},
+		lru:         list.New(),
+		lruElem:     map[string]*list.Element{},
 	}
 
 	if err := c.load(); err != nil {
@@ -213,6 +260,23 @@ func OpenOptions(dir string, o Options, rec *stats.Recorder) (*Cache, error) {
 
 func (c *Cache) load() error {
 	return c.db.Update(func(tx *bolt.Tx) error {
+		hb, err := tx.CreateBucketIfNotExists(bucketHeld)
+		if err != nil {
+			return errors.Wrap(err, "creating held bucket")
+		}
+
+		if err := hb.ForEach(func(k, v []byte) error {
+			var h heldEntry
+			if json.Unmarshal(v, &h) == nil {
+				c.held[string(k)] = &h
+			}
+			// A corrupt row is skipped. Forgetting held ranges risks a
+			// rejected reply, but failing Open would lose the whole cache.
+			return nil
+		}); err != nil {
+			return err
+		}
+
 		b, err := tx.CreateBucketIfNotExists(bucketPrefetch)
 		if err != nil {
 			return errors.Wrap(err, "creating prefetch bucket")
@@ -311,12 +375,23 @@ func (c *Cache) trimLocked(keep string) {
 		next := el.Next()
 
 		id, _ := el.Value.(string)
-		if e := c.entries[id]; id != keep && e.busy == 0 {
+		if e := c.entries[id]; id != keep && e.busy == 0 && !c.pinnedLocked(id, e) {
 			c.dropLocked(id, "evict")
 		}
 
 		el = next
 	}
+}
+
+// pinnedLocked reports whether e's bytes must stay (prompts/187):
+// fileproviderd holds part of the file, so the next partial reply has to
+// cover those ranges again with real bytes. Dropping them would make a
+// sequential reader of a file bigger than the cap re-download its whole run
+// on every step. The caps skip a pinned entry; Evict still drops it.
+func (c *Cache) pinnedLocked(id string, e *entry) bool {
+	h := c.held[id]
+
+	return h != nil && h.ObjectID == e.objectID && h.partial()
 }
 
 func (c *Cache) overLocked() bool {
@@ -409,7 +484,7 @@ func (c *Cache) release(itemID string, e *entry, served bool) {
 	if served {
 		keep = ""
 
-		if e.busy == 0 && e.bytes > c.byteCap {
+		if e.busy == 0 && e.bytes > c.byteCap && !c.pinnedLocked(itemID, e) {
 			c.dropLocked(itemID, "evict-oversized")
 		}
 	}
@@ -500,19 +575,7 @@ func (c *Cache) ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 	e.lock.Lock()
 	defer e.lock.Unlock()
 
-	if e.objectID != objectID {
-		// Rebase advanced this item's content underneath us: never serve
-		// bytes read against the old ObjectID.
-		e.objectID = objectID
-		e.regions = nil
-
-		c.mu.Lock()
-		c.setBytesLocked(e, 0)
-		c.mu.Unlock()
-
-		os.Remove(c.pathForLocked(itemID)) //nolint:errcheck
-		c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "invalidate"})
-	}
+	c.invalidateStale(itemID, e, objectID)
 
 	end := offset + length
 
@@ -537,6 +600,126 @@ func (c *Cache) ensure(ctx context.Context, r Reader, deJSON []byte, itemID, obj
 	}
 
 	return c.pathForLocked(itemID), cov, nil
+}
+
+// invalidateStale drops e's bytes when the item's content moved on to
+// objectID (a rebase advanced it underneath us): never serve bytes read
+// against the old ObjectID. Caller holds e.lock.
+func (c *Cache) invalidateStale(itemID string, e *entry, objectID string) {
+	if e.objectID == objectID {
+		return
+	}
+
+	e.objectID = objectID
+	e.regions = nil
+
+	c.mu.Lock()
+	c.setBytesLocked(e, 0)
+	c.mu.Unlock()
+
+	os.Remove(c.pathForLocked(itemID)) //nolint:errcheck
+	c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "invalidate"})
+}
+
+// EnsurePartialInto backs fetchPartialContents (prompts/187). For the
+// aligned request [start, end) it picks the range to report with
+// ReplyRange, from what fileproviderd already holds of the item, makes the
+// cache cover that range, clones the cache file into destPath (if not
+// empty), and records the range as held. It returns the sparse file path
+// and the range to report, exactly: reporting anything else can leave the
+// file unreadable until a remount.
+//
+// The whole sequence runs under the item's lock, so two concurrent
+// fetches of one item get ranges computed one after the other. The caller
+// must hand them to fileproviderd in that order (the Swift side holds a
+// per-item lock across the call and its completion handler).
+func (c *Cache) EnsurePartialInto(ctx context.Context, r Reader, deJSON []byte, itemID, objectID string, fileSize, start, end, align int64, destPath string) (string, Region, error) {
+	e := c.getOrCreate(itemID, objectID)
+
+	served := false
+	defer func() { c.release(itemID, e, served) }() // runs after e.lock.Unlock
+
+	e.lock.Lock()
+	defer e.lock.Unlock()
+
+	c.invalidateStale(itemID, e, objectID)
+
+	c.mu.Lock()
+	h := c.held[itemID]
+	var held []Region
+	if h != nil && h.ObjectID == objectID && h.Size == fileSize {
+		held = append(held, h.Ranges...)
+	}
+	c.mu.Unlock()
+
+	rep := ReplyRange(held, fileSize, start, end, c.replyChunk, c.replyGrowth, max64(align, 1))
+
+	if _, ok := covering(e.regions, rep.Start, rep.End); !ok {
+		if _, err := c.grow(ctx, r, deJSON, itemID, e, fileSize, rep.Start, rep.End, destPath != ""); err != nil {
+			return "", Region{}, err
+		}
+	}
+
+	if destPath != "" {
+		if err := cloneFile(c.pathForLocked(itemID), destPath); err != nil {
+			return "", Region{}, err
+		}
+
+		served = true
+	}
+
+	// Recorded before the caller reports it: if the reply never reaches
+	// fileproviderd, held only claims more than fileproviderd has, which
+	// makes later replies bigger, never rejected.
+	c.markHeld(itemID, objectID, fileSize, held, rep)
+	c.rec.Record(stats.PrefetchEvent{Item: itemID, Op: "reply", RegionStart: rep.Start, RegionEnd: rep.End})
+
+	return c.pathForLocked(itemID), rep, nil
+}
+
+// MarkHeld records that fileproviderd now holds [r.Start, r.End) of the
+// item's content objectID: a whole-file fetchContents reports [0, size).
+func (c *Cache) MarkHeld(itemID, objectID string, fileSize int64, r Region) {
+	c.mu.Lock()
+	h := c.held[itemID]
+	var held []Region
+	if h != nil && h.ObjectID == objectID && h.Size == fileSize {
+		held = append(held, h.Ranges...)
+	}
+	c.mu.Unlock()
+
+	c.markHeld(itemID, objectID, fileSize, held, r)
+}
+
+// markHeld stores held ∪ r as the item's held ranges and persists them.
+func (c *Cache) markHeld(itemID, objectID string, fileSize int64, held []Region, r Region) {
+	h := &heldEntry{ObjectID: objectID, Size: fileSize, Ranges: mergeAdjacent(append(held, r))}
+
+	c.mu.Lock()
+	c.held[itemID] = h
+	c.mu.Unlock()
+
+	data, err := json.Marshal(h)
+	if err != nil {
+		return
+	}
+
+	c.db.Update(func(tx *bolt.Tx) error { //nolint:errcheck
+		return tx.Bucket(bucketHeld).Put([]byte(itemID), data)
+	})
+}
+
+// Held returns the ranges recorded as held for itemID's content objectID
+// (test/diagnostic helper).
+func (c *Cache) Held(itemID, objectID string) []Region {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if h := c.held[itemID]; h != nil && h.ObjectID == objectID {
+		return append([]Region(nil), h.Ranges...)
+	}
+
+	return nil
 }
 
 // grow fetches whatever [offset,end) needs, records the new regions and

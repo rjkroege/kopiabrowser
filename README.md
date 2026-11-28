@@ -109,6 +109,25 @@ mount first sees the directory, so after installing such an app, remount to
 pick it up. Details are in
 [prompts/182](prompts/182-package-read-forces-full-download.md).
 
+## Large files download in pieces of 32 MiB or more
+
+Reading part of a large file downloads at least 32 MiB around what was read.
+Reading further on downloads more as needed. Reading backwards, or into a gap
+between parts already downloaded, downloads everything from there up to the
+furthest part already downloaded. So a program that jumps around in a big file
+(a disk image, a zip archive read from its end) can end up downloading most of
+it. These are limits of macOS's file provider, not choices: a smaller or
+out-of-order piece makes macOS refuse the file for good. Details are in
+[prompts/187](prompts/187-partial-download-stuck-unreadable-after-evict.md).
+
+The pieces of a partly downloaded file also stay in KopiaBrowser's cache, even
+after **Remove Download**, and the cache's size limit doesn't apply to them.
+The limit applies again once the file has been downloaded in full. They go
+away when the file's content changes, or when you unmount the source.
+
+A file that became unreadable this way on an older build ("Operation timed
+out" on every read) stays unreadable until you unmount and remount its source.
+
 ## Permissions and ownership
 
 FileProvider carries only the owner's permission bits, and fileproviderd runs as
