@@ -552,3 +552,16 @@ result above.
 - **Reads far apart in a big file download what lies between** (README).
 - **Untested:** whether fileproviderd forgets its ranges after a reboot.
   If it does, the fix is only more conservative than needed.
+
+## Update 2026-11-28: merged and deployed to the host
+
+Merged into main as 7c5abc77 (not pushed). Host Release 7c5abc77 (build
+3742) deployed with nothing mounted. Notarization was Accepted and
+stapled. The DMG step failed on the known ambiguous Developer ID
+(harmless). ArchiveIntermediates records were unregistered (count 0),
+pluginkit points at `dist/export`, and the Go archive's vcs.revision is
+7c5abc77. The user remounts.
+
+**Still to watch on the host:** fileproviderd log lines with
+`cannotMaterialize` / `VFSFileError 33` on the KopiaBrowser domains.
+There should be none for files read after this deploy.
