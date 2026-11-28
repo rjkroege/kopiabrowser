@@ -1,8 +1,8 @@
 ---
 id: 187
 title: "A file sampled with fetchPartialContents, then evicted, stays unreadable: every read fails with ETIMEDOUT and fileproviderd never calls fetchContents"
-status: open
-priority: low
+status: closed
+priority: high
 type: bug
 created: 2026-11-26
 updated: 2026-11-28
@@ -584,3 +584,12 @@ The user remounted (bins, debugexercise, vmimages). Read-only tests on
   About 128 MiB was downloaded.
 - fileproviderd: 0 `cannotMaterialize` / `VFSFileError` lines since the
   deploy.
+
+## Closed 2026-11-28
+
+Closed by the user after the clean host check on build 3742. Fix: main
+7c5abc77 (`prefetch.ReplyRange`, held ranges in `prefetch.bbolt`, Swift
+per-item fetch lock, whole-file dirty replies). Replica test: `make
+vm-partial-range`. Follow-up, only if it matters in practice: the pinned
+pieces of a partly read big file use uncapped disk until the file is read
+whole, its content changes, or the source is unmounted.
