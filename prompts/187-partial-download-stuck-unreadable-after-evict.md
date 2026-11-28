@@ -5,7 +5,7 @@ status: open
 priority: low
 type: bug
 created: 2026-11-26
-updated: 2026-11-26
+updated: 2026-11-28
 tags: [fileprovider, partial-content, evict, download, materialize]
 related: [182, 179, 180]
 ---
@@ -117,3 +117,134 @@ what we return from the post-evict fetch (our info logs, captured live)
 with a passing run, since fileproviderd rejects it with EINVAL. Also
 whether an affected domain can be repaired by re-registering the item as
 a package (a fix that would also cover the 182 kind-kept case).
+
+## Update 2026-11-28 (guest): not about packages or evict; the trigger is a partial reply below an earlier one
+
+Branch `fix-187`, guest build 88003d7f (main 2dccd8e9 plus this branch's
+scripts). Replica test: `make vm-partial-range` (`tools/vm/partial-range-check.sh`).
+
+**The 2026-11-26 rule was wrong.** On this build the plain `t187` file
+failed too (2/2 before a guest reboot). Comparing all runs, pass or fail
+was decided by one thing: whether the prefetch cache's last
+fetchPartialContents reply happened to reach `[0, EOF)`. When it did, we
+set `.knownSparseRanges` and fileproviderd marked the file whole
+(`itemContentStatusChanged … partiallyMaterialized, watching`), so the
+evict was a plain evict. When the cache had a hole, the file was still
+partial, and the first read after the evict failed. "Package member",
+"first download" and "parent evict" only changed the cache timing.
+
+**No evict is needed.** Two 64 KB reads on a fresh 1 GB plain file are
+enough. Each run used a new file:
+
+| Reads (MB, in order) | Evict | Result |
+|---|---|---|
+| 0 only | the file | PASS (2/2) |
+| 992 only | the file | **FAIL** (2/2) |
+| 992 only | none | **FAIL** |
+| 512, 0 | none | **FAIL**: the read at 0 |
+| 700, 300 | none | **FAIL**: the read at 300 |
+| 300, 700, then whole | none | **FAIL** at the read from 0 |
+| 0, 512, then whole | none | **FAIL** at 32 MB (reply `[0, 96 MB)`) |
+| whole | the file | PASS |
+
+The signature is always the one from 2026-11-25: our reply succeeds,
+fileproviderd's `update-item(… diffs:dataless)` fails with `POSIX 22 /
+VFSFileError 33 cannotMaterialize`, and from then on every read of that
+file fails at once with ETIMEDOUT. A guest reboot or `make vm-fixture`
+clears it; killing the Provider doesn't.
+
+**Rule, as far as the runs show:** fileproviderd rejects, for good, a
+partial reply whose range starts below a range it already holds for the
+file. A disjoint range above is accepted. The stride sampling passes only
+while the cache keeps answering one growing region with a fixed start. An
+evict doesn't reset fileproviderd's record of the ranges: the stride
+failures were a read from 0 after evicting a file whose ranges began at
+738 MB or 939 MB.
+
+**This is broader than 187 as filed.** Any reader that touches a big file
+out of order can hit it. That covers zip readers (end of the file first),
+video files with the index at the end, and random access to disk images.
+The cache region is about 64 MB, so only files well above that are
+exposed. Not checked yet: whether the host's UTM disk images are exposed
+(181 ran with images that were probably fully downloaded).
+
+### Throwaway prototypes (not kept; patch in `build/187-prototype-superset.patch`)
+
+`faults.json` `"partialReply"` picked the reply shape, Debug only:
+
+- **exact** (report the aligned requested range, as the header's
+  "either the requested range … or <0, file size>" suggests): fails on
+  the first read of a fresh file. **round:1** and **round:4** (the
+  request rounded out to 1 or 4 MiB) fail the same way. Only the cache's
+  own region (a 64 MB window around the request) is accepted as a first
+  reply. Not understood. One guess is that the reply must cover the
+  kernel's page-in cluster, not just `minimalRange`. Open question 4.
+- **superset** (the first reply is the cache region; after that, the
+  region `content.ensure` returns over the union of everything reported
+  so far and the request): **0 `cannotMaterialize`** in all four
+  failing shapes. 700→300 and the tail read with a file evict PASS. 512→0
+  and stride+folder evict read every sample fine, but the full read then
+  crawled in 16 KB steps past 992 MiB until the harness's 120 s alarm.
+  That's a prototype artifact: it asked `content.ensure` for `[0, just
+  past the span)`.
+
+### Proposal (for review; nothing implemented)
+
+**A (recommended): one contiguous span per item, grown to cover each
+request.** In the clean path of fetchPartialContents, a request outside
+the item's materialized span extends the span to cover it, filling the
+gap. The reply is then always one range holding everything reported
+before, so it never starts below what fileproviderd has. Where:
+
+1. Go, `content.ensure` / the prefetch cache (`session/partialrange.go`,
+   the region records in `prefetch.bbolt`). For partial fetches, an item
+   has at most one region. A request disjoint from it grows the region
+   over the gap, the same way it grows forward today. The region
+   persists, so the span survives a Provider restart. That matters
+   because fileproviderd keeps its ranges across restarts and evicts.
+2. Keep the span as metadata even if the cache drops the bytes (disk
+   pressure, a new content version clears it). Otherwise a later request
+   below the old span would start a second region, and we'd be back to
+   the bug. A new contentVersion resets it, since fileproviderd then
+   starts a fresh file.
+3. Swift is unchanged apart from comments: it already reports the region
+   Go returns, and `.knownSparseRanges` once that region is `[0, EOF)`.
+
+Cost: reads at both ends of a big file download everything between. For
+random access to a disk image the span soon becomes the whole file. That
+is still much better than a file that can never be read again. The 180
+sparseness goal then holds only for forward or clustered readers.
+
+**B (simpler fallback): a request below the span gets the whole file**
+(reply `[0, EOF)` with `.knownSparseRanges`). Every passing run in which
+a reply reached `[0, EOF)` after earlier partial ranges supports it. It
+costs more than A, because the first backward read downloads everything.
+
+**C (last resort): drop `NSFileProviderPartialContentFetching`.** Every
+read then downloads the whole file. Only if A and B turn out to hit
+another rejected shape.
+
+Not part of the fix, but worth checking once it's in: whether an item
+already stuck can be repaired without a remount, e.g. by bumping its
+contentVersion (`faults.json` `staleVersion` already does that).
+
+**Verify:** `make vm-partial-range` all PASS (down, down-mid, tail-evict,
+stride, control) on the fix branch's build, with no `VFSFileError` lines.
+Plus Go unit tests for the single-region rule (disjoint request below and
+above the region; a restart reloads the span; a version change resets
+it), then the full runbook §10 list.
+
+**Also:** the README paragraph this branch added (under "Bundles download
+and evict whole") blames bundles. Rewrite or drop it with the fix.
+Proposed priority: **high**. It can make any large file permanently
+unreadable until a remount, and reading out of order is common.
+
+### Open questions
+
+4. Why does an exact or 4 MiB-rounded reply fail on a fresh file, while
+   the cache's 64 MB window around the request works? It matters for
+   how small A's first reply can be.
+5. Is a span that grows in both directions enough in every case, or does
+   fileproviderd also reject a reply that starts below its own range but
+   covers it? The superset runs say it accepts that. Recheck with the
+   real implementation.

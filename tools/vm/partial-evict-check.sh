@@ -4,17 +4,29 @@
 # evicted with its folder failed every read with ETIMEDOUT, and
 # fileproviderd logged cannotMaterialize on a content:partial item.
 #
-#   tools/vm/partial-evict-check.sh prep        put t187/big.bin (1 GB random) in the
+#   tools/vm/partial-evict-check.sh prep        put t187/big-<stamp>.bin (1 GB random) in the
 #                                               fixture source, snapshot it with the kopia
 #                                               CLI, wait for it in the KopiaTest mount
 #   tools/vm/partial-evict-check.sh run [WHAT]  sample it (64 KB at 32 MB strides), evict
 #                                               WHAT, then read it whole and compare
 #
 # WHAT: folder  evictUbiquitousItem on t187 (the 2026-11-25 case, default)
-#       file    evictUbiquitousItem on big.bin itself
+#       file    evictUbiquitousItem on the file itself
 #       race    evict t187 while the sampling is still running
 #       none    no evict (control: does the partial file read back?)
-# SAMPLE=0 skips the partial reads (control: a fully read file, evicted).
+# SAMPLE: the partial reads before the evict, 64 KB each.
+#   stride (default)  every 32 MB from 0 (the 2026-11-25 pattern). Passes only
+#                     when the cache's last reply happens to reach [0, EOF), so
+#                     fileproviderd marks the file whole (2026-11-28).
+#   head              offset 0 only (passes: no reply below an earlier one)
+#   skip0             every 32 MB from 32 MB
+#   tail1, tail4      the last 1 or 4 strides only
+#   at:A,B,...        at these MB offsets, in this order; at:512,0 fails with
+#                     no evict at all (prompts/187 Update 2026-11-28)
+#   0                 no partial reads: read the file whole (control)
+# PREREAD=tail reads the last 64 KB before the full read.
+# make vm-partial-range runs the cases that fail before the fix.
+# SIZE_MB (prep): size of big.bin, default 1024.
 # KILL=1 kills the Provider after the evict, so the read goes to a fresh
 # one (on 2026-11-25 the failing read was the first call of a cold start).
 #
@@ -28,14 +40,18 @@ icloud_guard
 
 SRC="test@kopiabrowser:$GUEST_TESTREPO/source"
 MNT='$HOME/Library/CloudStorage/KopiaBrowser-KopiaTest'
-# REL/EVDIR: test another file already in the mount instead of t187/big.bin
+# REL/EVDIR: test another file already in the mount instead of the prepped one
 # (e.g. a member of a package reported as a folder); its checksum comes
 # from the same path in the fixture source.
-REL=${REL:-t187/big.bin}
 DIR=${EVDIR:-t187}
+WORK="$GUEST_TESTREPO/t187work"
+# Each prep writes a new name (big-<stamp>.bin), so the file is a new item:
+# a reused path keeps the item, and fileproviderd downloads the new content
+# of an item it had materialized before, by itself (2026-11-28).
+REL=${REL:-$(guest "cat $WORK/rel 2>/dev/null" || true)}
+REL=${REL:-t187/big.bin}
 FILE="$MNT/$REL"
 STAGE="$GUEST_TESTREPO/source/$DIR"
-WORK="$GUEST_TESTREPO/t187work"
 T="perl -e 'alarm 120; exec @ARGV'"
 
 fail() { echo "PARTIAL-EVICT: FAIL: $*" >&2; exit 1; }
@@ -52,8 +68,14 @@ prep() {
   guest "$T ls $MNT/README.txt >/dev/null" || fail "KopiaTest isn't mounted; run make vm-fixture"
   guest "[ \$(df -g /System/Volumes/Data | awk 'NR==2 {print \$4}') -ge 4 ]" ||
     fail "under 4 GB free on the guest; run make vm-fixture"
+  # stamp tells this prep's snapshot from an earlier one in the mount: an
+  # older big.bin is still listed until the new snapshot arrives.
+  local stamp size=$((${SIZE_MB:-1024} << 20))
+  stamp=$(date +%s)$RANDOM
+  REL=$DIR/big-$stamp.bin
+  FILE="$MNT/$REL"
   guest "rm -rf $STAGE $WORK && mkdir -p $STAGE $WORK &&
-    head -c 1073741824 /dev/urandom >$STAGE/big.bin"
+    head -c $size /dev/urandom >$STAGE/big-$stamp.bin && echo $stamp >$STAGE/stamp && echo $REL >$WORK/rel"
   local before id=
   before=$(latest)
   tools/vm/vkopia.sh snapshot create "$GUEST_TESTREPO/source" --no-progress >/dev/null
@@ -67,10 +89,11 @@ prep() {
   [ -n "$id" ] || fail "no new snapshot within 300 s"
   echo "snapshot $id"
   for i in $(seq 60); do
-    guest "$T ls $MNT/$DIR 2>/dev/null | grep -qx big.bin" && { echo "mounted: $(flags)"; return; }
+    guest "[ \"\$($T cat $MNT/$DIR/stamp 2>/dev/null)\" = $stamp ] &&
+      [ \$(stat -f %z $FILE) = $size ]" && { echo "mounted: $(flags)"; return; }
     sleep 5
   done
-  fail "$DIR/big.bin didn't show up in the mount within 300 s"
+  fail "$REL didn't show up in the mount within 300 s"
 }
 
 evict() {
@@ -99,19 +122,31 @@ run() {
     evict "$FILE"; sleep 2
   fi
   echo "before: $(flags)"
+  local stride=$((32 << 20)) first=0
+  [ "${SAMPLE:-stride}" = head ] && stride=$((1 << 62))
+  [ "${SAMPLE:-stride}" = skip0 ] && first=$stride
+  # tail1 / tail4: the last 1 or 4 strides only, far from offset 0
+  [ "${SAMPLE:-stride}" = tail1 ] && first=$(( $(guest "stat -f %z $FILE") - stride ))
+  [ "${SAMPLE:-stride}" = tail4 ] && first=$(( $(guest "stat -f %z $FILE") - 4 * stride ))
+  # at:A,B,...: 64 KB reads at these MB offsets, in this order.
+  local at=-
+  case ${SAMPLE:-stride} in at:*) at=${SAMPLE#at:} ;; esac
   local sample="$T /usr/bin/python3 -c '
 import os,sys
 fd=os.open(sys.argv[1],os.O_RDONLY); n=0
-for off in range(0, 1<<30, 32<<20):
-    n+=len(os.pread(fd, 65536, off))
-print(\"sampled\", n, \"bytes\")' $FILE"
+offs=range(int(sys.argv[3]), os.fstat(fd).st_size, int(sys.argv[2]))
+if sys.argv[4] != \"-\": offs=[int(m) << 20 for m in sys.argv[4].split(\",\")]
+for off in offs:
+    try: n+=len(os.pread(fd, 65536, off)); print(\"read at\", off >> 20, \"MB\")
+    except OSError as e: print(\"read at\", off >> 20, \"MB:\", e)
+print(\"sampled\", n, \"bytes\")' $FILE $stride $first $at"
   if [ "$what" = race ]; then
     guest "$sample" & local pid=$!
     sleep 3
     evict "$MNT/$DIR"
     wait $pid || echo "sampling failed"
-  elif [ "${SAMPLE:-1}" = 1 ]; then
-    # The 2026-11-25 pattern: 64 KB at 32 MB strides.
+  elif [ "${SAMPLE:-stride}" != 0 ]; then
+    # stride: 64 KB at 32 MB strides (2026-11-25); head: the first 64 KB only.
     guest "$sample"
   else
     guest "$T cat $FILE >/dev/null && echo 'read whole'"
@@ -129,6 +164,15 @@ print(\"sampled\", n, \"bytes\")' $FILE"
     guest "pkill -KILL -x Provider && echo 'killed Provider'" || echo "no Provider to kill"
     sleep 2
   fi
+  if [ "${PREREAD:-}" = tail ]; then
+    # Read the last 64 KB first: a range that covers what the tail
+    # samplings materialized before the evict.
+    guest "$T /usr/bin/python3 -c '
+import os,sys
+fd=os.open(sys.argv[1],os.O_RDONLY); sz=os.fstat(fd).st_size
+try: print(\"preread tail:\", len(os.pread(fd, 65536, sz-65536)))
+except OSError as e: print(\"preread tail:\", e)' $FILE"
+  fi
   local t0=$SECONDS
   got=$(guest "$T shasum -a 256 $FILE 2>&1 | cut -d' ' -f1" || true)
   echo "full read: ${got:-<none>} in $((SECONDS - t0)) s"
@@ -140,7 +184,7 @@ print(\"sampled\", n, \"bytes\")' $FILE"
     2>/dev/null | grep -v '^Timestamp' | grep -v -E \"itemPropagationStatusChanged|reconciliation update\" | cut -c1-300 | tail -40" || true
 
   [ "$got" = "$sum" ] || fail "the full read after $what didn't return the file (want $sum)"
-  echo "PARTIAL-EVICT: PASS ($what, SAMPLE=${SAMPLE:-1}, KILL=${KILL:-0})"
+  echo "PARTIAL-EVICT: PASS ($what, SAMPLE=${SAMPLE:-stride}, KILL=${KILL:-0})"
 }
 
 case ${1:-} in

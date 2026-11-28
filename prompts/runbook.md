@@ -1955,6 +1955,7 @@ make vm-kopia ARGS='maintenance run --full --safety=none'
 make vm-run CMD='"ls ~/Library/CloudStorage/KopiaBrowser-KopiaTest"'
 
 make vm-feedloss-check   # prompts/162: forced Provider deaths fire the W2/W3 detectors; ARGS='quiet w2 w3'
+make vm-partial-range    # prompts/187: out-of-order partial reads leave a 1 GB file unreadable; ARGS='down tail-evict ...'
 make vm-restart          # in-place reboot; deployed app kept, fixture rebuilt
 make vm-fixture          # fresh repo + re-attached KopiaTest domain
 ```
