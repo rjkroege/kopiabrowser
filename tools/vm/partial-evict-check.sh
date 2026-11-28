@@ -27,6 +27,7 @@
 # PREREAD=tail reads the last 64 KB before the full read.
 # POSTREAD=A,B,...: 64 KB reads at these MB offsets right after the evict
 #   (with NOFULL=1 the run is judged by them too).
+# POSTFAULTS='{...}': Debug only; written to faults.json just before POSTREAD.
 # READSZ: bytes per sample read (default 65536). NOCACHE=1 sets F_NOCACHE on
 # the reader. NOFULL=1 skips the full read and passes when every sample read
 # succeeded (the prompts/187 reply-size runs).
@@ -179,6 +180,10 @@ import os,sys
 fd=os.open(sys.argv[1],os.O_RDONLY); sz=os.fstat(fd).st_size
 try: print(\"preread tail:\", len(os.pread(fd, 65536, sz-65536)))
 except OSError as e: print(\"preread tail:\", e)' $FILE"
+  fi
+  if [ -n "${POSTFAULTS:-}" ]; then
+    # Debug builds: switch faults.json before the post-evict reads.
+    guest "printf '%s' '$POSTFAULTS' >\$HOME/Library/Group\\ Containers/L3UL39T9CD.org.liqui.kopiabrowser/faults.json"
   fi
   if [ -n "${POSTREAD:-}" ]; then
     # 64 KB reads at these MB offsets after the evict, before anything else.

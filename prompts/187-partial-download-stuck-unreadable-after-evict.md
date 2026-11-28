@@ -397,3 +397,95 @@ reply from the same start by about **64 MiB** each time (`[0, 32)`, then
   after the oversized entry is dropped, a fresh window lands inside or
   next to fileproviderd's held range. Packages don't hit it, because they
   are fetched whole (`materializePackage`), so big plain files only.
+
+## Update 2026-11-28, growth threshold, and the chosen fix
+
+Prototype mode `grow:N` (built on `chunkrun`): when the reply touches held
+data, it reaches N MiB past the end of the held run. `POSTFAULTS` switches
+the mode before the post-evict read. Fresh 1 GB file each:
+
+| Mode | Reads (MiB) | 2nd reply (MiB) | Past held end / past request | Result |
+|---|---|---|---|---|
+| grow:32 | 0, 32 | [0, 64) | 32 / 32 | FAIL |
+| grow:40 | 0, 32 | [0, 72) | 40 / 40 | FAIL |
+| grow:48 | 0, 32 | [0, 80) | 48 / 48 | FAIL |
+| grow:56 | 0, 32 | [0, 88) | 56 / 56 | FAIL |
+| grow:64 | 0, 32 | [0, 96) | 64 / 64 | ok |
+| grow:64, 2 runs | 0, 40 | [0, 96) | 64 / 56 | ok |
+| grow:80 | 0, 40 | [0, 112) | 80 / 72 | ok |
+| grow:64, then evict, read 32 as grow:0 | 0, 32, evict, 32 | 3rd: [0, 96) (exactly the held run) | 0 new | ok |
+| grow:64, then evict, read 32 | 0, 32, evict, 32 | 3rd: [0, 160) | 64 new | ok |
+
+(The first grow run was invalid: a missing clamp sent the cache's whole
+region every time. Only its post-evict rows, whose logged replies are
+what was sent, are counted.)
+
+**Rule 4, measured:** a reply that touches held data must reach at least
+**64 MiB past the end of the held range it touches** (56 fails, 64
+passes). It's the held end that counts, not the request: a read at 40
+with reply `[0, 96)` passes. After an evict, a reply that covers the held
+run exactly passes too, so the 64 MiB applies only while fileproviderd
+still has the bytes. The fix always adds the 64 MiB, which satisfies both
+cases.
+
+### Chosen fix
+
+fileproviderd accepts a partial reply R (as far as every run shows) when:
+1. R is at least 32 MiB long, or ends at EOF. The whole file is always fine.
+2. Every range H it holds is either strictly below R with a gap, or
+   covered by R.
+3. If R touches or covers held data, R reaches at least 64 MiB past the
+   end of the highest held range it covers, or ends at EOF.
+
+One rejected reply leaves the file unreadable until a remount, so every
+reply is computed by one function from what fileproviderd holds:
+
+```
+C = 32 MiB, G = 64 MiB
+replyRange(held, size, [s, e)):            // [s, e) aligned request
+  if size <= C: return [0, size)
+  R = [alignDown(s, C), min(alignUp(e, C), size))
+  repeat until no change:
+    for H in held with H.end >= R.start and H not inside R:
+      R = [min(R.start, H.start), max(R.end, H.end)]
+  if any H in held has H.end >= R.start:   // R touches or covers held data
+    R.end = min(size, max(R.end, top + G)) // top: highest held end in R
+  return R
+```
+
+- **held** is what we have reported for the item: the merged union of
+  every reply. It is persisted in `prefetch.bbolt` (its own bucket) with
+  the item's ObjectID, and reset only when the ObjectID changes.
+  It's kept when the cache drops the item's bytes, and on Evict
+  (EvictHierarchy). fileproviderd keeps its ranges across an evict, and
+  we're never told about one. A whole-file fetchContents sets it to
+  `[0, size)`.
+- **Bytes.** Go grows the cache to cover R before cloning, so the reply
+  holds real bytes. FillHoles still fills the clone's holes in R
+  (prompts/180).
+- **Byte cap.** A sequential reader's reply re-covers its run from the
+  start, so the run's bytes must stay in the cache. An item whose held
+  ranges aren't the whole file is exempt from LRU and byte-cap eviction
+  (prompts/132) and from the oversized drop. Otherwise a file bigger than
+  the cap would re-download its whole run on every step. Its bytes still
+  count toward the cap, so other items go first. The cost is disk for a
+  big file that is read partly and then left. fileproviderd's copy is an
+  APFS clone of ours, so the two mostly share blocks while both exist.
+- **Ordering.** Swift's fetch queue is concurrent. Go computes and
+  records R under the item's cache lock, and Swift holds a per-item lock
+  from the content.ensure call until the completion handler returns. So
+  fileproviderd gets an item's replies in the order they were computed.
+- **Dirty items.** A partial fetch of a dirty item replies with the whole
+  file (`[0, size)`). Today it replies with the exact range, which
+  breaks rule 1.
+- **Cost.** Forward reads stay sparse: a seek above everything held
+  fetches one 32 MiB chunk. A backward read, or a read into a hole,
+  downloads from there to 64 MiB past the top of what's held. For random
+  access to a disk image, that soon becomes the whole file.
+
+**Tests:** Go table tests from the guest runs above. A property test
+checks random request sequences against a model of rules 1–3: every
+reply must be accepted, cover the request, and be aligned. Cache tests
+cover persistence, the ObjectID reset, survival of Evict and cap
+eviction, and the cap exemption. Live: `make vm-partial-range` all PASS,
+with no VFSFileError, then the full runbook §10 list.
