@@ -489,3 +489,59 @@ reply must be accepted, cover the request, and be aligned. Cache tests
 cover persistence, the ObjectID reset, survival of Evict and cap
 eviction, and the cap exemption. Live: `make vm-partial-range` all PASS,
 with no VFSFileError, then the full runbook §10 list.
+
+## Update 2026-11-28, implemented on fix-187 (67294c69, 7786eaef)
+
+**Rule 3, corrected while writing the model test.** Two guest results
+contradicted "always 64 MiB past the held end": `[0, 544)` over a held
+`[512, 544)`, and `[256, 544)` over `[0, 32)` + `[512, 544)`. Both were
+accepted, and both end exactly at the top of the held data. So the 64 MiB
+applies only when a reply extends **past** the held data. Ending exactly
+at it is fine, and 32–56 MiB past it fails. `ReplyRange` therefore stops
+a backward read, or a read into a hole, at the top of what's held (the
+tested shape), and adds 64 MiB only to a reply that already reaches past
+it. The test `TestReplyModelMatchesGuest` pins the model to every guest
+result above.
+
+**What changed:**
+- `prefetch/reply.go`: `ReplyRange` (the rule) and `replyAccepted` (a
+  model of what fileproviderd accepts, for tests).
+- `prefetch/cache.go`:
+  - `EnsurePartialInto` decides the reply, grows the cache over it, clones
+    it, and records it as held, all under the item's lock.
+  - `MarkHeld` records a whole-file fetchContents.
+  - Held ranges live in their own `held` bucket and outlive the cache's
+    bytes, Evict and a reopen. A new ObjectID resets them.
+  - A partly held item is exempt from the file-count and byte caps and
+    from the oversized drop (`pinnedLocked`).
+- `session/ops.go`: content.ensure with an alignment goes through
+  `contentEnsurePartial`. Without one (fetchContents), the whole file is
+  marked held. The unused `alignedRegion` trim is gone.
+- `Extension.swift`:
+  - `ItemLocks` serializes an item's fetches from content.ensure through
+    the completion handler.
+  - A dirty item's partial fetch replies with the whole file.
+- `README.md`: the bundle paragraph is replaced by "Large files download
+  in pieces of 32 MiB or more".
+
+**Verified:**
+- `make test`, and `go test -race ./prefetch`, pass.
+- `make vm-partial-range` on guest build 67294c69: all 7 cases PASS
+  (down, down-mid, tail-evict, forward, hole, stride, control), with 0
+  VFSFileError lines. Before the fix, down, down-mid, tail-evict and
+  stride failed every time, and forward and hole failed with 32 MiB chunk
+  replies (prototype).
+- A full 1 GB read after the samples took 11–23 s, against 9 s for the
+  control. A reply that has to cover earlier samples downloads up to them
+  in one go.
+
+**Known costs, accepted for now:**
+- **A partly read big file keeps its cached pieces** until it is
+  downloaded in full, its content changes, the EvictHierarchy action
+  drops it, or the domain is removed. Finder's Remove Download doesn't
+  tell us. That is disk, uncapped, per partly read file. Follow-up if it
+  matters in practice: unpin after a long idle period, accepting a
+  re-download of the run on the next read.
+- **Reads far apart in a big file download what lies between** (README).
+- **Untested:** whether fileproviderd forgets its ranges after a reboot.
+  If it does, the fix is only more conservative than needed.
