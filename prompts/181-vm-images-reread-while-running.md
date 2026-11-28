@@ -319,3 +319,41 @@ modify for 10 minutes; it is exempt from the 5-minute max latency, and
 everything else in the batch commits on the normal schedule. For this
 run that would have been one snapshot, about 10 minutes after the
 shutdown.
+
+## Update 2026-11-28: part 2 done, merged, deployed with 189
+
+Branch fix-181-hold (936200f7), merged into main as ffec32b4. Design as
+in the Update above: a debounce snapshot holds a file of 200 MB or more,
+or a package whose files total that, while it was written less than
+10 minutes ago (`session/hold.go`). The overlay leaves a held item out
+of its parent's store listing without masking its name (the base listing
+supplies its committed entry, or nothing). The commit leaves held records
+modified and doesn't mark tombstones under them captured
+(`CommitSnapshotKeeping`). A debounce run with only held changes makes no
+snapshot, and a timer reschedules the debouncer when the earliest hold
+expires. Snapshot Now and the shutdown flush hold nothing; close
+reschedules the debouncer when a hold is pending, so the flush runs.
+
+Tests (`session/hold_test.go`, real fixture repo, 1 MB threshold, a test
+clock): a new large file held while a small one commits; a committed
+large file held at its old object, the hold restarted by another write,
+no snapshot while only it is modified; a package held at its old tree
+with its deletion's tombstone still pending; Snapshot Now and small files
+not held; close commits a held item. Mutation checks: never holding,
+marking held tombstones captured, and no reschedule at close each fail a
+test (the last two only after tightening the tests: the first close test
+called doSnapshot directly, and ignored waitForEvent's result).
+
+Gate PASS on 936200f7 (`go test -race -timeout 30m ./...` 14 min,
+`make test`, Swift, ui-smoke, package-roundtrip, e2e, fixture). Live on
+the guest: a 300 MB file and a small one written through the mount; the
+debounce snapshot a3c2fc67 has `small181.txt` and not `big181.bin`
+(`held at their committed version: items=[i9]`, `next try in 9m31s`).
+
+Known limits: a held item renamed while held is absent from snapshots
+until its hold ends (its old placement is tombstoned); holds are in
+memory, so a writer restart releases them.
+
+Host Release ffec32b4 (build 3726), with 189, deployed with nothing
+mounted: notarization Accepted (DMG step failed on the known ambiguous
+Developer ID), ArchiveIntermediates count 0, pluginkit → dist/export.
