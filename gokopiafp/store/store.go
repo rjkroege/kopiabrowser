@@ -2574,6 +2574,13 @@ func (s *Store) Forget(itemID string) error {
 // manifestID's own StartTime, persisted alongside it — see
 // metaBaseManifestTime.
 func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured, capturedMeta map[string]uint64, manifestID string, manifestTime time.Time) error {
+	return s.CommitSnapshotKeeping(updates, captured, capturedMeta, manifestID, manifestTime, nil)
+}
+
+// CommitSnapshotKeeping is CommitSnapshot leaving the records in keep
+// modified: they weren't in the upload (prompts/181, held at their committed
+// version), so a tombstone among them isn't captured by manifestID either.
+func (s *Store) CommitSnapshotKeeping(updates map[string]json.RawMessage, captured, capturedMeta map[string]uint64, manifestID string, manifestTime time.Time, keep map[string]bool) error {
 	s.mu.Lock()
 
 	var released []string // delta basenames to unlink after the lock is dropped
@@ -2653,6 +2660,10 @@ func (s *Store) CommitSnapshot(updates map[string]json.RawMessage, captured, cap
 	// TombstoneManifest is set, so this doesn't leave DirtyCount permanently
 	// nonzero.
 	for _, id := range sortedKeys(s.modified) {
+		if keep[id] {
+			continue
+		}
+
 		rec, ok := s.getLocked(id)
 		if !ok {
 			continue

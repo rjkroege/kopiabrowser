@@ -630,7 +630,7 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 
 	affected := s.dirtyItemIDs()
 
-	res, err := s.createSnapshotChecked(ctx, a.Trigger)
+	res, err := s.createSnapshotChecked(ctx, a.Trigger, nil)
 	if errors.Is(err, ErrCommitsBlocked) || errors.Is(err, ErrSubpathGone) {
 		return errResponse(CodeBackingGone, "creating snapshot: %v", err)
 	}
@@ -1310,6 +1310,10 @@ func (s *Session) opItemCreate(ctx context.Context, args json.RawMessage) []byte
 
 	log.Printf("[%s] item.create: id=%q parent=%q name=%q type=%q xattrs=%d", tag, id, a.ParentID, a.Name, a.Type, len(a.Xattrs))
 
+	if a.ContentPath != "" {
+		s.noteWrite(id) // a file or package with contents (hold.go)
+	}
+
 	outcome = "new"
 
 	s.deb.schedule()
@@ -1571,6 +1575,7 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		}
 
 		log.Printf("[%s] item.modify package ok: id=%q", tag, a.ItemID)
+		s.noteWrite(a.ItemID)
 	} else if a.ContentPath != "" {
 		if a.ModTime.IsZero() {
 			a.ModTime = time.Now()
@@ -1601,6 +1606,7 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 		}
 
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
+		s.noteWrite(a.ItemID)
 	} else if !a.ModTime.IsZero() {
 		// A date alone (`touch -t`: .contentModificationDate without
 		// .contents, fields=192) is stored on its own; answered as stored
