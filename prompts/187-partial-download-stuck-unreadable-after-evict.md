@@ -531,6 +531,13 @@ result above.
   VFSFileError lines. Before the fix, down, down-mid, tail-evict and
   stride failed every time, and forward and hole failed with 32 MiB chunk
   replies (prototype).
+- Runbook §10 gate on guest build 67294c69 (later commits change only
+  tests and docs): `make vm-test-swift ARGS=--fixture` (ext 225, 1 skipped;
+  app 104; 0 failures), `vm-ui-smoke`, `vm-package-roundtrip` and
+  `vm-e2e` (accept, write-accept) all PASS. One Swift test
+  (`…EditedMidFetch`) expected the old exact dirty range, and was updated
+  to the whole-file reply. actionaudit: not run, because nothing in the
+  write, snapshot or rebase path changed. content.ensure is read-only.
 - A full 1 GB read after the samples took 11–23 s, against 9 s for the
   control. A reply that has to cover earlier samples downloads up to them
   in one go.

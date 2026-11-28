@@ -486,9 +486,9 @@ final class ExtensionTests: XCTestCase {
 
             XCTAssertEqual(returned.ffi.version, current.version, "contentVersion must be the version of the bytes")
             XCTAssertEqual(returned.documentSize?.int64Value, Int64(v2.count))
-            XCTAssertEqual(resultRange, NSRange(location: 0, length: 4096))
-            XCTAssertGreaterThanOrEqual(bytes.count, 4096)
-            XCTAssertEqual(bytes.prefix(4096), v2.prefix(4096))
+            // A dirty item's partial fetch replies with the whole file (prompts/187).
+            XCTAssertEqual(resultRange, NSRange(location: 0, length: v2.count))
+            XCTAssertEqual(bytes, v2)
         }
     }
 
