@@ -5,10 +5,106 @@ status: open
 priority: medium
 type: bug
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-29
 tags: [writer, xpc, events, observability, backing, picker, 156, 075]
 related: [183, 156, 075, 124, 160]
 ---
+
+## Restart notes (2026-11-29)
+
+**State.** Nothing started on 188, and there is no branch. main is at
+e91101c0 (187 closed), not pushed. The host runs Release 7c5abc77 (build
+3742) with bins, debugexercise and vmimages mounted. The guest runs
+67294c69 (fix-187; same code as main), fixture fresh, healthy. Start with
+`git checkout -b fix-188 main`, then `make vm-deploy && make vm-health`.
+
+**Read first:** this whole file, including any Update sections at the
+bottom; prompts/075 (backing states and the picker's flags); 156 (a
+session outlives its Provider); 160 (`pendingChanges` on the adopt);
+runbook §10 (the merge gate).
+
+**Decide before coding.** The fix options below are still "to decide".
+The recommendation is 1 + 4. Ask the user. Don't start on 2 or 3
+without their say.
+
+**Code, checked against main on 2026-11-29:**
+- **The writer drops events.** `app/Writer/main.swift`:
+  - `Peers.deliver` (~line 86) sends an event with a handle only to the
+    handle's owner. `Peers.detached` (~66) and `Peers.remove` (~56) clear
+    the owner.
+  - `wlog` (line 29) is the writer's unified-log Logger, and it stays on
+    in Release. Only the Go log is turned off there:
+    `KopiaFFI.setLoggingEnabled(false)`, line 39, under `#if !DEBUG`.
+- **The Provider acts on events.** `Extension.handleGoEvent`
+  (`app/KopiaExtension/Extension.swift`, ~288).
+  - `source.missing` and `source.restored` set or clear
+    `Shared.setSubpathMissing` only when `what == "subpath"`.
+  - `source.restored` with any other `what` clears
+    `Shared.setCommitsBlocked`.
+  - `commit.blocked` sets `Shared.setCommitsBlocked`.
+  - The flag setters are in `app/Shared/` (~115, ~133). They no-op
+    when the value doesn't change.
+- **The state lives in the store's meta bucket.**
+  `gokopiafp/session/backing.go`:
+  - `metaBackingMissing`, `metaCommitsBlocked`, `metaSubpathMissingIn`.
+  - `noteBacking` (~97) reports each transition once.
+  - `commitsBlocked()` (~199) and `backingMissing()` (~90) read the state.
+  - `metaBackingMissing` doesn't record *which* backing went missing.
+    For option 1 the subpath flag is `s.subpath != "" &&
+    s.backingMissing()`, but check `noteBacking`'s callers first: a
+    subpath domain may also see `what == "source"` (no snapshots at all).
+- **repo.open's answer is built in two places.**
+  `gokopiafp/session/session.go`: `Manager.adopt` (~251, the map at
+  ~288–292) and a fresh open (~1153–1155). Both carry `capsResync` and
+  `pendingChanges` today. Add the backing fields to both.
+- **Swift reads repo.open's answer** in `DomainSession.open`
+  (`app/KopiaExtension/DomainSession.swift`, ~175–190; the result struct
+  is at ~79–82). Make the new fields optional (`?? false` is wrong here:
+  absent means "unknown", so leave the flag alone). When present, set
+  and clear the Shared flags on every open.
+
+**Option 4 (writer logs):** in `Peers.deliver`, before the owner lookup,
+`wlog` the kinds that matter: `snapshot.completed`, `snapshot.failed`,
+`conflict.detected`, `commit.blocked`, `source.missing`,
+`source.restored` and `rename.parked.unresolved`. Log them whether or not
+an owner exists, with kind, source and handle `privacy: .public`. Use
+`.error` for conflict, blocked and missing, so the persisted log keeps
+them. 162 found that the log store only holds hours.
+
+**The Verify section below needs one correction.** On a whole-source
+domain (KopiaTest), deleting the source's snapshots raises
+`source.missing` with `what == "source"`, which sets **no** flag.
+`commit.blocked` needs more: the source must have no snapshots **and**
+the contents its unchanged files point at must have been collected
+(`ErrCommitsBlocked`), so a repository maintenance run, not just a
+deletion. The easier guest repro is a **subpath** domain: commit a
+snapshot without the slice's directory with the kopia CLI, so the next
+rebase raises `source.missing` with `what == "subpath"`. Do this while
+the Provider is detached (`repo.detach` after idle, or `pkill -KILL -x
+Provider`), then attach and check the picker's flag.
+`tools/vm/ui-picker-check.sh` and `tools/vm/race124.sh` already set up
+subpath domains on the guest; start from one of them. Go-side backing
+tests are in `session/backing_test.go`, and an adopt test belongs beside
+them.
+
+**Gotchas from 2026-11-28:**
+- **The Bash tool's shell is zsh.** In a `for t in "make-target ARGS=x"`
+  loop, `make $t` passes one word, and make takes it for a variable
+  assignment and runs its default target. That silently skipped
+  `vm-test-swift` once. Run gate loops with `bash script.sh`, or one
+  `make` per line.
+- **The guest's /bin/bash is 3.2:** no associative arrays.
+- **Use `/usr/bin/log`:** bare `log` is shadowed. Add `--info` for
+  `.info` lines.
+- **On Release the Go log is off,** so on the host only the unified log
+  (and the stats log, runbook §5) shows what the writer did.
+  `/usr/local/bin/kopia snapshot list <source>` is the ground truth for
+  commits.
+- **Merge gate:** `make test`, `make vm-test-swift ARGS=--fixture`,
+  `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e`, then `vm-fixture`, all
+  on the branch's own deployed build. Add `cmd/actionaudit` (runbook §9)
+  if the change touches the commit path. Option 1 alone only reads state
+  in open, so it doesn't.
 
 ## Seen (host, 2026-11-24, during the 183 live check)
 
