@@ -396,6 +396,12 @@ public struct RepoOpenResult: Decodable {
     /// prompts/162: what the previous session owed fileproviderd when it
     /// died without a close. Measurement only; nothing is redelivered.
     public let feedLostAtCrash: FeedLoss?
+    /// prompts/188: the slice is missing from the source's latest snapshot,
+    /// and the domain's commits are blocked. KopiaWriter drops a session's
+    /// events while no Provider holds it, so the opener sets the picker's
+    /// flags from these. Absent (an older Go side) means unknown.
+    public let subpathMissing: Bool?
+    public let commitsBlocked: Bool?
 }
 
 /// Working-set changes lost at a non-graceful exit (prompts/162). fromRebase

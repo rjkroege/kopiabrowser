@@ -103,9 +103,38 @@ final class Peers {
 
 let peers = Peers()
 
+/// The writer's own record of the events that matter (prompts/188): a
+/// session's events reach only the Provider holding it, and on Release the
+/// Go log is off, so without this a commit or conflict while no Provider is
+/// attached leaves no trace. .error for those the persisted log must keep
+/// (the store holds only hours of .info, prompts/162).
+func logEvent(_ obj: [String: Any]?, handle: UInt64?) {
+    guard let obj, let kind = obj["kind"] as? String else { return }
+    let source = obj["source"] as? String ?? "?"
+    let h = handle ?? 0
+    switch kind {
+    case "snapshot.completed", "snapshot.failed", "source.restored":
+        wlog.info("event \(kind, privacy: .public) handle=\(h) source=\(source, privacy: .public): \(eventDetail(obj), privacy: .public)")
+    case "conflict.detected", "commit.blocked", "source.missing", "rename.parked.unresolved":
+        wlog.error("event \(kind, privacy: .public) handle=\(h) source=\(source, privacy: .public): \(eventDetail(obj), privacy: .public)")
+    default:
+        break
+    }
+}
+
+/// The event's fields other than kind, handle and source, as "k=v".
+func eventDetail(_ obj: [String: Any]) -> String {
+    obj.filter { !["kind", "handle", "source"].contains($0.key) }
+        .sorted { $0.key < $1.key }
+        .map { "\($0.key)=\($0.value)" }
+        .joined(separator: " ")
+}
+
 KopiaFFI.eventHandler = { json in
-    let h = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["handle"] as? NSNumber
-    peers.deliver(json, handle: h?.uint64Value)
+    let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+    let h = (obj?["handle"] as? NSNumber)?.uint64Value
+    logEvent(obj, handle: h)
+    peers.deliver(json, handle: h)
 }
 KopiaFFI.installEventCallback()
 KopiaFFI.installPackageTypeLookup()

@@ -197,6 +197,49 @@ final class ExtensionTests: XCTestCase {
         XCTAssertEqual(item.dirty ?? false, false)
     }
 
+    /// prompts/188: repo.open's answer sets and clears the picker's backing
+    /// flags, whose events go to no one while no Provider holds the session.
+    /// An answer without the fields leaves them alone.
+    func testOpenAnswerSetsBackingFlags188() throws {
+        let id = "test-188-\(UUID().uuidString)"
+        defer {
+            Shared.setSubpathMissing(id, false)
+            Shared.setCommitsBlocked(id, false)
+        }
+
+        DomainSession.applyBackingState(domainID: id, subpathMissing: true, commitsBlocked: true)
+        XCTAssertTrue(Shared.subpathMissingDomainIDs.contains(id))
+        XCTAssertTrue(Shared.commitsBlockedDomainIDs.contains(id))
+
+        DomainSession.applyBackingState(domainID: id, subpathMissing: nil, commitsBlocked: nil)
+        XCTAssertTrue(Shared.subpathMissingDomainIDs.contains(id), "absent field cleared the flag")
+        XCTAssertTrue(Shared.commitsBlockedDomainIDs.contains(id), "absent field cleared the flag")
+
+        DomainSession.applyBackingState(domainID: id, subpathMissing: false, commitsBlocked: false)
+        XCTAssertFalse(Shared.subpathMissingDomainIDs.contains(id))
+        XCTAssertFalse(Shared.commitsBlockedDomainIDs.contains(id))
+    }
+
+    /// prompts/188 through the real open: a healthy domain's open clears
+    /// flags left set by a transition the Provider never saw.
+    func testOpenClearsStaleBackingFlags188() throws {
+        let domain = try TestDomainHarness.makeDomain()
+        defer { TestDomainHarness.teardown(domain) }
+        let id = domain.identifier.rawValue
+        defer {
+            Shared.setSubpathMissing(id, false)
+            Shared.setCommitsBlocked(id, false)
+        }
+
+        Shared.setSubpathMissing(id, true)
+        Shared.setCommitsBlocked(id, true)
+
+        let s = try DomainSession.open(domain: domain)
+        defer { s.close() }
+        XCTAssertFalse(Shared.subpathMissingDomainIDs.contains(id), "open of a healthy domain left subpathMissing set")
+        XCTAssertFalse(Shared.commitsBlockedDomainIDs.contains(id), "open of a healthy domain left commitsBlocked set")
+    }
+
     // MARK: item(for:)
 
     func testItemForTrashContainerReturnsNoSuchItemWithoutTouchingFFI() throws {
