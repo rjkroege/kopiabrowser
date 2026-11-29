@@ -200,6 +200,22 @@ func (s *Session) commitsBlocked() bool {
 	return s.st.GetMeta(metaCommitsBlocked) != ""
 }
 
+// subpathMissing reports whether the store records the slice as missing
+// from its source's latest snapshot (prompts/142). It reads
+// metaSubpathMissingIn rather than metaBackingMissing, which doesn't say
+// which backing went missing.
+func (s *Session) subpathMissing() bool {
+	return s.st.GetMeta(metaSubpathMissingIn) != ""
+}
+
+// backingAnswer is the backing state repo.open's answer carries, adopted or
+// fresh (prompts/188). Its events go only to the Provider holding the
+// session, so a transition while none did is otherwise never seen: the
+// Provider sets the picker's flags from these on every open.
+func (s *Session) backingAnswer() (subpathMissing, commitsBlocked bool) {
+	return s.subpathMissing(), s.commitsBlocked()
+}
+
 // releaseParked ends the parking of every item still parked at the start of
 // a commit (decision 23, prompts/158): its own rename never came, so it may
 // have been deleted on disk without a deleteItem. Rather than lose it, it

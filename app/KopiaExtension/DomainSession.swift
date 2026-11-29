@@ -133,6 +133,22 @@ final class DomainSession {
         storeID == "root" ? .rootContainer : NSFileProviderItemIdentifier(storeID)
     }
 
+    /// Sets the picker's backing flags from repo.open's answer (prompts/188).
+    /// The events that set them (source.missing / source.restored /
+    /// commit.blocked, Extension.handleGoEvent) reach no one while no
+    /// Provider holds the writer session, so every open re-reads the state.
+    /// nil (an answer without the field) leaves the flag as it is.
+    static func applyBackingState(domainID: String, subpathMissing: Bool?, commitsBlocked: Bool?) {
+        if let missing = subpathMissing, missing != Shared.subpathMissingDomainIDs.contains(domainID) {
+            extLog.info("repo.open: subpath missing \(missing) for \(domainID, privacy: .public) (was not reported by an event)")
+            Shared.setSubpathMissing(domainID, missing)
+        }
+        if let blocked = commitsBlocked, blocked != Shared.commitsBlockedDomainIDs.contains(domainID) {
+            extLog.info("repo.open: commits blocked \(blocked) for \(domainID, privacy: .public) (was not reported by an event)")
+            Shared.setCommitsBlocked(domainID, blocked)
+        }
+    }
+
     static func open(domain: NSFileProviderDomain) throws -> DomainSession {
         guard let config = DomainConfig.find(id: domain.identifier.rawValue) else {
             extLog.error("no DomainConfig for domain \(domain.identifier.rawValue, privacy: .public)")
@@ -183,6 +199,8 @@ final class DomainSession {
         }
 
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
+        applyBackingState(domainID: config.id, subpathMissing: result.subpathMissing,
+                          commitsBlocked: result.commitsBlocked)
 
         return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config,
                              readOnly: readOnly, capsResync: result.capsResync ?? false,

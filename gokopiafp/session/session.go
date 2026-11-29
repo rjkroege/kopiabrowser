@@ -280,6 +280,8 @@ func (m *Manager) adopt(ctx context.Context, prev *Session, prevHandle uint64, s
 		return errResponse(CodeOpFailed, "root item: %v", err), true
 	}
 
+	subpathMissing, commitsBlocked := prev.backingAnswer()
+
 	return okResponse(map[string]any{
 		"handle":       prevHandle,
 		"root":         rootItem,
@@ -290,6 +292,10 @@ func (m *Manager) adopt(ctx context.Context, prev *Session, prevHandle uint64, s
 		// whose events went to a Provider that has gone. Swift
 		// signals the working set.
 		"pendingChanges": pending,
+		// prompts/188: backing state whose transition events may have
+		// gone to no Provider. Swift sets the picker's flags from it.
+		"subpathMissing": subpathMissing,
+		"commitsBlocked": commitsBlocked,
 	}), true
 }
 
@@ -1143,6 +1149,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	s.handle.Store(handle)
 	m.mu.Unlock()
 
+	subpathMissing, commitsBlocked := s.backingAnswer()
+
 	return okResponse(map[string]any{
 		"handle":       handle,
 		"root":         rootItem,
@@ -1156,6 +1164,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		// prompts/162: what the previous session owed fileproviderd when it
 		// died without a close (lost). Swift logs it; measurement only.
 		"feedLostAtCrash": s.lostAtCrash,
+		// prompts/188: the Provider sets the picker's flags from these.
+		"subpathMissing": subpathMissing,
+		"commitsBlocked": commitsBlocked,
 	})
 }
 

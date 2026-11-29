@@ -1,7 +1,7 @@
 ---
 id: 188
 title: "KopiaWriter drops a session's events while no Provider is attached: commits leave no log line, and commit.blocked / source.missing / source.restored never reach the app's flags"
-status: open
+status: done
 priority: medium
 type: bug
 created: 2026-11-27
@@ -203,3 +203,57 @@ commit or conflict always leaves a trace.
 
 When the Provider log is quiet about a commit, ask the repository:
 `/usr/local/bin/kopia snapshot list 'rjkroege@adaskin:/a'`.
+
+## Update 2026-11-29: fixed (options 1 + 4, the user's choice)
+
+Branch fix-188, commit 1f67ff11.
+
+- **Go:** repo.open's answer, adopted (`Manager.adopt`) and fresh, carries
+  `subpathMissing` (`metaSubpathMissingIn != ""`, not `metaBackingMissing`,
+  which doesn't say which backing went missing) and `commitsBlocked`
+  (`Session.backingAnswer`, `session/backing.go`).
+- **Provider:** `DomainSession.applyBackingState`, called from
+  `DomainSession.open`, sets and clears the Shared flags from the answer.
+  When a field is absent the flag is left alone. A flag the open changes
+  is logged ("repo.open: … (was not reported by an event)").
+- **Writer:** `logEvent` in `app/Writer/main.swift` writes each
+  event that matters to `wlog` before routing it, whether or not a Provider
+  owns it. snapshot.completed, snapshot.failed and source.restored go at
+  .info; conflict.detected, commit.blocked, source.missing and
+  rename.parked.unresolved go at .error.
+
+**A correction to the repro in the restart notes.** `rebaseToLatest`
+runs only from a working-set feed (`workingSetChangesFrom`), which only a
+Provider asks for. So a `source.missing` / `source.restored` transition
+can't happen while detached, and the subpath repro can't produce the bug.
+The detached cases that do happen:
+- a debounced commit: snapshot.*, conflict.detected, and commit.blocked
+  with its `noteBacking(source, true)`;
+- a writer restart, where the fresh open re-reads the state the store
+  kept.
+Both now reach the flags on the next open.
+
+**Tests.**
+- Go: `TestOpenAnswerCarriesBackingStateAfterDetachedTransition`
+  (`session/backing_adopt_test.go`) covers adopt, fresh open, set and
+  clear. It fails without the fix.
+- Swift: `testOpenAnswerSetsBackingFlags188` (set, nil leaves it, clear)
+  and `testOpenClearsStaleBackingFlags188` (a real open clears stale
+  flags).
+
+**Gate, on guest build 1f67ff11:** all passed.
+- `make test`
+- `vm-test-swift --fixture`: ext 227 tests, app 104, 0 failures
+- `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e` (accept and
+  write-accept)
+- `vm-fixture`, then `vm-health`: healthy
+
+actionaudit didn't run, because the commit path is unchanged.
+
+**Live, guest:** wrote `detached188.txt` into KopiaTest and ran `pkill -KILL
+-x Provider` 3 s later. No Provider was running afterwards. The debounced
+commit landed at 02:03:16, and the writer logged `event
+snapshot.completed handle=4 … manifest=8a1f3a69…`. The Provider had no
+line for it. Before this fix that commit left no trace.
+
+Not done: the host deploy.
