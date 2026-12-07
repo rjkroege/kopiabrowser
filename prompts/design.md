@@ -797,7 +797,7 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
     `repo.open`; Go rejects all mutating ops and Swift advertises read-only
     capabilities. (Useful generally, and the safe answer for
     browse-only/media-archive subdomains.)
-  - **Test framework requirement**: conflict detection and LWW behavior must be
+  - **Test framework requirement**: conflict detection and merge behavior must be
     verified under *asynchronous mutation* — a harness that mutates the repo
     via the kopia CLI concurrently with dirty local state (P8).
   - **kTLD gone (prompts/075, decided 2026-11-05)**: when every snapshot of
