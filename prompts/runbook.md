@@ -1921,7 +1921,9 @@ the synthetic repo (§10), not on the host next to production domains.
   `gokopiafp/commit126_test.go` and `merge3_test.go` cover two real clients,
   including a commit overtaken during its upload. Live on the guest:
   `make vm-merge126` (two-writer: the kopia CLI commits while the mount's
-  debounce is pending; folder-date: `touch -t` on a folder makes no commit).
+  debounce is pending; folder-date: `touch -t` on a folder makes no commit;
+  readd: a file deleted in the mount and committed comes back when the CLI
+  commits a tree that still has it).
   The writer log shows `[snapshot] rebased before commit` and, for an
   overtaken commit, `overtaken by ... merged as ...`.
 - Error paths (`errorpath_test.go`): wrong password → `bad-password`, missing
@@ -2010,7 +2012,7 @@ make vm-test-swift ARGS=--fixture   # both Swift suites on the guest
 make vm-ui-smoke             # the app's window lists KopiaTest
 make vm-package-roundtrip    # prompts/139: package write → snapshot → kopia restore → remount → materialize
 make vm-e2e                  # prompts/141: e2e.sh's live phases (accept, write-accept); restores the fixture
-make vm-merge126             # prompts/126: two-writer merge and folder dates; restores the fixture
+make vm-merge126             # prompts/126: two-writer merge, folder dates, re-add; restores the fixture
 make vm-fixture              # put the fixture back afterwards
 ```
 

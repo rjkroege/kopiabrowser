@@ -436,3 +436,54 @@ uploads in well under a second, so the CLI can't be timed into the
 window; `TestOvertakenCommitIsMerged` covers it with two real repository
 handles. Stage 3 (moving the poll rebase onto these rules, 047's lineage
 tombstones) is not started.
+
+## Update 2026-12-07: stage 3 (branch fix-126-s3)
+
+Stages 1-2 merged to main as `dc92295a` (not pushed).
+
+**The poll rebase already uses the same rules.** Stage 1 put decisions 1-4
+into `Rebase`, which both the poll (`session.rebaseToLatest`) and the
+commit (`RebaseOntoLatest`, newly exported) call. `merge3` is the same
+rules over kopia trees, for the overtaken commit only, where no store
+holds O. Nothing else to move.
+
+**047's lineage tombstones are gone** (`dfea98ed`). `CommitSnapshot`
+drops a tombstone once a commit captures it, instead of tagging it with
+the manifest; `rebaseDir` no longer walks `kb.parent` (the
+`lineageChecker` is deleted). Why that is safe now:
+- A KopiaBrowser writer on another Mac (this build) rebases onto our
+  delete before it commits, so its tree never brings the name back. 046's
+  `TestSecondWriterResurrectsDeleteCommittedByFirstWriter` and the
+  delete-ordering fuzz pass through that; the session tests' fake
+  repository now rebases before commit like the real one.
+- A manifest older than our base is never rebased onto (034/043).
+- The parent's Base is refreshed at commit (047 Part A), so the deleted
+  name doesn't come back from it.
+
+What changes: a name we deleted and committed comes back when a later
+manifest has it. That is another client's add, also when the client is a
+whole-tree writer from an older base (the kopia CLI, declutter, a
+pre-126 KopiaBrowser), which already reverted our edits the same way; the
+lineage check only protected deletes, and only against writers that set
+`kb.parent`, which declutter and the CLI don't, so for them it hid their
+re-adds behind a conflict. `kb.parent` is still written (informational).
+A captured tombstone left by an older build is cleared if the name
+reappears.
+
+Not done: `buildSpliceRoot` (124) still splices instead of using
+`merge3`; it is covered by the per-source lock. Task 5 (whole-source
+mount here, subpath mount on another Mac) needs a second guest.
+
+**Tests.** `TestCommittedDeleteLeavesNoTombstone`,
+`TestRebaseClearsLegacyCapturedTombstone` replace the two lineage tests;
+the store's rename-tombstone test asserts the tombstone is dropped.
+Live: `make vm-merge126` gained `readd` (delete a file in the mount,
+commit; the CLI commits the source directory, which still has it; the
+file is back after a poll, no conflict, actionaudit clean). Before stage
+3 that file would stay hidden as a conflict (predicted from the code, not
+run on the old build).
+
+**Gate (guest revision dfea98ed, stage 3):** all Go packages pass;
+`-race` of gokopiafp, store and session pass; `vm-test-swift
+ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e`,
+`vm-merge126` (two-writer, folder-date, readd; actionaudit clean) pass.

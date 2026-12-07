@@ -103,10 +103,8 @@ func (r *Repo) createSnapshotLocked(ctx context.Context, st *store.Store, source
 	start := time.Now()
 
 	// Captured before the upload so the manifest this call produces is tagged
-	// with the exact base it was built from — the lineage chain
-	// prompts/047's rebaseDir descent check walks to tell a name's legitimate
-	// downstream recreation apart from a stale second writer's manifest that
-	// never saw the delete at all.
+	// with the base it was built from (kb.parent; informational since
+	// prompts/126 stage 3).
 	parentManifest := st.GetMeta("baseManifest")
 
 	si, err := snapshot.ParseSourceInfo(source, "", "")

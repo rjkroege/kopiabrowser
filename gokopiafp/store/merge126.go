@@ -178,3 +178,21 @@ func (s *Store) CreateLocalDir(parentID, name string, perm uint32, modTime time.
 
 	return s.CreateDir(parentID, name, os.FileMode(perm), modTime)
 }
+
+// MarkTombstoneCapturedForTesting tags tombstone id as captured by
+// manifestID, as CommitSnapshot did before prompts/126 stage 3, to stand in
+// for a store written by an older build.
+func (s *Store) MarkTombstoneCapturedForTesting(id, manifestID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.getLocked(id)
+	if !ok || !rec.Tombstone {
+		return errors.Errorf("%s is not a tombstone", id)
+	}
+
+	rec.TombstoneManifest = manifestID
+	s.putRecordLocked(&rec)
+
+	return nil
+}

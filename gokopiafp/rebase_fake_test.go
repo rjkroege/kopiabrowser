@@ -237,21 +237,15 @@ func TestRebaseTombstoneNotResurrected(t *testing.T) {
 	}
 }
 
-// TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit
-// answers prompts/034/046/047's history at the raw Rebase-primitive level.
-// This test used to be named TestRebaseResurrectsTombstoneAlreadyPurgedByOwnCommit
-// and demonstrated the pre-047 bug directly: store.CommitSnapshot purged
-// a.txt's tombstone the instant it was captured, so a later Rebase fed a
-// stale/unrelated manifest that still listed a.txt had no record it was ever
-// deleted and silently resurrected it. Since prompts/047's Part B
-// (store.CommitSnapshot no longer purges a captured tombstone — it stays,
-// tagged with the manifest that captured it, until rebaseDir's lineage
-// descent check proves a reappearance is a legitimate downstream recreation),
-// the same setup must now NOT resurrect a.txt: "manifest-1-stale" below is
-// never registered with the fake's lineage bookkeeping, so it cannot be
-// proven to descend from "manifest-2" (the capture manifest) — the
-// conservative default blocks it.
-func TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit(t *testing.T) {
+// TestCommittedDeleteLeavesNoTombstone: prompts/126 stage 3 replaced 047's
+// lineage-tagged tombstones. The commit that captures a delete drops its
+// tombstone; the parent's Base (here the root's) no longer lists the name.
+// A later manifest that has the name again was written by a client that
+// added it after our base: the rebase registers it. (A stale manifest
+// older than our base never gets here: session.rebaseToLatest only rebases
+// onto a newer one, prompts/034/043; and a KopiaBrowser writer rebases onto
+// our delete before it commits, prompts/126 stage 1.)
+func TestCommittedDeleteLeavesNoTombstone(t *testing.T) {
 	ctx := context.Background()
 	st := newFakeStore(t, "1111111111")
 
@@ -264,9 +258,6 @@ func TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit(t 
 		t.Fatalf("Delete: %v", err)
 	}
 
-	// Our own upload commits the deletion: root's base advances to the
-	// post-delete tree (3333333333); a.txt's tombstone is in the modified set
-	// so CommitSnapshot tags it with this manifest's ID instead of purging it.
 	updates := map[string]json.RawMessage{
 		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
 	}
@@ -274,92 +265,72 @@ func TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit(t 
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
-	if manifestID, _, ok := st.TombstoneManifestFor(store.RootID, "a.txt"); !ok || manifestID != "manifest-2" {
-		t.Fatalf("test setup invalid: TombstoneManifestFor = (%q, %v), want (\"manifest-2\", true) — the tombstone must survive its own capturing commit", manifestID, ok)
+	if _, _, ok := st.TombstoneManifestFor(store.RootID, "a.txt"); ok {
+		t.Fatal("a.txt is still tombstoned after the commit that captured its delete")
 	}
 
-	// A stale read handle still reports the pre-delete manifest (root
-	// 1111111111, still listing a.txt) as "latest" — older than the base
-	// CommitSnapshot already advanced to (3333333333).
-	r := newFakeDirReader()
-	r.set("1111111111", entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
-
-	// "manifest-1-stale" is deliberately never registered via
-	// r.setManifestParent: its lineage is untraceable, so it cannot be proven
-	// to descend from "manifest-2" — the conservative default.
-	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "1111111111"), "manifest-1-stale", time.Now())
-	if err != nil {
-		t.Fatalf("Rebase: %v", err)
+	if _, ok := st.Get(id); ok {
+		t.Error("the deleted record survived its commit")
 	}
 
-	if _, resolved := st.ChildID(store.RootID, "a.txt"); resolved {
-		t.Error("a.txt was resurrected by Rebase even though its capturing manifest could not be proven ancestral to the stale one fed in")
+	for _, rec := range st.ModifiedRecords() {
+		if rec.ID != store.RootID { // the fake root always counts as modified
+			t.Errorf("modified after the commit: %+v", rec)
+		}
 	}
 
-	if len(res.Added) != 0 {
-		t.Errorf("res.Added = %v, want none", res.Added)
-	}
-
-	if !contains(res.Conflicts, id) {
-		t.Errorf("expected a.txt's tombstoned item %q to be reported as a conflict, got res.Conflicts = %v", id, res.Conflicts)
-	}
-}
-
-// TestRebaseAllowsLegitimateRecreationProvenByLineage is
-// TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit's
-// positive counterpart: a manifest whose own lineage genuinely descends from
-// the tombstone's capturing commit (i.e. some client actually synced past our
-// delete before recreating the same name) must be allowed through as a real
-// recreation, not permanently blocked. Without this case, "never resurrect a
-// deleted name" would be indistinguishable from "a deleted name can never be
-// reused again," which is not the intended policy.
-func TestRebaseAllowsLegitimateRecreationProvenByLineage(t *testing.T) {
-	ctx := context.Background()
-	st := newFakeStore(t, "1111111111")
-
-	id, err := st.Register(store.RootID, entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
-	if err != nil {
-		t.Fatalf("Register: %v", err)
-	}
-
-	if err := st.Delete(id, false); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-
-	// Our own upload commits the deletion (manifest-2, built from manifest-1).
-	updates := map[string]json.RawMessage{
-		store.RootID: entryJSON("", snapshot.EntryTypeDirectory, "3333333333"),
-	}
-	if err := st.CommitSnapshot(updates, map[string]uint64{}, nil, "manifest-2", time.Now()); err != nil {
-		t.Fatalf("CommitSnapshot: %v", err)
-	}
-
-	// A downstream manifest (manifest-4) recreates a.txt with fresh content —
-	// but its lineage genuinely descends from manifest-2 (the delete's own
-	// capture): manifest-4's Parent is manifest-3, whose own Parent is
-	// manifest-2. Some client synced past our delete (manifest-2) before
-	// recreating the name.
+	// Another client adds a.txt again (any lineage, or none).
 	r := newFakeDirReader()
 	r.set("4444444444", entryJSON("a.txt", snapshot.EntryTypeFile, "9999999999"))
-	r.setManifestParent("manifest-4", "manifest-3")
-	r.setManifestParent("manifest-3", "manifest-2")
 
 	res, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "4444444444"), "manifest-4", time.Now())
 	if err != nil {
 		t.Fatalf("Rebase: %v", err)
 	}
 
-	newID, resolved := st.ChildID(store.RootID, "a.txt")
-	if !resolved {
-		t.Fatal("a.txt was not re-registered even though the recreating manifest's lineage genuinely descends from the delete's own capture")
+	newID, ok := st.ChildID(store.RootID, "a.txt")
+	if !ok {
+		t.Fatal("a.txt, added again upstream, was not registered")
 	}
 
-	if !contains(res.Added, newID) {
-		t.Errorf("a.txt resolved but wasn't reported in res.Added: %+v", res)
+	if !contains(res.Added, newID) || len(res.Conflicts) != 0 {
+		t.Errorf("res = %+v; want a.txt added, no conflicts", res)
+	}
+}
+
+// TestRebaseClearsLegacyCapturedTombstone: a store written before stage 3
+// can hold a captured tombstone (TombstoneManifest set). A reappearance
+// clears it and registers the name.
+func TestRebaseClearsLegacyCapturedTombstone(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore(t, "1111111111")
+
+	id, err := st.Register(store.RootID, entryJSON("a.txt", snapshot.EntryTypeFile, "7777777777"))
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	if err := st.Delete(id, false); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if err := st.MarkTombstoneCapturedForTesting(id, "manifest-2"); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newFakeDirReader()
+	r.set("4444444444", entryJSON("a.txt", snapshot.EntryTypeFile, "9999999999"))
+
+	if _, err := Rebase(ctx, r, st, entryJSON("", snapshot.EntryTypeDirectory, "4444444444"), "manifest-4", time.Now()); err != nil {
+		t.Fatalf("Rebase: %v", err)
+	}
+
+	if _, ok := st.ChildID(store.RootID, "a.txt"); !ok {
+		t.Error("a.txt was not registered over the legacy captured tombstone")
 	}
 
 	if _, _, ok := st.TombstoneManifestFor(store.RootID, "a.txt"); ok {
-		t.Error("tombstone bookkeeping for a.txt should have been cleared by the proven-legitimate recreation")
+		t.Error("the legacy tombstone is still there")
 	}
 }
 
