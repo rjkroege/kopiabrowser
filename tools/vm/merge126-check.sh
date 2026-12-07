@@ -110,7 +110,25 @@ sys.exit(1 if bad else 0)' || fail "kopia diff $theirs $ours isn't exactly our t
   else
     echo "writer log: no 'rebased before commit' (a poll rebased first); the content check above still holds"
   fi
+  audit "$lines"
   echo "TWO-WRITER: PASS"
+}
+
+# audit LINES: actionaudit (runbook §9) on the writer log after line LINES,
+# against a clone of the domain's store. Needs build/vm/actionaudit
+# (cd gokopiafp && go build -o ../build/vm/actionaudit ./cmd/actionaudit).
+audit() {
+  [ -x build/vm/actionaudit ] || { echo "actionaudit: not built, skipped"; return 0; }
+  scp -q build/vm/actionaudit "$SSH_HOST:Deploy/bin/" || fail "copying actionaudit to the guest failed"
+  local gc='$HOME/Library/Group\ Containers/L3UL39T9CD.org.liqui.kopiabrowser'
+  if guest "set -e; d=\$(mktemp -d); tail -n +$(($1 + 1)) $WLOG >\$d/w.log
+    s=\$(ls $gc/domains/*/store/store.bbolt | head -1); cp -c \"\$s\" \$d/store.bbolt
+    ~/Deploy/bin/actionaudit -log \$d/w.log -config $GUEST_TESTREPO/config -password test-password \
+      -store \$d/store.bbolt -source '$SRC'"; then
+    echo "actionaudit: clean"
+  else
+    fail "actionaudit found problems (above)"
+  fi
 }
 
 folder_date() {

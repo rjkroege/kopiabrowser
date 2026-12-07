@@ -57,7 +57,7 @@ func main() {
 type severity string
 
 const (
-	sevMissing    severity = "MISSING"    // logged as changed, absent from the diff: a lost write
+	sevMissing    severity = "MISSING"     // logged as changed, absent from the diff: a lost write
 	sevUnexpected severity = "UNEXPLAINED" // present in the diff, nothing logged explains it: 046/047's signature
 	sevMismatch   severity = "MISMATCH"    // an externally-driven rebase's diff entry count disagrees with its logged counts
 	sevInfo       severity = "INFO"        // not itself a correctness claim (unresolvable manifest, incomplete batch, ambiguous window)
@@ -359,8 +359,12 @@ func auditRebase(ctx context.Context, r gokopiafp.ManifestRootReader, history []
 
 	diff, outside := splitBySlice(diff, subpath)
 
+	// The diff lists leaves; Rebase also reports each registered directory
+	// whose ObjectID changed, i.e. some ancestor of a diff entry (one the
+	// session had enumerated). So the logged sum lies between the leaf
+	// count and the leaf count plus those ancestors.
 	want := rb.Updated + rb.Added + rb.Removed
-	if len(diff) == want {
+	if want >= len(diff) && want <= len(diff)+len(changedAncestors(diff)) {
 		return nil
 	}
 
@@ -523,4 +527,25 @@ func resolvePassword(flagValue, configPath string) string {
 	}
 
 	return ""
+}
+
+// changedAncestors is the set of directories (below the root) holding a
+// diff entry: their ObjectIDs changed too.
+func changedAncestors(diff []gokopiafp.DiffEntry) map[string]bool {
+	out := map[string]bool{}
+
+	for _, d := range diff {
+		p := d.Path
+		for {
+			i := strings.LastIndex(p, "/")
+			if i <= 0 {
+				break
+			}
+
+			p = p[:i]
+			out[p] = true
+		}
+	}
+
+	return out
 }
