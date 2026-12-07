@@ -487,3 +487,16 @@ run on the old build).
 `-race` of gokopiafp, store and session pass; `vm-test-swift
 ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e`,
 `vm-merge126` (two-writer, folder-date, readd; actionaudit clean) pass.
+
+## Update 2026-12-07: merged and deployed to the host
+
+Stage 3 merged into main as `b4f63936` (not pushed). Host Release
+`b4f63936` (build 3766) built with nothing mounted: notarization
+Accepted and stapled, `spctl` accepts the app; the DMG step failed on the
+known ambiguous Developer ID (harmless). ArchiveIntermediates records
+unregistered (0 for KopiaBrowser), pluginkit points at `dist/export`. The
+user remounts.
+
+**To watch on the host:** the writer log's `[snapshot] rebased before
+commit` and `overtaken by ... merged as` lines when declutter or the CLI
+commits a mounted source, and any `conflict.detected` with a `path`.
