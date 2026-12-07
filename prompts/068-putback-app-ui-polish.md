@@ -1,11 +1,11 @@
 ---
 id: 068
 title: "Polish the in-app \"Put Back…\" UI (KopiaBrowser.app, File menu)"
-status: blocked
+status: open
 priority: low
 type: refactor
 created: 2026-08-28
-updated: 2026-11-12
+updated: 2026-12-07
 tags: [ui, putback, swiftui, cosmetic]
 related: [063, 173]
 ---
@@ -91,3 +91,11 @@ implementation, for the user to prioritize/cut down, not a committed spec:
 
 - Blocked on 173 (user): Put Back is currently not working correctly (user's experiment, 2026-11-12). UI polish stays open; revisit the punch list once 173 has Put Back working again. Suggested keep-list then: back button, source → destination summary, "more from the same source".
 - User's experiment (2026-11-12): Put Back did put back the selected file, but in an unexpected location in the destination domain. Diagnosis and fix belong to 173.
+
+## Update 2026-12-07: unblocked
+
+173 (Put Back restoring to an unexpected place) is done (2026-11-22), so
+the UI polish can go ahead. Start from the keep-list in the 2026-11-12
+update (back button, source → destination summary, "more from the same
+source") and check Put Back's current behaviour on the deployed build
+first.

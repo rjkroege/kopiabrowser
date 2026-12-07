@@ -1,11 +1,11 @@
 ---
 id: 129
 title: "Run every session in KopiaWriter, including read-only domains, and remove Go from Provider.appex"
-status: blocked  # on 128: the in-process path is the control for its measurements
+status: open
 priority: medium
 type: refactor
 created: 2026-11-07
-updated: 2026-11-12
+updated: 2026-12-07
 tags: [writer, appex, architecture, read-only, memory]
 related: [124, 128]
 ---
@@ -61,3 +61,12 @@ read path (XPC copies) against the in-process one (`readbench.sh` with
 
 - Still blocked: 128's measurements not made.
 - Task 1's starting point moved: 135 (`cb4051c2`) makes a r/w-configured Provider retry the writer ~30 s before a forced r/o in-process fallback and reopen through the writer when it answers (`Extension.connectWriterIfNeeded`, now ~line 112, `reopenThroughWriter`). Configured-r/o and pinned domains still keep in-process sessions.
+
+## Update 2026-12-07: unblocked
+
+128 is done (2026-11-13): its measurements were made against the
+in-process path and the fix merged, so that path is no longer needed as
+the control. The "Task (when unblocked)" list applies. Since then 188
+(writer logs its events while detached) and 126 (rebase before commit,
+in the writer) landed; re-read `Extension.connectWriterIfNeeded` before
+starting.
