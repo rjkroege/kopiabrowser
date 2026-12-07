@@ -71,13 +71,10 @@ type Record struct {
 	BaseParentID string          `json:"baseParent,omitempty"`
 	Dirty        bool            `json:"dirty,omitempty"`
 	Tombstone    bool            `json:"tombstone,omitempty"`
-	// TombstoneManifest is the manifest ID of the commit that first captured
-	// this deletion (empty while the delete is still pending upload). Once
-	// set, the record no longer counts as Modified — it's already reflected
-	// in the repository — but stays around, indexed in bucketTombstones, so
-	// rebaseDir's lineage descent check can still tell a legitimate downstream
-	// recreation of this name apart from a stale second writer's manifest that
-	// never saw the delete (prompts/047-single-writer-actor-and-poll-confirmed-tombstone-purge.md).
+	// TombstoneManifest was the manifest that captured this deletion, when
+	// 047 kept captured tombstones for a lineage check. Since prompts/126
+	// stage 3 CommitSnapshot drops them; only a store written by an older
+	// build still has one, and rebaseDir clears it if the name reappears.
 	TombstoneManifest string    `json:"tombstoneManifest,omitempty"`
 	ContentFile       string    `json:"contentFile,omitempty"` // basename in delta dir
 	Size              int64     `json:"size,omitempty"`
@@ -215,10 +212,10 @@ func (rec *Record) Moved() bool {
 // snapshot (content, existence, or placement) and therefore still needs
 // uploading. A tombstone whose deletion has already been captured by a
 // commit (TombstoneManifest set) is excluded here even though it's still
-// Tombstone==true: it's already reflected in the repository, and is kept
-// around only for rebaseDir's lineage descent check, not for re-upload — this
-// is what keeps DirtyCount/BuildOverlay's dirty-ancestor walk from treating a
-// permanently-retained tombstone as perpetually dirty. Checked before the
+// Tombstone==true: it's already reflected in the repository. Only stores
+// written before prompts/126 stage 3 hold one (CommitSnapshot now drops a
+// captured tombstone); excluding it keeps DirtyCount/BuildOverlay's
+// dirty-ancestor walk from treating it as perpetually dirty. Checked before the
 // Base==nil case below: Delete's tombstone reuses an existing base-backed
 // record (Base already set), but Rename's masking tombstone at the vacated
 // base placement is a freshly synthesized record that never gets a Base at
@@ -825,9 +822,8 @@ func (s *Store) removeChildLocked(parentID, name string) {
 // setTombstoneLocked/removeTombstoneLocked maintain bucketTombstones, a
 // permanent (parentID␀name at base placement) -> itemID index — mirrors
 // setChildLocked/removeChildLocked exactly, but unlike bucketChildren this
-// index is not cleared when an item is deleted; it's cleared only by
-// ClearTombstone, once rebaseDir's lineage check confirms the name's
-// reappearance upstream is a legitimate downstream recreation.
+// index is not cleared when an item is deleted; it's cleared when the
+// delete is committed (CommitSnapshot) or given up (ClearTombstone).
 func (s *Store) setTombstoneLocked(parentID, name, itemID string) {
 	s.seqCounter++
 	s.pendingTombstones[childKey(parentID, name)] = pendingChild{itemID: itemID, seq: s.seqCounter}
@@ -2338,7 +2334,7 @@ func (s *Store) TombstonesUnder(parentID string) map[string]bool {
 // deletion of parentID/name (empty if the delete is still pending, not yet
 // captured by any commit) and the tombstoned item's own ID, if that name is
 // currently tombstoned there. ok is false if the name isn't tombstoned at
-// all. rebaseDir uses this as the input to its lineage descent check.
+// all.
 func (s *Store) TombstoneManifestFor(parentID, name string) (manifestID, itemID string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2356,12 +2352,10 @@ func (s *Store) TombstoneManifestFor(parentID, name string) (manifestID, itemID 
 	return rec.TombstoneManifest, itemID, true
 }
 
-// ClearTombstone removes the tombstone protecting parentID/name, once
-// rebaseDir's lineage descent check has confirmed the name's reappearance
-// upstream is a legitimate downstream recreation (not a stale second
-// writer). This is the only place a confirmed tombstone is ever actually
-// freed — releasing both the tombstone index entry and the underlying
-// record, so a freshly-registered item can occupy the name going forward.
+// ClearTombstone removes the tombstone at parentID/name and its record, so
+// a freshly registered item can occupy the name: rebaseDir calls it when a
+// pending delete gives way to another client's change (prompts/126
+// decision 3), or for a captured tombstone left by an older build.
 func (s *Store) ClearTombstone(parentID, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2650,29 +2644,29 @@ func (s *Store) CommitSnapshotKeeping(updates map[string]json.RawMessage, captur
 	}
 
 	// Every tombstone still in s.modified was excluded from this upload's
-	// overlay this round (overlay.go's TombstonesUnder masking), so this
-	// commit's manifestID is the first (or a later, still-unconfirmed) one to
-	// capture its deletion. Record that instead of deleting the record
-	// outright: prompts/047's lineage descent check (rebaseDir) needs it kept
-	// around, indexed in bucketTombstones, to tell a legitimate downstream
-	// recreation of the name apart from a stale second writer's manifest that
-	// never saw the delete. Modified() excludes a captured tombstone once
-	// TombstoneManifest is set, so this doesn't leave DirtyCount permanently
-	// nonzero.
+	// overlay (overlay.go's TombstonesUnder masking), so this commit
+	// captured its deletion: the tombstone is dropped with its record. The
+	// parent's Base was refreshed above to the new tree, which no longer
+	// has the name, so nothing brings it back locally; if the name later
+	// reappears upstream, another client added it after our base, and
+	// rebaseDir registers it (prompts/126 stage 3, which replaced 047's
+	// lineage-tagged tombstones: every commit now rebases first, so no
+	// KopiaBrowser writer commits a tree that never saw our delete).
 	for _, id := range sortedKeys(s.modified) {
 		if keep[id] {
 			continue
 		}
 
 		rec, ok := s.getLocked(id)
-		if !ok {
+		if !ok || !rec.Tombstone || rec.TombstoneManifest != "" {
 			continue
 		}
 
-		if rec.Tombstone && rec.TombstoneManifest == "" {
-			rec.TombstoneManifest = manifestID
-			s.putRecordLocked(&rec)
+		if tid, ok := s.tombstoneIDLocked(rec.ParentID, rec.Name); ok && tid == id {
+			s.removeTombstoneLocked(rec.ParentID, rec.Name)
 		}
+
+		s.deleteRecordLocked(id)
 	}
 
 	s.setMetaLocked("baseManifest", manifestID)

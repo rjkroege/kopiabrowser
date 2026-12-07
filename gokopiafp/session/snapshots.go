@@ -234,7 +234,7 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 
 	// Serialized against uploads and against a concurrent poll/rebase through
 	// the same actor slot as opSnapshotCreate (prompts/047): rebaseDir's
-	// lineage descent check and store mutations (Register/AdvanceBase/
+	// store mutations (Register/AdvanceBase/
 	// ClearTombstone) must not interleave with a commit that's changing the
 	// very state they're reconciling against.
 	if err := s.deb.acquire(); err != nil {

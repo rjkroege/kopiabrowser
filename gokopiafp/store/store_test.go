@@ -213,19 +213,14 @@ func TestRenameTombstoneStopsCountingAsModifiedOnceCommitted(t *testing.T) {
 		t.Fatalf("CommitSnapshot: %v", err)
 	}
 
-	manifestID, _, ok = s.TombstoneManifestFor(RootID, "a.txt")
-	if !ok || manifestID != "manifest-2" {
-		t.Fatalf("TombstoneManifestFor after commit = (%q, %v), want (\"manifest-2\", true)", manifestID, ok)
+	// prompts/126 stage 3: the commit captured the rename, so its masking
+	// tombstone is dropped, not kept for 047's lineage check.
+	if _, _, ok = s.TombstoneManifestFor(RootID, "a.txt"); ok {
+		t.Fatal("a.txt still tombstoned after the commit that captured its rename")
 	}
 
 	if got := s.DirtyCount(); got != 0 {
-		t.Fatalf("DirtyCount after commit = %d, want 0 — the confirmed rename-tombstone must stop counting as modified", got)
-	}
-
-	// Lineage protection itself must survive: still masked, even though it no
-	// longer counts as "modified" for upload/DirtyCount purposes.
-	if ts := s.TombstonesUnder(RootID); !ts["a.txt"] {
-		t.Error("a.txt no longer tombstoned after commit — lineage protection lost")
+		t.Fatalf("DirtyCount after commit = %d, want 0", got)
 	}
 
 	// A second, unrelated commit must not re-log this tombstone as modified.

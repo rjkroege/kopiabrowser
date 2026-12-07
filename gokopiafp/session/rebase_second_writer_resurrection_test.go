@@ -21,6 +21,11 @@ package session
 // deletes locally and commits; B = opened before the delete, never sees it,
 // makes an unrelated edit to the SAME directory, and commits later).
 
+// Since prompts/126 the guard is structural: client B's commit rebases onto
+// A's delete first (stage 1, modeled by fakeRepo.CreateSnapshot), so B's
+// manifest no longer has alice/. 047's lineage-tagged tombstones, the
+// earlier guard, were removed in stage 3.
+
 import (
 	"testing"
 

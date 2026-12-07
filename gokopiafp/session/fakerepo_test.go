@@ -399,15 +399,40 @@ func (f *fakeRepo) CreateSnapshotHolding(ctx context.Context, st *store.Store, s
 	return f.CreateSnapshot(ctx, st, source, trigger, r)
 }
 
-func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, trigger string, _ *stats.Recorder) (gokopiafp.SnapshotResult, error) {
+func (f *fakeRepo) CreateSnapshot(ctx context.Context, st *store.Store, source, trigger string, _ *stats.Recorder) (gokopiafp.SnapshotResult, error) {
+	f.mu.Lock()
+	f.createCalls++
+	fail := f.failCreateSnapshot
+	f.mu.Unlock()
+
+	if fail != nil {
+		return gokopiafp.SnapshotResult{}, fail
+	}
+
+	// prompts/126: rebase onto the source's latest first, as the real commit
+	// does, outside f.mu (Rebase reads through f.ReadDir).
+	var rebased *gokopiafp.RebaseResult
+
+	if infos, err := f.ListSnapshotManifests(ctx, source); err == nil && len(infos) > 0 {
+		latest := infos[len(infos)-1]
+
+		res, root, err := gokopiafp.RebaseOntoLatest(ctx, f, st, latest, infos)
+		if err != nil {
+			return gokopiafp.SnapshotResult{}, err
+		}
+
+		if res != nil {
+			rebased = res
+
+			if st.DirtyCount() == 0 {
+				latest.RootEntry = root
+				return gokopiafp.SnapshotResult{Manifest: latest, Rebase: res}, nil
+			}
+		}
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
-
-	f.createCalls++
-
-	if f.failCreateSnapshot != nil {
-		return gokopiafp.SnapshotResult{}, f.failCreateSnapshot
-	}
 
 	// Captured before interning, mirroring gokopiafp.Repo.CreateSnapshot's own
 	// lineage tagging (prompts/047) — the store's baseManifest at the moment
@@ -439,7 +464,7 @@ func (f *fakeRepo) CreateSnapshot(_ context.Context, st *store.Store, source, tr
 		return gokopiafp.SnapshotResult{}, err
 	}
 
-	return gokopiafp.SnapshotResult{Manifest: info, Counters: counters}, nil
+	return gokopiafp.SnapshotResult{Manifest: info, Counters: counters, Committed: true, Rebase: rebased}, nil
 }
 
 // internDir walks the overlay of directory item dirID, interning content bottom-up

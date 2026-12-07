@@ -49,22 +49,9 @@ func (r *Repo) rebaseBeforeCommit(ctx context.Context, st *store.Store, source, 
 	out.Latest = latest
 	base := st.GetMeta("baseManifest")
 
-	if latest.ID == base || !newerThanBase(st, base, latest, infos) {
-		return out, nil
-	}
-
-	newRoot := latest.RootEntry
-
-	if subpath := st.GetMeta("subpath"); subpath != "" {
-		newRoot, err = DescendVia(ctx, r, latest.RootEntry, subpath)
-		if err != nil {
-			return out, errors.Wrapf(err, "resolving subpath %q in latest manifest %s before commit", subpath, latest.ID)
-		}
-	}
-
-	res, err := Rebase(ctx, r, st, newRoot, latest.ID, latest.StartTime)
-	if err != nil {
-		return out, errors.Wrapf(err, "rebasing onto %s before commit", latest.ID)
+	res, newRoot, err := RebaseOntoLatest(ctx, r, st, latest, infos)
+	if err != nil || res == nil {
+		return out, err
 	}
 
 	log.Printf("[snapshot] rebased before commit (trigger=%s): %s -> %s, updated=%d added=%d removed=%d conflicts=%d",
@@ -76,10 +63,40 @@ func (r *Repo) rebaseBeforeCommit(ctx context.Context, st *store.Store, source, 
 		Removed: len(res.Removed), Conflicts: len(res.Conflicts),
 	})
 
-	out.Result = &res
+	out.Result = res
 	out.Root = newRoot
 
 	return out, nil
+}
+
+// RebaseOntoLatest rebases st onto latest (the last of the source's
+// manifests, infos) when it is newer than st's base, as a commit does first
+// (prompts/126). It returns nil when there was nothing to rebase onto, and
+// the store's new root Base (the slice, for a subpath store). Exported for
+// the session package's fake repository, which commits the same way.
+func RebaseOntoLatest(ctx context.Context, r DirReader, st *store.Store, latest ManifestInfo, infos []ManifestInfo) (*RebaseResult, []byte, error) {
+	base := st.GetMeta("baseManifest")
+
+	if latest.ID == base || !newerThanBase(st, base, latest, infos) {
+		return nil, nil, nil
+	}
+
+	newRoot := latest.RootEntry
+
+	if subpath := st.GetMeta("subpath"); subpath != "" {
+		var err error
+
+		if newRoot, err = DescendVia(ctx, r, latest.RootEntry, subpath); err != nil {
+			return nil, nil, errors.Wrapf(err, "resolving subpath %q in latest manifest %s before commit", subpath, latest.ID)
+		}
+	}
+
+	res, err := Rebase(ctx, r, st, newRoot, latest.ID, latest.StartTime)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "rebasing onto %s before commit", latest.ID)
+	}
+
+	return &res, newRoot, nil
 }
 
 // newerThanBase reports whether latest is newer than st's base: by the base's
