@@ -363,11 +363,14 @@ at most 3 rounds. If it is still overtaken after that, `commit.overtaken`
 is emitted as in stage 1. That converges in practice and never loses
 data: every manifest stays in history.
 
-**Limits.** "Started after L" uses manifest start times, so two Macs with
-skewed clocks can misjudge order, as with the 043 check. A merge with a
-manifest that is actually older than L would read L's changes since that
-manifest as edits of ours, which keeps them (rules 2 and 6 keep o), so it
-doesn't revert anything; it only costs one more manifest.
+**Limits.** Every difference between L and an overtaker counts as theirs,
+and is taken wherever we didn't change the same item. A client that
+writes a whole tree from an older base (the kopia CLI, declutter) means
+that tree, so this is the intended reading, and it is the same rule the
+stage 1 rebase applies. An overtaker is a manifest that wasn't visible
+when we read L and started after it, so only a manifest really saved
+during our upload qualifies; across Macs with skewed clocks a manifest
+can be ordered wrongly, as with the 043 check.
 
 **Tests.**
 - `merge3` unit tests on the in-memory reader, one per rule.
