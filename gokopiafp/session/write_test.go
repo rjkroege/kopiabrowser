@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rjkroege/kopiabrowser/gokopiafp"
+	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
 // retargetSession points a session at a unique throwaway source and shortens
@@ -209,52 +210,50 @@ func TestContentPathIsDirectoryPermanentlyFails(t *testing.T) {
 	}, CodeNotFound)
 }
 
-func TestConflictDetectedOnExternalAdvance(t *testing.T) {
+// prompts/126: another client's commit that touches nothing we changed is
+// not a conflict. Our commit rebases onto it, and the latest has both.
+func TestExternalAdvanceWithoutOverlapIsNotConflict(t *testing.T) {
 	m := NewManager()
 
-	events := make(chan string, 8)
+	events := make(chan string, 32)
 	m.SetEventSink(func(j string) { events <- j })
 
 	handle := openSession(t, m, false)
 	s := retargetSession(t, m, handle)
 	ctx := contextForTest()
 
-	// establish a base snapshot for the throwaway source
 	if _, err := s.repo.CreateSnapshot(ctx, s.st, s.source, "seed", s.rec); err != nil {
 		t.Fatalf("seed snapshot: %v", err)
 	}
-	// the store's base now points at that manifest; no conflict yet
-	if s.detectConflict(ctx) {
-		t.Fatal("false conflict right after seeding")
-	}
 
-	// simulate another client advancing the source: create a second snapshot
-	// out of band (a fresh session on the same source), so latest != our base
-	if _, err := s.repo.CreateSnapshot(ctx, s.st, s.source, "external", s.rec); err != nil {
-		t.Fatalf("external snapshot: %v", err)
-	}
-	// that second CreateSnapshot advanced our own base too; to model a true
-	// external writer, roll the store's recorded base back to the seed.
-	infos, _ := s.repo.ListSnapshotManifests(ctx, s.source)
-	if len(infos) < 2 {
-		t.Fatalf("want >=2 manifests, got %d", len(infos))
-	}
-	s.st.SetMeta("baseManifest", infos[0].ID) // pretend we're still on the older base
-
-	if !s.detectConflict(ctx) {
-		t.Fatal("conflict not detected when latest advanced past base")
-	}
-
-	// a dirty edit + debounced snapshot must emit conflict.detected
-	root := enumerate(t, m, handle, "root")
-	tmp := writeTemp(t, "conflicting edit\n")
-	call(t, m, map[string]any{
-		"op": "item.modify", "handle": handle,
-		"args": map[string]any{"itemID": root["README.txt"].ID, "contentPath": tmp},
+	externalClient(t, s, func(ext *store.Store, _ map[string][]byte) {
+		if _, err := ext.CreateFile(store.RootID, "external.txt", strings.NewReader("other client\n"), 0o644, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	})
 
-	if !waitForEvent(t, events, `"kind":"conflict.detected"`, 3*time.Second) {
-		t.Error("no conflict.detected event")
+	root := enumerate(t, m, handle, "root")
+	call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle,
+		"args": map[string]any{"itemID": root["README.txt"].ID, "contentPath": writeTemp(t, "our edit\n")},
+	})
+
+	if !waitForEvent(t, events, `"kind":"snapshot.completed"`, 5*time.Second) {
+		t.Fatal("no snapshot.completed")
+	}
+
+	for len(events) > 0 {
+		if e := <-events; strings.Contains(e, `"kind":"conflict.detected"`) {
+			t.Errorf("conflict reported for changes that don't overlap: %s", e)
+		}
+	}
+
+	if got, _ := readTop(t, s, "README.txt"); !strings.Contains(got, "our edit") {
+		t.Errorf("latest README.txt = %q; want our edit", got)
+	}
+
+	if _, ok := readTop(t, s, "external.txt"); !ok {
+		t.Error("the other client's external.txt is missing from the latest")
 	}
 }
 

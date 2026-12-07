@@ -261,8 +261,11 @@ Go structs), so the fine-grained ABI was rejected.
     (`session.rebaseToLatest`) advances the mutable top onto the kTLD's latest
     snapshot when it has moved past our base: clean records advance to the new
     base, new external children register, vanished clean records are forgotten,
-    and local dirty edits are kept (last-writer-wins, with a `conflict.detected`
-    event when the same path changed both places). The changed/added/removed item
+    and local edits are merged per item (prompts/126: content edits kept,
+    metadata-only edits give way, deletes against edits bring back only the
+    edited items; `conflict.detected` names each item both sides changed).
+    Every commit runs the same rebase first (rebase before commit, prompts/126),
+    so a commit starts from the latest, not from the last poll. The changed/added/removed item
     IDs ride the working-set change feed (didUpdate / didDeleteItems), so external
     changes appear in the live Finder view. It is O(changed subtree): kopia is
     content-addressed, so an unchanged directory ObjectID prunes its whole
@@ -541,7 +544,8 @@ Transitions:
   `baseVersion` is out of date is refused (`refused` → `.deletionRejected`
   with the current item, so fileproviderd puts it back): a plain file, not
   edited locally, whose content version a rebase changed after the version
-  fileproviderd deletes (164 decision 8). Modify keeps last-writer-wins (Q8).
+  fileproviderd deletes (164 decision 8). A date alone on a plain folder is
+  not stored (prompts/126 decision 4).
 - **Snapshot commit** (`CommitSnapshot`, after a successful upload): every
   Created / Content-modified / Moved record gets a fresh `Base` at its current
   placement, `Dirty` clears, and its delta content is released → back to
@@ -550,7 +554,12 @@ Transitions:
 - **Rebase** (`gokopiafp.Rebase`, Q3) onto another writer's snapshot: a
   **Clean** record advances to the new base, or is forgotten when it
   vanished upstream; **Created**, **Content-modified** and **Moved/renamed**
-  records are local edits and are kept (LWW, Q8). A **Moved/renamed** record
+  records are local edits and are kept (Q8). A **Metadata-modified** record
+  whose only change is metadata gives way: it takes the upstream entry, or is
+  forgotten with it. Under a folder deleted upstream only the local edits and
+  the folders on their path come back (those folders become local,
+  `Store.Detach`); under a local delete not yet committed, only what changed
+  upstream comes back (prompts/126 decisions 2 and 3). A **Moved/renamed** record
   is paired with the upstream entry at its *base* placement, never by its
   current name (prompts/155): gone upstream → kept, `conflict.detected`;
   changed upstream → `conflict.detected`, and if its content is clean its
@@ -765,16 +774,24 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
   statistics logging** around every snapshot push (and the rest of the
   pipeline) — designed in §9.1 — both for offline analysis during development
   and to feed a later-stage UI summary.
-- **Q8 *(resolved)* — conflicts**: last-writer-wins for v1 — we commit our
-  overlay against *our* base; kopia's snapshot history keeps both lineages, no
-  data is lost, Finder shows our version. The writer that loses is another
-  repo client (another Mac or the kopia CLI) committing the same kTLD; the
-  losing writer's edits stay in its own snapshot but leave the latest tree.
-  Replacing LWW with rebase-before-commit is prompts/126 (open). Two r/w
-  subdomains of one kTLD on one Mac are the same race on one machine
-  (prompts/124). Additional requirements:
-  - **Conflict notices surfaced to the UI**: when a poll detects an external
-    snapshot while dirty items exist, Go emits a `conflict.detected` event
+- **Q8 *(resolved, revised by prompts/126)* — conflicts**: per-item merge.
+  Every commit rebases onto the kTLD's latest first, so another repo client's
+  snapshot (another Mac, the kopia CLI, declutter) stays in the latest tree.
+  Item rules (user decisions, 2026-12-07): content changed on both sides keeps
+  ours; a metadata-only edit gives way; they deleted a folder we edited in →
+  only our edited items come back; we deleted a folder they edited in → only
+  their edited items come back; a folder's date alone is never a change.
+  kopia has no compare-and-swap, so a commit can be overtaken while it
+  uploads: it then merges the overtaking manifest three-way (`merge3`,
+  B = the latest it rebased onto) into one more manifest, at most 3 rounds,
+  and emits `commit.overtaken` if still overtaken. History keeps every
+  manifest. (Until 2026-12-07 this was last-writer-wins over the whole tree:
+  our commit, built on our base, dropped the other client's changes from the
+  latest; that rolled declutter's all-music layout back on 2026-12-06.) Two
+  r/w subdomains of one kTLD on one Mac are additionally serialized by the
+  per-kTLD commit lock (prompts/124). Additional requirements:
+  - **Conflict notices surfaced to the UI**: Go emits one `conflict.detected`
+    event per item (`item`) or path (`path`, from a merge) both sides changed
     (Q2 callback) → app UI notice; also recorded in the statistics log.
   - **Read-only mode**: per-subdomain toggle in the app UI, passed as an option on
     `repo.open`; Go rejects all mutating ops and Swift advertises read-only
@@ -959,7 +976,7 @@ clone it (`cp -c`, clonefile(2), atomic) and open the clone (runbook §4).
 | Q5 | Item metadata (xattrs, tags, mode) | **Revised** (prompts/112): round-trips through kopia via the fork's `DirEntry.Attributes`; store stays the sole source of truth; limits in §5 |
 | Q6 | Partial/ranged fetch | **Resolved**: required in v1 (media-archive use case) |
 | Q7 | Snapshot debounce policy | **Resolved**: 30 s quiet / 5 min cap; statistics logging required (§9.1) |
-| Q8 | Conflict handling | **Resolved**: LWW + UI conflict notices + per-subdomain read-only mode + async-mutation test framework |
+| Q8 | Conflict handling | **Resolved** (revised by prompts/126): rebase before commit + per-item merge + three-way merge of an overtaking manifest + UI conflict notices + per-subdomain read-only mode + async-mutation test framework |
 | Q9 | Feature cut | **Resolved**: no trash (recover via "Restore from…" a pinned-manifest r/o subdomain, [[054-ondemand-readonly-snapshot-mount-replaces-snapshots-subtree]] — superseded the original `.snapshots/` recovery story); Finder tags round-trip as item metadata (Q5, prompts/112); thumbnails are documented follow-on work |
 | Q10 | Appex network/proxy | **Resolved**: standard Go networking suffices |
 | Q11 | Deployment target and arch | **Resolved**: **arm64 only**; deployment target **macOS 26 "Tahoe" and later** (stated as "macOS 25+" — Apple's numbering jumped 15→26 for the 2025 release; flag if macOS 15 Sequoia was meant). Comfortably above the 12.3 partial-fetch floor |
@@ -1132,10 +1149,9 @@ Common preamble to prepend to every prompt:
   fixes"). Every item gets the capabilities of the session that answered
   it (`Extension.makeItem(_:from:)`), never of a second `session()` call,
   so items always match the mode `capsMode` records (prompts/146).
-- **Conflict detection** (Q8, LWW): before a snapshot, if the kTLD's latest
-  manifest advanced past the store's base, emit `conflict.detected` (→ os_log
-  now, app-UI notice later) + a stats `conflict` event; snapshot proceeds
-  against our base so both lineages survive.
+- **Conflict detection** (Q8): originally LWW (commit against our base, emit
+  `conflict.detected` if the latest had moved). Replaced by prompts/126: the
+  commit rebases onto the latest and reports conflicts per item.
 - On `snapshot.completed`, signal the working set so the newly-clean items pick
   up their kopia content versions and the snapshot appears under `.snapshots/`.
 - Acceptance **(verified)**: `tools/testsnap.sh write-accept` edits/creates/
@@ -1149,9 +1165,10 @@ Common preamble to prepend to every prompt:
   (`testsnap.sh accept`) + live write path (`testsnap.sh write-accept`), fixture
   restored afterward. Verified green (`3 passed, 0 failed`).
 - **Async-mutation conflict framework** (Q8): `TestConcurrentWriterConflict` —
-  a writer advances the kTLD while the session holds dirty edits; asserts
-  `conflict.detected` (event + stats), last-writer-wins, and **both lineages**
-  survive in `.snapshots/`.
+  a writer advances the kTLD while the session holds dirty edits; since
+  prompts/126 it asserts the per-item merge: `conflict.detected` naming the
+  file both changed, ours kept for it, the other writer's other change in the
+  latest, and its snapshot still in history.
 - **Error paths** (`errorpath_test.go` + `session.openErrorCode`): wrong
   password → `bad-password`, missing repo → `repo-not-found`, offline backend
   (Storj) → `repo-unreachable`, mapped to `notAuthenticated` /

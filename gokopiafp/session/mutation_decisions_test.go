@@ -392,22 +392,64 @@ func TestModifyModTimeAloneIsStored(t *testing.T) {
 		t.Errorf("after the commit: modTime %v dirty %v; want %v, clean", after.ModTime, after.Dirty, when)
 	}
 
-	// A locally created file and a directory take a date-only modify too.
+	// A locally created file takes a date-only modify too. (A folder
+	// doesn't, since prompts/126 decision 4: TestModifyFolderDateAloneIsNotStored.)
 	local := itemFrom(t, call(t, m, map[string]any{
 		"op": "item.create", "handle": handle,
 		"args": map[string]any{"parentID": "root", "name": "touch-143.txt", "type": "f", "contentPath": writeTemp(t, "x")},
 	}))
-	dir := itemFrom(t, call(t, m, map[string]any{
-		"op": "item.create", "handle": handle, "args": map[string]any{"parentID": "root", "name": "touch-143-dir", "type": "d"},
-	}))
 
-	for _, it := range []Item{local, dir} {
+	for _, it := range []Item{local} {
 		got := itemFrom(t, call(t, m, map[string]any{
 			"op": "item.modify", "handle": handle, "args": map[string]any{"itemID": it.ID, "modTime": when},
 		}))
 		if !got.ModTime.Equal(when) {
 			t.Errorf("date-only modify of %s answered %v; want %v", it.Name, got.ModTime, when)
 		}
+	}
+}
+
+// prompts/126 decision 4: a folder's date alone is not a change. It isn't
+// stored, nothing becomes modified, and no commit follows; the answer
+// carries the folder's date as it was.
+func TestModifyFolderDateAloneIsNotStored(t *testing.T) {
+	m := NewManager()
+	handle := openSession(t, m, false)
+	s := retargetSession(t, m, handle)
+
+	if _, err := s.repo.CreateSnapshot(contextForTest(), s.st, s.source, "seed", s.rec); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot)
+
+	root := enumerate(t, m, handle, "root")
+	when := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	created := itemFrom(t, call(t, m, map[string]any{
+		"op": "item.create", "handle": handle, "args": map[string]any{"parentID": "root", "name": "touch-126-dir", "type": "d"},
+	}))
+
+	for _, name := range []string{"docs", "media"} {
+		dir := root[name]
+
+		got := itemFrom(t, call(t, m, map[string]any{
+			"op": "item.modify", "handle": handle, "args": map[string]any{"itemID": dir.ID, "modTime": when},
+		}))
+		if !got.ModTime.Equal(dir.ModTime) {
+			t.Errorf("date-only modify of folder %s answered %v; want its own date %v", name, got.ModTime, dir.ModTime)
+		}
+	}
+
+	if n := s.st.DirtyCount(); n != 1 {
+		t.Errorf("%d modified records after date-only folder modifies; want 1 (the created folder)", n)
+	}
+
+	got := itemFrom(t, call(t, m, map[string]any{
+		"op": "item.modify", "handle": handle, "args": map[string]any{"itemID": created.ID, "modTime": when},
+	}))
+	if got.ModTime.Equal(when) {
+		t.Errorf("date-only modify of a new folder was stored: %v", got.ModTime)
 	}
 }
 

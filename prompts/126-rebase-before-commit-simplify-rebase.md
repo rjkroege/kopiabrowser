@@ -316,19 +316,123 @@ Tests (written first, `-race`):
 - `TestModifyFolderDateAloneIsNotStored` (session).
 - `TestConcurrentWriterConflict` rewritten for the per-item merge.
 
-### Stage 2: a tree merge for an overtaken commit (outline; designed after stage 1)
+### Stage 2: merging a commit another client overtook
 
-A pure function over kopia directory objects, no store:
-`merge3(B, T, O)` walks only folders whose ObjectIDs differ and builds an
-`fs.Directory` the uploader can short-circuit (the same shape as
-`splicedDir`). Rules are the stage 1 rules, at tree level. After a commit
-is overtaken, merge with B = the latest we rebased onto, T = the
-overtaking manifest, O = our new manifest; upload the merge as one more
-manifest; re-check; at most 3 rounds. `buildSpliceRoot` (124) becomes
-`merge3` where O changed only the subpath.
+Stage 1 rebases right before the upload, but kopia has no compare-and-swap
+on manifests: another client can save between our read of the latest (L)
+and our save (M). Their manifest X then has an earlier start time than M,
+so M is the latest and X's changes are missing from it. Stage 1 only
+reports that (`commit.overtaken`). Stage 2 merges it.
+
+**Detection.** After saving M, list the source. The overtakers are the
+manifests that started after L, other than ours.
+
+**The merge, `merge3(B, T, O)`** (`gokopiafp/merge3.go`): a three-way merge
+of kopia directory entries, no store. B = L's root, T = the overtaker's
+root, O = our root. It reads only folders whose ObjectIDs differ, so it
+costs the size of the changes. Per name, with b, t, o the entries (any may
+be absent) and "same" meaning the same encoded DirEntry:
+
+1. o same as b (or both absent): take t. Covers their delete.
+2. t same as b: take o. Covers our delete.
+3. t same as o: take o.
+4. o absent (we deleted), t changed: decision 3. Both folders: only what t
+   added or changed against b (content changes, recursively), or nothing if
+   that's empty; otherwise t.
+5. t absent (they deleted), o changed: decision 2, the mirror of 4. A
+   metadata-only change of ours (same ObjectID as b) gives way: deleted.
+6. Both present and changed:
+   - ours is metadata-only (o's ObjectID is b's): take t;
+   - theirs is metadata-only: take o;
+   - both folders: recurse, with b if b is a folder, else none;
+   - otherwise (content both sides, or the kind changed): keep o
+     (decision 1), and record a conflict.
+
+An entry taken whole is served from its DirEntry (`entryForBase`: the
+uploader reuses the object by ID, no reads). A merged folder is a
+`mergedDir` (like `splicedDir`) listing its merged children; its own
+metadata is ours where we have it, else theirs.
+
+**Saving.** The merged root is uploaded as one more manifest, tagged
+`kb.parent` = M, with the retention policy applied as for any commit.
+The store then rebases from M onto it (`Rebase`): clean records follow
+their changes, records edited during the upload stay modified. With
+several overtakers, each is merged in start-time order onto the
+running result, all against the same B. Then the source is listed again;
+at most 3 rounds. If it is still overtaken after that, `commit.overtaken`
+is emitted as in stage 1. That converges in practice and never loses
+data: every manifest stays in history.
+
+**Limits.** Every difference between L and an overtaker counts as theirs,
+and is taken wherever we didn't change the same item. A client that
+writes a whole tree from an older base (the kopia CLI, declutter) means
+that tree, so this is the intended reading, and it is the same rule the
+stage 1 rebase applies. An overtaker is a manifest that wasn't visible
+when we read L and started after it, so only a manifest really saved
+during our upload qualifies; across Macs with skewed clocks a manifest
+can be ordered wrongly, as with the 043 check.
+
+**Tests.**
+- `merge3` unit tests on the in-memory reader, one per rule.
+- `TestOvertakenCommitIsMerged` (two real clients): client 2's commit is
+  overtaken by client 1 during its upload (the test saves client 1's
+  commit from the upload hook, bypassing the per-kTLD lock as another Mac
+  would). The latest has both clients' changes, and client 2's store is
+  based on it.
 
 ### Stage 3: simplify `Rebase` (later)
 
 Move the poll-time rebase onto the same rules, then decide what of 047's
 lineage tombstones is still needed when B is always known. This also ends
 the dependence on `kb.parent`, which declutter doesn't set.
+
+## Update 2026-12-07: stages 1 and 2 implemented (branch fix-126)
+
+Commits on `fix-126` (worktree `~/tools/kopiabrowser-126`), not merged:
+`60adb95a` stage 1, `46da5427` stage 2, plus the design, the live check
+script and actionaudit commits around them.
+
+**Stage 1.** `rebaseBeforeCommit` (`gokopiafp/commitrebase.go`) runs
+`Rebase` under the per-kTLD commit lock right before the upload, when the
+source's latest is newer than the store's base; a commit left with
+nothing modified saves no manifest (`Committed: false`). The rebase rules
+carry decisions 1-4 (`store/merge126.go`: `MetadataOnly`, `Substantive`,
+`Detach`, `ReviveTombstoneDetached`; `rebase.go`: `keepOnlyEdits`,
+`pendingDeleteMeetsUpstream`, `bringBackChanged`). The whole-tree LWW
+`detectConflict` is gone; conflicts are per item. A folder's date alone is
+logged as `modTime ignored for folder` and not stored.
+
+**Stage 2.** `merge3` (`gokopiafp/merge3.go`) and `mergeOvertakers`
+(`commitrebase.go`) as designed above; `CreateSnapshotHolding` saves
+through `saveRoot`, shared with the merge. Merge conflicts are emitted as
+`conflict.detected` with `path`. `buildSpliceRoot` was not changed: it
+still serves 124's same-Mac case and is covered by the lock.
+
+**Tests.** New: `commit126_test.go` (4, two real clients),
+`rebase126_fake_test.go`, `merge3_test.go` (rules, metadata-only, and
+`TestOvertakenCommitIsMerged`, which fails with merging off: the latest
+then lacks the other client's changes). Changed on purpose:
+`TestConcurrentWriterConflict`, `TestConflictDetectedOnExternalAdvance`
+(now `TestExternalAdvanceWithoutOverlapIsNotConflict`),
+`TestSubpathSiblingCommitIsNotConflict`, the fixtures' external clients
+(`restoreTop`), and the 143 test (folder dates).
+
+**Gate (on the branch's build, guest revision ff1915b1):** `make test`
+(all Go packages) pass; `go test -race` of gokopiafp, store and session pass on stage 2;
+`vm-test-swift ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`,
+`vm-e2e` (accept, write-accept) pass; `vm-merge126` (two-writer,
+folder-date) pass, with actionaudit clean on the two-writer run. The
+writer log shows `[snapshot] rebased before commit` onto the CLI's
+manifest.
+
+**actionaudit.** Its rebase check compared the logged updated+added+removed
+with the diff's leaf count, but `Rebase` also reports each registered
+folder whose ObjectID changed, so any rebase with a nested change was a
+MISMATCH (on main too). It now accepts a sum up to the leaf count plus the
+changed ancestor folders.
+
+**Not verified live:** an overtaken commit. On the guest the fixture
+uploads in well under a second, so the CLI can't be timed into the
+window; `TestOvertakenCommitIsMerged` covers it with two real repository
+handles. Stage 3 (moving the poll rebase onto these rules, 047's lineage
+tombstones) is not started.

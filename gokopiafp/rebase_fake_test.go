@@ -419,8 +419,12 @@ func TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes(t *testing.T) {
 		t.Errorf("vanished-but-dirty-inside directory not reported as a conflict: %+v", res)
 	}
 
-	if _, ok := st.Get(docsID); !ok {
+	if docsRec, ok := st.Get(docsID); !ok {
 		t.Error("docs record itself was forgotten even though it shelters local content")
+	} else if docsRec.Base != nil {
+		// prompts/126 decision 2: only the local edit comes back, so docs
+		// is a local folder now, not the deleted base folder.
+		t.Error("docs is still base-backed: the deleted folder's other contents would come back")
 	}
 }
 

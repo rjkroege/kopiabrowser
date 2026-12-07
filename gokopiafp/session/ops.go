@@ -644,8 +644,9 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	s.markItemsChanged(affected...)
 
 	m.emit("snapshot.completed", map[string]any{
-		"manifest": res.Manifest.ID,
-		"source":   res.Manifest.Source,
+		"manifest":  res.Manifest.ID,
+		"source":    res.Manifest.Source,
+		"committed": res.Committed,
 	})
 
 	return okResponse(map[string]any{
@@ -1642,6 +1643,13 @@ func (s *Session) opItemModify(ctx context.Context, args json.RawMessage) []byte
 
 		log.Printf("[%s] item.modify content ok: id=%q", tag, a.ItemID)
 		s.noteWrite(a.ItemID)
+	} else if !a.ModTime.IsZero() && rec.Type == string(snapshot.EntryTypeDirectory) && rec.PackageType == "" {
+		// A folder's date alone is not a change (prompts/126 decision 4):
+		// a folder's mtime doesn't matter, and storing it made a commit
+		// that, from a stale base, rolled another client's snapshot back
+		// (2026-12-06). Answered with the folder's date as it is;
+		// fileproviderd writes that back to disk.
+		log.Printf("[%s] item.modify modTime ignored for folder: id=%q modTime=%s", tag, a.ItemID, a.ModTime.UTC().Format(time.RFC3339Nano))
 	} else if !a.ModTime.IsZero() {
 		// A date alone (`touch -t`: .contentModificationDate without
 		// .contents, fields=192) is stored on its own; answered as stored

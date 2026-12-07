@@ -24,7 +24,6 @@ package session
 // slot and releases it when done; run() only ever grants one at a time.
 
 import (
-	"context"
 	"time"
 
 	"github.com/pkg/errors"
@@ -325,8 +324,8 @@ func (s *Session) doSnapshot(trigger string) {
 	// Scope the upload to the session so close() can abort a wedged one.
 	ctx := s.snapshotContext()
 
-	conflict := s.detectConflict(ctx)
-
+	// The commit rebases onto the source's latest first (prompts/126);
+	// createSnapshotChecked reports that rebase's conflicts per item.
 	res, err := s.createSnapshotChecked(ctx, trigger, held)
 	if err != nil {
 		s.rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
@@ -335,87 +334,15 @@ func (s *Session) doSnapshot(trigger string) {
 		return
 	}
 
-	if conflict {
-		s.emit("conflict.detected", map[string]any{
-			"manifest": res.Manifest.ID,
-			"source":   res.Manifest.Source,
-			"note":     "an external snapshot advanced the source while local edits were pending; kept both (last-writer-wins)",
-		})
-		s.rec.Record(stats.ConflictEvent{Manifest: res.Manifest.ID, Trigger: trigger})
-	}
-
 	// The push is done and the affected items are clean; re-report them so the
 	// working-set change feed clears their "waiting to upload" badge / spinner.
 	s.uploading.Store(false)
 	s.markItemsChanged(affected...)
 
 	s.emit("snapshot.completed", map[string]any{
-		"manifest": res.Manifest.ID,
-		"source":   res.Manifest.Source,
-		"trigger":  trigger,
+		"manifest":  res.Manifest.ID,
+		"source":    res.Manifest.Source,
+		"trigger":   trigger,
+		"committed": res.Committed,
 	})
-}
-
-// detectConflict reports whether the source's latest snapshot has advanced
-// past the base this session snapshots against — i.e. another client wrote a
-// snapshot while we held local edits (design Q8, last-writer-wins).
-func (s *Session) detectConflict(ctx context.Context) bool {
-	base := s.st.GetMeta("baseManifest")
-	if base == "" {
-		return false
-	}
-
-	latest, err := s.repo.LatestSnapshot(ctx, s.source)
-	if err != nil {
-		return false
-	}
-
-	if latest.ID == base {
-		return false
-	}
-
-	if s.subpath == "" {
-		return true
-	}
-
-	return s.sliceMoved(ctx, base, latest)
-}
-
-// sliceMoved reports whether this subpath slice's subtree differs between
-// the base manifest and latest (prompts/183). Sibling slices share one
-// lineage (091), so a sibling's commit advances the source without touching
-// this slice; that is not a conflict. When the answer can't be worked out
-// (base aged out of the repository, slice missing from either manifest),
-// it reports true, the full-source answer.
-func (s *Session) sliceMoved(ctx context.Context, base string, latest gokopiafp.ManifestInfo) bool {
-	baseInfo, err := s.repo.LoadManifestInfo(ctx, base)
-	if err != nil {
-		return true
-	}
-
-	was, err := sliceObjectID(ctx, s.repo, baseInfo.RootEntry, s.subpath)
-	if err != nil {
-		return true
-	}
-
-	now, err := sliceObjectID(ctx, s.repo, latest.RootEntry, s.subpath)
-	if err != nil {
-		return true
-	}
-
-	return was != now
-}
-
-func sliceObjectID(ctx context.Context, dl gokopiafp.DirLister, rootJSON []byte, subpath string) (string, error) {
-	entryJSON, err := gokopiafp.DescendVia(ctx, dl, rootJSON, subpath)
-	if err != nil {
-		return "", err
-	}
-
-	de, err := gokopiafp.DecodeDirEntry(entryJSON)
-	if err != nil {
-		return "", err
-	}
-
-	return de.ObjectID.String(), nil
 }

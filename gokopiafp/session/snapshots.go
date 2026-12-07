@@ -369,16 +369,7 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 		return err
 	}
 
-	s.markItemsChanged(append(append([]string(nil), res.Updated...), res.Added...)...)
-	s.markItemsRemoved(res.Removed...)
-	s.noteFromRebase(append(append(append([]string(nil), res.Updated...), res.Added...), res.Removed...)...)
-
-	for _, id := range res.Conflicts {
-		s.emit("conflict.detected", map[string]any{
-			"item": id,
-			"note": "another client changed a file with pending local edits; kept local (last-writer-wins)",
-		})
-	}
+	s.reportRebase(res)
 
 	// Recorded on every successful Rebase call, not just when something
 	// actually changed: Rebase advances baseManifest unconditionally even
@@ -393,6 +384,23 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 	})
 
 	return nil
+}
+
+// reportRebase carries a rebase's changes to the working-set feed and
+// emits one conflict.detected per item both sides changed (prompts/126:
+// ours is kept for content; see gokopiafp.Rebase for the rules). Used by
+// the poll's rebase and by the commit's.
+func (s *Session) reportRebase(res gokopiafp.RebaseResult) {
+	s.markItemsChanged(append(append([]string(nil), res.Updated...), res.Added...)...)
+	s.markItemsRemoved(res.Removed...)
+	s.noteFromRebase(append(append(append([]string(nil), res.Updated...), res.Added...), res.Removed...)...)
+
+	for _, id := range res.Conflicts {
+		s.emit("conflict.detected", map[string]any{
+			"item": id,
+			"note": "another client changed this item while it had local changes; merged per prompts/126 (content: ours kept)",
+		})
+	}
 }
 
 // The working-set change feed carries mutable-top item churn to Finder:

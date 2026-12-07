@@ -1914,10 +1914,16 @@ the synthetic repo (§10), not on the host next to production domains.
   finds nothing with more suspicion than one that finds the expected
   046/047-shaped anomalies; the goal after any change is a *stable,
   understood* set of findings, not zero findings.
-- Conflict / async-mutation framework: `TestConcurrentWriterConflict`
-  (`gokopiafp/session/conflict_test.go`) — a writer advances the source while
-  the session holds dirty edits; asserts `conflict.detected`, last-writer-wins,
-  and that **both lineages** remain in `.snapshots/`.
+- Conflict / async-mutation framework (prompts/126): `TestConcurrentWriterConflict`
+  (`gokopiafp/session/conflict_test.go`) — another client commits while the
+  session holds edits; the commit rebases onto it and the latest has both
+  (per-item `conflict.detected` where both changed a file; ours kept).
+  `gokopiafp/commit126_test.go` and `merge3_test.go` cover two real clients,
+  including a commit overtaken during its upload. Live on the guest:
+  `make vm-merge126` (two-writer: the kopia CLI commits while the mount's
+  debounce is pending; folder-date: `touch -t` on a folder makes no commit).
+  The writer log shows `[snapshot] rebased before commit` and, for an
+  overtaken commit, `overtaken by ... merged as ...`.
 - Error paths (`errorpath_test.go`): wrong password → `bad-password`, missing
   repo → `repo-not-found`, offline backend classified `repo-unreachable`
   (mapped to `notAuthenticated` / `serverUnreachable` in the extension).
@@ -2004,6 +2010,7 @@ make vm-test-swift ARGS=--fixture   # both Swift suites on the guest
 make vm-ui-smoke             # the app's window lists KopiaTest
 make vm-package-roundtrip    # prompts/139: package write → snapshot → kopia restore → remount → materialize
 make vm-e2e                  # prompts/141: e2e.sh's live phases (accept, write-accept); restores the fixture
+make vm-merge126             # prompts/126: two-writer merge and folder dates; restores the fixture
 make vm-fixture              # put the fixture back afterwards
 ```
 

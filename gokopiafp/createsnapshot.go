@@ -11,6 +11,7 @@ import (
 
 	"github.com/pkg/errors"
 
+	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/repo"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
@@ -25,6 +26,22 @@ type SnapshotResult struct {
 	Manifest ManifestInfo
 	Counters OverlayCounters
 	Expired  int // manifests deleted by retention policy application
+	// Committed is false when nothing was saved: after rebasing onto the
+	// source's latest nothing was left to commit (prompts/126). Manifest is
+	// then the latest.
+	Committed bool
+	// Rebase is the commit-time rebase onto the source's latest
+	// (prompts/126), nil when the base was already the latest. The caller
+	// reports its changes to the working-set feed.
+	Rebase *RebaseResult
+	// Overtaken lists manifests another client saved while this commit
+	// uploaded that are still not merged after the merge rounds
+	// (prompts/126 stage 2): the latest may then be theirs, not ours.
+	Overtaken []string
+	// MergeConflicts lists the paths where merging an overtaking manifest
+	// met a change on both sides (prompts/126 stage 2; ours kept for
+	// content).
+	MergeConflicts []string
 }
 
 // afterOverlayHook, if non-nil, runs after the overlay is built (content frozen)
@@ -72,10 +89,17 @@ func (r *Repo) CreateSnapshot(ctx context.Context, st *store.Store, source, trig
 // for an item never committed, and the items stay modified for a later
 // snapshot (prompts/181).
 func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder, held map[string]bool) (SnapshotResult, error) {
-	// Held for the whole commit: from reading the latest snapshot (inside
-	// the subpath branch below) through SaveSnapshot and the store commit.
+	// Held for the whole commit: from reading the latest snapshot through
+	// SaveSnapshot, the merge of an overtaking manifest and the store commit.
 	defer lockSourceCommit(source)()
 
+	return r.createSnapshotLocked(ctx, st, source, trigger, rec, held)
+}
+
+// createSnapshotLocked is CreateSnapshotHolding for a caller holding the
+// source's commit lock. Tests call it directly to play a commit from another
+// Mac, which no lock in this process holds back.
+func (r *Repo) createSnapshotLocked(ctx context.Context, st *store.Store, source, trigger string, rec *stats.Recorder, held map[string]bool) (SnapshotResult, error) {
 	start := time.Now()
 
 	// Captured before the upload so the manifest this call produces is tagged
@@ -92,19 +116,6 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 
 	excluded := HeldSubtree(st, held)
 
-	for _, rec := range st.ModifiedRecords() {
-		if excluded[rec.ID] {
-			continue
-		}
-
-		log.Printf("[snapshot] modified going into upload (trigger=%s): id=%q type=%q parent=%q name=%q dirty=%v tombstone=%v",
-			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
-	}
-
-	if len(held) > 0 {
-		log.Printf("[snapshot] held at their committed version (trigger=%s): items=%v, %d modified records", trigger, sortedIDs(held), len(excluded))
-	}
-
 	// Another client may have written since either handle last looked: a
 	// sibling subdomain in another process (prompts/092), or another Mac or
 	// the kopia CLI whose snapshot this store has rebased onto (prompts/165).
@@ -120,6 +131,48 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 
 	if rerr := r.upload.Refresh(ctx); rerr != nil {
 		return SnapshotResult{}, errors.Wrap(rerr, "refreshing upload handle before commit")
+	}
+
+	// prompts/126: start from the source's latest, not from our base, so
+	// another client's snapshot stays in the latest tree. Our edits are
+	// kept per item (Rebase), theirs everywhere else.
+	cr, err := r.rebaseBeforeCommit(ctx, st, source, trigger, rec)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+
+	if cr.Result != nil {
+		parentManifest = st.GetMeta("baseManifest")
+		excluded = HeldSubtree(st, held)
+
+		if st.DirtyCount() == 0 {
+			// Every local change gave way to theirs, or was already in the
+			// latest: nothing to save.
+			log.Printf("[snapshot] nothing left to commit after rebasing onto %s (trigger=%s)", cr.Latest.ID, trigger)
+
+			return SnapshotResult{
+				Manifest: ManifestInfo{
+					ID:        cr.Latest.ID,
+					Source:    cr.Latest.Source,
+					StartTime: cr.Latest.StartTime,
+					RootEntry: cr.Root,
+				},
+				Rebase: cr.Result,
+			}, nil
+		}
+	}
+
+	for _, rec := range st.ModifiedRecords() {
+		if excluded[rec.ID] {
+			continue
+		}
+
+		log.Printf("[snapshot] modified going into upload (trigger=%s): id=%q type=%q parent=%q name=%q dirty=%v tombstone=%v",
+			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
+	}
+
+	if len(held) > 0 {
+		log.Printf("[snapshot] held at their committed version (trigger=%s): items=%v, %d modified records", trigger, sortedIDs(held), len(excluded))
 	}
 
 	root, ov, err := buildOverlay(r.upload, st, held, excluded)
@@ -181,49 +234,7 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 		afterOverlayHook()
 	}
 
-	var man *snapshot.Manifest
-
-	var expired int
-
-	err = repo.WriteSession(ctx, r.upload, repo.WriteSessionOptions{Purpose: "kopiabrowser snapshot"},
-		func(ctx context.Context, w repo.RepositoryWriter) error {
-			policyTree, perr := policy.TreeForSource(ctx, w, si)
-			if perr != nil {
-				return errors.Wrap(perr, "loading policy tree")
-			}
-
-			u := upload.NewUploader(w)
-
-			man, perr = u.Upload(ctx, uploadRoot, policyTree, si)
-			if perr != nil {
-				return errors.Wrap(perr, "uploading")
-			}
-
-			if parentManifest != "" {
-				if man.Tags == nil {
-					man.Tags = map[string]string{}
-				}
-
-				man.Tags[tagLineageParent] = parentManifest
-			}
-
-			if _, perr = snapshot.SaveSnapshot(ctx, w, man); perr != nil {
-				return errors.Wrap(perr, "saving snapshot manifest")
-			}
-
-			// Mirrors kopia's own `snapshot create` CLI command: apply the
-			// source's retention policy (keep-latest/hourly/daily/…) right after
-			// saving, so KopiaBrowser-made snapshots are thinned exactly like
-			// CLI-made ones instead of accumulating under .snapshots/ forever.
-			expiredIDs, perr := policy.ApplyRetentionPolicy(ctx, w, si, true)
-			if perr != nil {
-				return errors.Wrap(perr, "applying retention policy")
-			}
-
-			expired = len(expiredIDs)
-
-			return nil
-		})
+	man, expired, err := r.saveRoot(ctx, si, uploadRoot, parentManifest)
 	if err != nil {
 		rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
 		return SnapshotResult{}, err
@@ -254,12 +265,34 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 	}
 
 	// The read handle cached its manifest/index set at open and doesn't know
-	// about the snapshot the upload handle just wrote. Refresh it so history,
-	// polling and conflict detection (all on the read handle) see the new
-	// manifest — and so the next detectConflict doesn't read a stale "latest"
-	// that lags our own base and reports a spurious conflict.
+	// about the snapshot the upload handle just wrote. Refresh it so history
+	// and polling (both on the read handle) see the new manifest, and so the
+	// next commit's rebase doesn't read a stale "latest" that lags our own
+	// base.
 	if rerr := r.read.Refresh(ctx); rerr != nil {
 		return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle after snapshot")
+	}
+
+	// prompts/126 stage 2: another client may have saved while we
+	// uploaded. Merge it into one more manifest, so the latest has both.
+	mo, err := r.mergeOvertakers(ctx, st, si, source, subpath, cr.Latest, man, trigger, rec)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+
+	if mo.Manifest != nil {
+		man = mo.Manifest
+		storeRootJSON = mo.StoreRoot
+		expired += mo.Expired
+
+		if cr.Result == nil {
+			cr.Result = &RebaseResult{}
+		}
+
+		cr.Result.Updated = append(cr.Result.Updated, mo.Rebase.Updated...)
+		cr.Result.Added = append(cr.Result.Added, mo.Rebase.Added...)
+		cr.Result.Removed = append(cr.Result.Removed, mo.Rebase.Removed...)
+		cr.Result.Conflicts = append(cr.Result.Conflicts, mo.Rebase.Conflicts...)
 	}
 
 	rec.Record(stats.SnapshotEvent{
@@ -280,9 +313,61 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 			StartTime: man.StartTime.ToTime(),
 			RootEntry: storeRootJSON,
 		},
-		Counters: *ov.Counters,
-		Expired:  expired,
+		Counters:       *ov.Counters,
+		Expired:        expired,
+		Committed:      true,
+		Rebase:         cr.Result,
+		Overtaken:      mo.Still,
+		MergeConflicts: mo.Conflicts,
 	}, nil
+}
+
+// saveRoot uploads root as a new snapshot of si tagged with parent (the
+// lineage tag, when not empty), and applies the source's retention policy,
+// as kopia's own `snapshot create` does, so KopiaBrowser-made snapshots are
+// thinned like CLI-made ones. It returns the manifest and how many
+// manifests retention expired.
+func (r *Repo) saveRoot(ctx context.Context, si snapshot.SourceInfo, root fs.Directory, parent string) (*snapshot.Manifest, int, error) {
+	var (
+		man     *snapshot.Manifest
+		expired int
+	)
+
+	err := repo.WriteSession(ctx, r.upload, repo.WriteSessionOptions{Purpose: "kopiabrowser snapshot"},
+		func(ctx context.Context, w repo.RepositoryWriter) error {
+			policyTree, perr := policy.TreeForSource(ctx, w, si)
+			if perr != nil {
+				return errors.Wrap(perr, "loading policy tree")
+			}
+
+			man, perr = upload.NewUploader(w).Upload(ctx, root, policyTree, si)
+			if perr != nil {
+				return errors.Wrap(perr, "uploading")
+			}
+
+			if parent != "" {
+				if man.Tags == nil {
+					man.Tags = map[string]string{}
+				}
+
+				man.Tags[tagLineageParent] = parent
+			}
+
+			if _, perr = snapshot.SaveSnapshot(ctx, w, man); perr != nil {
+				return errors.Wrap(perr, "saving snapshot manifest")
+			}
+
+			expiredIDs, perr := policy.ApplyRetentionPolicy(ctx, w, si, true)
+			if perr != nil {
+				return errors.Wrap(perr, "applying retention policy")
+			}
+
+			expired = len(expiredIDs)
+
+			return nil
+		})
+
+	return man, expired, err
 }
 
 // sortedIDs is m's keys, sorted, for logs.
