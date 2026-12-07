@@ -310,14 +310,24 @@ func (s *Session) createSnapshotChecked(ctx context.Context, trigger string, hel
 }
 
 // reportCommitMerge reports what the commit's rebase onto the source's
-// latest changed (prompts/126), and a commit another client overtook while
-// it uploaded.
+// latest changed (prompts/126), the conflicts of merging a manifest another
+// client saved while the commit uploaded (stage 2), and any such manifest
+// left unmerged.
 func (s *Session) reportCommitMerge(res gokopiafp.SnapshotResult, trigger string) {
 	if res.Rebase != nil {
 		s.reportRebase(*res.Rebase)
 
 		if len(res.Rebase.Conflicts) > 0 {
 			s.rec.Record(stats.ConflictEvent{Manifest: res.Manifest.ID, Trigger: trigger})
+		}
+	}
+
+	for _, p := range res.MergeConflicts {
+		if s.emit != nil {
+			s.emit("conflict.detected", map[string]any{
+				"path": p,
+				"note": "another client saved this path while our commit uploaded; merged per prompts/126 (content: ours kept)",
+			})
 		}
 	}
 
