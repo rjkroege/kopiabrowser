@@ -385,3 +385,54 @@ can be ordered wrongly, as with the 043 check.
 Move the poll-time rebase onto the same rules, then decide what of 047's
 lineage tombstones is still needed when B is always known. This also ends
 the dependence on `kb.parent`, which declutter doesn't set.
+
+## Update 2026-12-07: stages 1 and 2 implemented (branch fix-126)
+
+Commits on `fix-126` (worktree `~/tools/kopiabrowser-126`), not merged:
+`60adb95a` stage 1, `46da5427` stage 2, plus the design, the live check
+script and actionaudit commits around them.
+
+**Stage 1.** `rebaseBeforeCommit` (`gokopiafp/commitrebase.go`) runs
+`Rebase` under the per-kTLD commit lock right before the upload, when the
+source's latest is newer than the store's base; a commit left with
+nothing modified saves no manifest (`Committed: false`). The rebase rules
+carry decisions 1-4 (`store/merge126.go`: `MetadataOnly`, `Substantive`,
+`Detach`, `ReviveTombstoneDetached`; `rebase.go`: `keepOnlyEdits`,
+`pendingDeleteMeetsUpstream`, `bringBackChanged`). The whole-tree LWW
+`detectConflict` is gone; conflicts are per item. A folder's date alone is
+logged as `modTime ignored for folder` and not stored.
+
+**Stage 2.** `merge3` (`gokopiafp/merge3.go`) and `mergeOvertakers`
+(`commitrebase.go`) as designed above; `CreateSnapshotHolding` saves
+through `saveRoot`, shared with the merge. Merge conflicts are emitted as
+`conflict.detected` with `path`. `buildSpliceRoot` was not changed: it
+still serves 124's same-Mac case and is covered by the lock.
+
+**Tests.** New: `commit126_test.go` (4, two real clients),
+`rebase126_fake_test.go`, `merge3_test.go` (rules, metadata-only, and
+`TestOvertakenCommitIsMerged`, which fails with merging off: the latest
+then lacks the other client's changes). Changed on purpose:
+`TestConcurrentWriterConflict`, `TestConflictDetectedOnExternalAdvance`
+(now `TestExternalAdvanceWithoutOverlapIsNotConflict`),
+`TestSubpathSiblingCommitIsNotConflict`, the fixtures' external clients
+(`restoreTop`), and the 143 test (folder dates).
+
+**Gate (on the branch's build, guest revision ff1915b1):** `make test`
+(all Go packages) pass; `go test -race` of session pass (stage 1);
+`vm-test-swift ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`,
+`vm-e2e` (accept, write-accept) pass; `vm-merge126` (two-writer,
+folder-date) pass, with actionaudit clean on the two-writer run. The
+writer log shows `[snapshot] rebased before commit` onto the CLI's
+manifest.
+
+**actionaudit.** Its rebase check compared the logged updated+added+removed
+with the diff's leaf count, but `Rebase` also reports each registered
+folder whose ObjectID changed, so any rebase with a nested change was a
+MISMATCH (on main too). It now accepts a sum up to the leaf count plus the
+changed ancestor folders.
+
+**Not verified live:** an overtaken commit. On the guest the fixture
+uploads in well under a second, so the CLI can't be timed into the
+window; `TestOvertakenCommitIsMerged` covers it with two real repository
+handles. Stage 3 (moving the poll rebase onto these rules, 047's lineage
+tombstones) is not started.
