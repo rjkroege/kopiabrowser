@@ -418,7 +418,7 @@ then lacks the other client's changes). Changed on purpose:
 (`restoreTop`), and the 143 test (folder dates).
 
 **Gate (on the branch's build, guest revision ff1915b1):** `make test`
-(all Go packages) pass; `go test -race` of session pass (stage 1);
+(all Go packages) pass; `go test -race` of gokopiafp, store and session pass on stage 2;
 `vm-test-swift ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`,
 `vm-e2e` (accept, write-accept) pass; `vm-merge126` (two-writer,
 folder-date) pass, with actionaudit clean on the two-writer run. The
