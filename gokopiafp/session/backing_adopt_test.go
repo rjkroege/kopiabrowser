@@ -104,7 +104,7 @@ func TestOpenAnswerCarriesBackingStateAfterDetachedTransition(t *testing.T) {
 
 	call(t, m, map[string]any{"op": "repo.detach", "handle": fresh.Handle})
 
-	f.externalCommit(t, func(*store.Store) {})
+	f.externalCommit(t, func(ext *store.Store) { f.restoreTop(t, ext, "media") })
 
 	if err := s2.rebaseToLatest(ctx); err != nil {
 		t.Fatalf("rebaseToLatest after media/ came back: %v", err)

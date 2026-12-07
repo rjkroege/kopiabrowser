@@ -250,16 +250,24 @@ func (w *rebaseWalk) rebaseDir(ctx context.Context, dirID string, newDirJSON []b
 
 		nc, present := newByName[rec.Name]
 		if !present {
-			// Vanished upstream. Keep local-only or locally-modified items (LWW);
-			// forget a clean base-backed subtree — unless it shelters a local
-			// edit underneath (e.g. a file created inside, or moved into, an
-			// otherwise-unmodified directory that another client just
-			// deleted): forgetSubtree recurses unconditionally, so forgetting
-			// here would destroy that edit with no copy left anywhere. Flag a
-			// conflict and keep the whole subtree instead.
+			// Vanished upstream. Keep local-only or content-modified items
+			// (ours wins); forget a base-backed subtree whose only local
+			// changes are metadata (prompts/126: a metadata-only edit gives
+			// way). A subtree sheltering a substantive local edit (a file
+			// created inside, or moved into, or edited in a directory another
+			// client just deleted) keeps only those edits and the folders on
+			// the path to them (prompts/126 decision 2): forgetting it whole
+			// would destroy the edit with no copy left anywhere.
 			if !rec.Dirty && rec.Base != nil {
-				if subtreeHasLocalEdits(st, rec.ID) {
+				if rec.Substantive() {
+					// A Moved record or a graft: the edit is the record itself.
 					res.Conflicts = append(res.Conflicts, rec.ID)
+				} else if st.SubtreeSubstantive(rec.ID) {
+					res.Conflicts = append(res.Conflicts, rec.ID)
+
+					if err := w.keepOnlyEdits(rec); err != nil {
+						return err
+					}
 				} else {
 					forgetSubtree(st, rec.ID, res)
 				}
@@ -279,7 +287,7 @@ func (w *rebaseWalk) rebaseDir(ctx context.Context, dirID string, newDirJSON []b
 		// would discard that content outright, so treat it as a conflict and
 		// keep the local record instead (LWW).
 		if string(ncDE.Type) != rec.Type {
-			if subtreeHasLocalEdits(st, rec.ID) {
+			if st.SubtreeSubstantive(rec.ID) {
 				res.Conflicts = append(res.Conflicts, rec.ID)
 
 				continue
@@ -317,6 +325,13 @@ func (w *rebaseWalk) rebaseDir(ctx context.Context, dirID string, newDirJSON []b
 
 		if !changed {
 			continue // identical ObjectID: this item and (for a dir) its subtree are unchanged
+		}
+
+		// They changed it: a metadata-only local edit gives way (prompts/126).
+		if rec.MetadataOnly() {
+			if err := st.DropLocalMetadata(rec.ID); err != nil {
+				return err
+			}
 		}
 
 		// A directory's own AdvanceBase is deferred until after its children are
@@ -378,6 +393,15 @@ func (w *rebaseWalk) rebaseDir(ctx context.Context, dirID string, newDirJSON []b
 		}
 
 		if capturedManifest, itemID, tombstoned := st.TombstoneManifestFor(dirID, name); tombstoned {
+			if capturedManifest == "" {
+				// Our delete isn't committed yet (prompts/126 decision 3).
+				if err := w.pendingDeleteMeetsUpstream(ctx, dirID, name, itemID, nc); err != nil {
+					return err
+				}
+
+				continue
+			}
+
 			if !w.lc.descendsFrom(w.newManifestID, capturedManifest) {
 				res.Conflicts = append(res.Conflicts, itemID)
 				continue
@@ -464,6 +488,183 @@ func (w *rebaseWalk) movedHere(ctx context.Context, dirID string, newByName map[
 	}
 
 	return nil
+}
+
+// keepOnlyEdits handles a base-backed directory another client deleted
+// that shelters substantive local edits (prompts/126 decision 2): it keeps
+// those edits and the folders on the path to them, and nothing else of the
+// deleted directory. A substantive record is kept whole (its own subtree is
+// ours); a folder on the path to one becomes local (Store.Detach), so the
+// commit lists only its registered children; everything else registered is
+// forgotten.
+func (w *rebaseWalk) keepOnlyEdits(rec store.Record) error {
+	st, res := w.st, w.res
+
+	if rec.Substantive() {
+		return nil
+	}
+
+	if !st.SubtreeSubstantive(rec.ID) {
+		forgetSubtree(st, rec.ID, res)
+		return nil
+	}
+
+	if rec.Base != nil {
+		if err := st.Detach(rec.ID); err != nil {
+			return err
+		}
+
+		res.Updated = append(res.Updated, rec.ID)
+	}
+
+	for _, c := range st.ChildrenOf(rec.ID) {
+		if err := w.keepOnlyEdits(c); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// pendingDeleteMeetsUpstream handles an upstream entry nc at dirID/name
+// where our own delete (tombstone itemID) isn't committed yet (prompts/126
+// decision 3). If they didn't change the entry since our base, our delete
+// stands. If they did, what they changed comes back: a file (or an entry
+// whose kind changed) whole, a directory as a local folder holding only the
+// entries they added or changed, on their paths.
+func (w *rebaseWalk) pendingDeleteMeetsUpstream(ctx context.Context, dirID, name, itemID string, nc []byte) error {
+	st, res := w.st, w.res
+
+	ts, ok := st.Get(itemID)
+	if !ok || ts.Base == nil {
+		return nil
+	}
+
+	oldDE, err := DecodeDirEntry(ts.Base)
+	if err != nil {
+		return err
+	}
+
+	ncDE, err := DecodeDirEntry(nc)
+	if err != nil {
+		return err
+	}
+
+	if oldDE.ObjectID == ncDE.ObjectID {
+		return nil // unchanged upstream: our delete stands
+	}
+
+	res.Conflicts = append(res.Conflicts, itemID)
+
+	if ncDE.Type != snapshot.EntryTypeDirectory || oldDE.Type != snapshot.EntryTypeDirectory {
+		if err := st.ClearTombstone(dirID, name); err != nil {
+			return err
+		}
+
+		id, err := st.Register(dirID, nc)
+		if err != nil {
+			return err
+		}
+
+		res.Added = append(res.Added, id)
+
+		return nil
+	}
+
+	id, err := st.ReviveTombstoneDetached(dirID, name)
+	if err != nil {
+		return err
+	}
+
+	res.Added = append(res.Added, id)
+
+	_, err = w.bringBackChanged(ctx, id, ts.Base, nc)
+
+	return err
+}
+
+// bringBackChanged registers under localDirID (a local folder) the entries
+// of upstream directory tJSON that differ from our base's bJSON: added or
+// changed files whole, changed subdirectories as local folders holding only
+// their own changes. It reports whether it registered anything; a
+// subdirectory left empty is not kept.
+func (w *rebaseWalk) bringBackChanged(ctx context.Context, localDirID string, bJSON, tJSON []byte) (bool, error) {
+	st, res := w.st, w.res
+
+	bKids, err := w.r.ReadDir(ctx, bJSON)
+	if err != nil {
+		return false, err
+	}
+
+	tKids, err := w.r.ReadDir(ctx, tJSON)
+	if err != nil {
+		return false, err
+	}
+
+	bByName := make(map[string]*snapshot.DirEntry, len(bKids))
+
+	for _, c := range bKids {
+		de, derr := DecodeDirEntry(c)
+		if derr != nil {
+			return false, derr
+		}
+
+		bByName[de.Name] = de
+	}
+
+	kept := false
+
+	for _, tc := range tKids {
+		tde, derr := DecodeDirEntry(tc)
+		if derr != nil {
+			return false, derr
+		}
+
+		bde, inB := bByName[tde.Name]
+		if inB && bde.ObjectID == tde.ObjectID {
+			continue
+		}
+
+		if inB && bde.Type == snapshot.EntryTypeDirectory && tde.Type == snapshot.EntryTypeDirectory {
+			sub, cerr := st.CreateLocalDir(localDirID, tde.Name, uint32(tde.Permissions), tde.ModTime.ToTime())
+			if cerr != nil {
+				return false, cerr
+			}
+
+			bJSONSub, eerr := EncodeDirEntry(bde)
+			if eerr != nil {
+				return false, eerr
+			}
+
+			subKept, berr := w.bringBackChanged(ctx, sub, bJSONSub, tc)
+			if berr != nil {
+				return false, berr
+			}
+
+			if !subKept {
+				if ferr := st.Forget(sub); ferr != nil {
+					return false, ferr
+				}
+
+				continue
+			}
+
+			res.Added = append(res.Added, sub)
+			kept = true
+
+			continue
+		}
+
+		id, rerr := st.Register(localDirID, tc)
+		if rerr != nil {
+			return false, rerr
+		}
+
+		res.Added = append(res.Added, id)
+		kept = true
+	}
+
+	return kept, nil
 }
 
 // tombstoned reports whether dirID/name holds a tombstone (a local delete or

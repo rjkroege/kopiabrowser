@@ -17,8 +17,11 @@ import (
 	"github.com/rjkroege/kopiabrowser/gokopiafp/store"
 )
 
-// externalCommit commits the fixture's seeded tree from another client,
-// after edit changes it.
+// externalCommit commits from another client, up to date with the
+// source's latest, after edit changes it. (Before prompts/126 it started
+// from the seeded tree and relied on the commit overwriting the latest
+// whole; a commit now keeps the latest's changes, so a client that brings
+// something back has to say so: restoreTop.)
 func (f *subpathFixture) externalCommit(t *testing.T, edit func(ext *store.Store)) {
 	t.Helper()
 
@@ -29,7 +32,8 @@ func (f *subpathFixture) externalCommit(t *testing.T, edit func(ext *store.Store
 
 	t.Cleanup(func() { ext.Close() }) //nolint:errcheck
 
-	if err := ext.Hydrate(f.seeded.RootEntry, "", f.seeded.ID, f.seeded.StartTime); err != nil {
+	latest := f.latest(t)
+	if err := ext.Hydrate(latest.RootEntry, "", latest.ID, latest.StartTime); err != nil {
 		t.Fatal(err)
 	}
 
@@ -37,6 +41,21 @@ func (f *subpathFixture) externalCommit(t *testing.T, edit func(ext *store.Store
 
 	if _, err := f.r.CreateSnapshot(f.ctx, ext, f.src, "external", nil); err != nil {
 		t.Fatalf("external CreateSnapshot: %v", err)
+	}
+}
+
+// restoreTop puts the seeded tree's top-level directory name back, as a
+// client restoring it from an older snapshot would.
+func (f *subpathFixture) restoreTop(t *testing.T, ext *store.Store, name string) {
+	t.Helper()
+
+	dirJSON, err := f.r.DescendPath(f.ctx, f.seeded.RootEntry, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ext.Graft(store.RootID, dirJSON); err != nil {
+		t.Fatalf("Graft(%s): %v", name, err)
 	}
 }
 
@@ -140,7 +159,7 @@ func TestSubpathDeletedFromSourceIsBackingGone(t *testing.T) {
 	for len(fired) > 0 {
 		<-fired
 	}
-	f.externalCommit(t, func(*store.Store) {})
+	f.externalCommit(t, func(ext *store.Store) { f.restoreTop(t, ext, "media") })
 
 	if err := s.rebaseToLatest(ctx); err != nil {
 		t.Fatalf("rebaseToLatest after media/ came back: %v", err)

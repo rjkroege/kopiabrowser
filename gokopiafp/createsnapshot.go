@@ -25,6 +25,17 @@ type SnapshotResult struct {
 	Manifest ManifestInfo
 	Counters OverlayCounters
 	Expired  int // manifests deleted by retention policy application
+	// Committed is false when nothing was saved: after rebasing onto the
+	// source's latest nothing was left to commit (prompts/126). Manifest is
+	// then the latest.
+	Committed bool
+	// Rebase is the commit-time rebase onto the source's latest
+	// (prompts/126), nil when the base was already the latest. The caller
+	// reports its changes to the working-set feed.
+	Rebase *RebaseResult
+	// Overtaken lists manifests another client saved while this commit
+	// uploaded (prompts/126). The latest is then theirs, not ours.
+	Overtaken []string
 }
 
 // afterOverlayHook, if non-nil, runs after the overlay is built (content frozen)
@@ -92,19 +103,6 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 
 	excluded := HeldSubtree(st, held)
 
-	for _, rec := range st.ModifiedRecords() {
-		if excluded[rec.ID] {
-			continue
-		}
-
-		log.Printf("[snapshot] modified going into upload (trigger=%s): id=%q type=%q parent=%q name=%q dirty=%v tombstone=%v",
-			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
-	}
-
-	if len(held) > 0 {
-		log.Printf("[snapshot] held at their committed version (trigger=%s): items=%v, %d modified records", trigger, sortedIDs(held), len(excluded))
-	}
-
 	// Another client may have written since either handle last looked: a
 	// sibling subdomain in another process (prompts/092), or another Mac or
 	// the kopia CLI whose snapshot this store has rebased onto (prompts/165).
@@ -120,6 +118,48 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 
 	if rerr := r.upload.Refresh(ctx); rerr != nil {
 		return SnapshotResult{}, errors.Wrap(rerr, "refreshing upload handle before commit")
+	}
+
+	// prompts/126: start from the source's latest, not from our base, so
+	// another client's snapshot stays in the latest tree. Our edits are
+	// kept per item (Rebase), theirs everywhere else.
+	cr, err := r.rebaseBeforeCommit(ctx, st, source, trigger, rec)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+
+	if cr.Result != nil {
+		parentManifest = st.GetMeta("baseManifest")
+		excluded = HeldSubtree(st, held)
+
+		if st.DirtyCount() == 0 {
+			// Every local change gave way to theirs, or was already in the
+			// latest: nothing to save.
+			log.Printf("[snapshot] nothing left to commit after rebasing onto %s (trigger=%s)", cr.Latest.ID, trigger)
+
+			return SnapshotResult{
+				Manifest: ManifestInfo{
+					ID:        cr.Latest.ID,
+					Source:    cr.Latest.Source,
+					StartTime: cr.Latest.StartTime,
+					RootEntry: cr.Root,
+				},
+				Rebase: cr.Result,
+			}, nil
+		}
+	}
+
+	for _, rec := range st.ModifiedRecords() {
+		if excluded[rec.ID] {
+			continue
+		}
+
+		log.Printf("[snapshot] modified going into upload (trigger=%s): id=%q type=%q parent=%q name=%q dirty=%v tombstone=%v",
+			trigger, rec.ID, rec.Type, rec.ParentID, rec.Name, rec.Dirty, rec.Tombstone)
+	}
+
+	if len(held) > 0 {
+		log.Printf("[snapshot] held at their committed version (trigger=%s): items=%v, %d modified records", trigger, sortedIDs(held), len(excluded))
 	}
 
 	root, ov, err := buildOverlay(r.upload, st, held, excluded)
@@ -254,12 +294,28 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 	}
 
 	// The read handle cached its manifest/index set at open and doesn't know
-	// about the snapshot the upload handle just wrote. Refresh it so history,
-	// polling and conflict detection (all on the read handle) see the new
-	// manifest — and so the next detectConflict doesn't read a stale "latest"
-	// that lags our own base and reports a spurious conflict.
+	// about the snapshot the upload handle just wrote. Refresh it so history
+	// and polling (both on the read handle) see the new manifest, and so the
+	// next commit's rebase doesn't read a stale "latest" that lags our own
+	// base.
 	if rerr := r.read.Refresh(ctx); rerr != nil {
 		return SnapshotResult{}, errors.Wrap(rerr, "refreshing read handle after snapshot")
+	}
+
+	// prompts/126: another client may have saved while we uploaded. Found
+	// only now; stage 2 merges it.
+	var overtaken []string
+
+	if !cr.Latest.StartTime.IsZero() {
+		ot, oerr := r.overtakenBy(ctx, source, string(man.ID), cr.Latest.StartTime)
+		if oerr != nil {
+			log.Printf("[snapshot] checking for a commit that overtook %s: %v", man.ID, oerr)
+		}
+
+		overtaken = ot
+		if len(overtaken) > 0 {
+			log.Printf("[snapshot] commit %s overtaken by %v (trigger=%s)", man.ID, overtaken, trigger)
+		}
 	}
 
 	rec.Record(stats.SnapshotEvent{
@@ -280,8 +336,11 @@ func (r *Repo) CreateSnapshotHolding(ctx context.Context, st *store.Store, sourc
 			StartTime: man.StartTime.ToTime(),
 			RootEntry: storeRootJSON,
 		},
-		Counters: *ov.Counters,
-		Expired:  expired,
+		Counters:  *ov.Counters,
+		Expired:   expired,
+		Committed: true,
+		Rebase:    cr.Result,
+		Overtaken: overtaken,
 	}, nil
 }
 

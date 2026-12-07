@@ -537,49 +537,40 @@ func containsName(names []string, want string) bool {
 }
 
 // prompts/183: a sibling slice's commit advances the shared source but not
-// this slice's subtree, so it is not a conflict. A commit that does change
-// this slice's subtree still is.
+// this slice's subtree, so it is not a conflict. Since prompts/126 neither
+// is another client's commit to the same slice that changes other files:
+// the commit rebases onto it, and the slice has both.
 func TestSubpathSiblingCommitIsNotConflict(t *testing.T) {
 	f := newSubpathFixture(t)
 	m := NewManager()
+	events := captureEvents(m)
 
 	hA := f.openSlice(t, m, "media")
 	hB := f.openSlice(t, m, "docs")
 	hC := f.openSlice(t, m, "media") // a second client on A's slice
 
-	sess := func(h uint64) *Session {
-		s, ok := m.session(h)
-		if !ok {
-			t.Fatal("no session")
-		}
-
-		// detectConflict reads through the session's own handle; refresh it
-		// so it sees the other sessions' commits, as the poll does live.
-		if err := s.repo.Refresh(f.ctx); err != nil {
-			t.Fatal(err)
-		}
-
-		return s
-	}
-
 	createFile(t, m, hB, "root", "from-b.txt", "b\n")
 	commit(t, m, hB)
-
-	createFile(t, m, hA, "root", "from-a.txt", "a\n")
 
 	if latest := f.latest(t); latest.ID == f.seeded.ID {
 		t.Fatal("B's commit did not advance the source")
 	}
 
-	if sess(hA).detectConflict(f.ctx) {
-		t.Fatal("slice media: sibling docs's commit reported as a conflict")
-	}
-
+	createFile(t, m, hA, "root", "from-a.txt", "a\n")
 	commit(t, m, hA)
 
 	createFile(t, m, hC, "root", "from-c.txt", "c\n")
+	commit(t, m, hC)
 
-	if !sess(hC).detectConflict(f.ctx) {
-		t.Fatal("slice media (second session): A's commit to the same slice not reported as a conflict")
+	if n := events.count("conflict.detected"); n != 0 {
+		t.Errorf("%d conflict.detected events; want none (no item changed on both sides)", n)
+	}
+
+	latest := f.latest(t)
+
+	for _, p := range []string{"docs/from-b.txt", "media/from-a.txt", "media/from-c.txt"} {
+		if _, err := f.r.DescendPath(f.ctx, latest.RootEntry, p); err != nil {
+			t.Errorf("%s missing from the latest: %v", p, err)
+		}
 	}
 }
