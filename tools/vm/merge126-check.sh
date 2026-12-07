@@ -10,8 +10,14 @@
 #                our two changes, so theirs are still in the latest.
 #   folder-date  `touch -t` a folder in the mount: no commit follows
 #                (decision 4), and the writer logs the date as ignored.
+#   readd        delete code/src/file01.go in the mount and let it commit;
+#                then the kopia CLI commits the source directory, which still
+#                has the file. The file comes back in the mount after a poll:
+#                another client added it after our base (stage 3; with 047's
+#                lineage tombstones it stayed hidden, as a conflict, because
+#                the CLI's manifest has no kb.parent).
 #
-#   tools/vm/merge126-check.sh [two-writer|folder-date]   default: both
+#   tools/vm/merge126-check.sh [two-writer|folder-date|readd]   default: all
 #
 # Both change the fixture; make vm-fixture runs on exit, pass or fail.
 set -euo pipefail
@@ -26,7 +32,7 @@ MNT='$HOME/Library/CloudStorage/KopiaBrowser-KopiaTest'
 WLOG='$HOME/Library/Group\ Containers/L3UL39T9CD.org.liqui.kopiabrowser/logs/writer-stderr.log'
 # perl alarm: a dead domain makes file access in the mount hang (runbook §0).
 T="perl -e 'alarm 60; exec @ARGV'"
-PHASES="${1:-two-writer folder-date}"
+PHASES="${1:-two-writer folder-date readd}"
 
 fail() { echo "MERGE126: FAIL: $*" >&2; exit 1; }
 
@@ -152,6 +158,54 @@ folder_date() {
   echo "FOLDER-DATE: PASS (no commit within 60 s)"
 }
 
+poll_now() {
+  guest "$GUEST_QUIT_APP; open -n $DEPLOY_DIR/$APP_NAME --args --poll-now"
+}
+
+wait_for() {
+  local n=$(($1 / 3)) i
+  for ((i = 0; i < n; i++)); do
+    guest "$2" >/dev/null 2>&1 && return 0
+    sleep 3
+  done
+  return 1
+}
+
+readd() {
+  echo "== readd: delete a file in a fresh mount =="
+  fresh_mount
+  local f=code/src/file01.go before ours theirs lines i
+  guest "$T ls $MNT/$f >/dev/null" || fail "$f missing from the mount"
+  guest "[ -f $SRC_DIR/$f ]" || fail "$f missing from the source directory"
+  before=$(latest)
+  lines=$(guest "wc -l <$WLOG" | tr -d ' ')
+  guest "$T rm $MNT/$f" || fail "rm $f in the mount failed"
+
+  ours=
+  for i in $(seq 36); do
+    sleep 5
+    ours=$(latest)
+    [ "$ours" != "$before" ] && break
+    ours=
+  done
+  [ -n "$ours" ] || fail "no commit of the delete within 180s"
+  echo "our delete committed as $ours"
+
+  echo "== readd: the kopia CLI commits the source directory, which still has $f =="
+  tools/vm/vkopia.sh snapshot create "$SRC_DIR" --no-progress >/dev/null 2>&1 || fail "kopia snapshot create failed"
+  theirs=$(latest)
+  [ "$theirs" != "$ours" ] || fail "kopia snapshot create made no new manifest"
+  echo "their snapshot $theirs; --poll-now"
+  poll_now
+  wait_for 90 "$T ls $MNT/$f" || fail "$f didn't come back in the mount within 90s of --poll-now"
+  if guest "tail -n +$((lines + 1)) $WLOG | grep -qE 'conflict\.detected|\"conflicts\":[1-9]'"; then
+    guest "tail -n +$((lines + 1)) $WLOG | grep -E 'conflict\.detected|\"conflicts\":[1-9]' | head -5" >&2
+    fail "the writer logged a conflict for the re-add"
+  fi
+  audit "$lines"
+  echo "READD: PASS"
+}
+
 guest "[ -f $GUEST_TESTREPO/.complete ]" || fail "no test repo on the guest; run make vm-fixture"
 trap restore EXIT
 
@@ -159,7 +213,8 @@ for p in $PHASES; do
   case "$p" in
   two-writer) two_writer ;;
   folder-date) folder_date ;;
-  *) fail "unknown phase $p (two-writer, folder-date)" ;;
+  readd) readd ;;
+  *) fail "unknown phase $p (two-writer, folder-date, readd)" ;;
   esac
 done
 
