@@ -1,11 +1,11 @@
 ---
 id: 126
 title: "A commit against a stale mutable top drops another client's snapshot from the kTLD's latest tree: rebase onto the latest before committing, and simplify Rebase around kopia's write-once trees"
-status: backlog
+status: in-progress
 priority: high
 type: design
 created: 2026-11-06
-updated: 2026-11-13
+updated: 2026-12-07
 tags: [rebase, commit, multi-client, lineage, kopia-immutability, conflict]
 ---
 
@@ -137,3 +137,198 @@ rather than prevents; there's no lock across machines.
 ## Update 2026-11-13
 
 - Reviewed (user): stays backlog, high. No second writer today, but other tools and platforms writing the same sources are planned, so the multi-client case will come. Resume later.
+
+## Update 2026-12-06: it happened live, with declutter as the second writer
+
+The second writer the 2026-11-13 review expected already exists:
+kopiadeclutter's `declutter domain build --publish` writes synthetic
+kTLDs such as `declutter@synthetic:/all-music`. Robert mounts that kTLD
+r/w (Apple Music's library lives in its `music/`), so declutter and the
+writer both commit it. On 2026-12-06 the writer's commit dropped
+declutter's snapshot from the latest tree, exactly as in Context's
+scenario.
+
+**Timeline** (manifests of `declutter@synthetic:/all-music`, from
+`kopia manifest list --filter=type:snapshot --filter=path:/all-music`):
+
+| time (EST) | manifest | root | written by | parent tag |
+|---|---|---|---|---|
+| 11:08:30 | `90ae559d…` | `k57659973…` | writer | `23652bd4…` |
+| 13:07:04 | `e979836b…` | `k89971797…` | declutter (new layout) | none |
+| 14:38:28 | `845ca586…` | `ka527c0d…` | writer | `90ae559d…` |
+| 14:42:41 | `b7fccba1…` | `k89971797…` | declutter (republished by hand) | none |
+
+- The mounted top's base was `90ae559d` (old layout: `music/`,
+  `music-imported/`, `new/`).
+- declutter published a new layout at 13:07: `imported/`,
+  `new-complete/`, `new-incomplete/`, `new-replaceable/`,
+  `replaced-complete/` and `replaced-incomplete/`, each split by letter.
+- No rebase ran on the mount between 13:07 and 14:38. Its log shows no
+  `[rebase]` line that day.
+- At 14:38 the writer committed `90ae559d` plus its edits. The latest
+  went back to the old layout, and the mount kept showing it.
+- Robert unmounted at about 14:38, and the commit landed then.
+  `writer-stderr.log` was last written on Nov 29, so the commit's
+  trigger isn't recorded.
+
+**The only edit was a directory mtime.** `kopia diff k57659973…
+ka527c0d…` reports one change: `./music-imported` mtime 04:26:52 →
+14:37:57. No file was added, removed or modified. Something touching a
+folder in the mount was enough to roll the whole 266.8 GB tree back.
+
+**Why the existing pieces didn't stop it:**
+- **The rebase only runs on polls.** `rebaseToLatest` runs only from
+  `workingSetChangesFrom` (`session/snapshots.go:505`), when
+  fileproviderd asks for changes. A quiet mount, or one being unmounted,
+  never asks.
+- **The commit doesn't re-read the latest.** `CreateSnapshotHolding`
+  (`createsnapshot.go`) builds from `baseManifest` for a whole-kTLD
+  domain. Only the subpath branch re-reads `LatestSnapshot`
+  (124/091/092).
+- **The conflict signal changes nothing.** `doSnapshot`'s
+  `detectConflict` (`debounce.go:328`) at most emits
+  `conflict.detected` after LWW has already happened (Q8).
+- **The lineage check can't see declutter's snapshots.** declutter
+  doesn't set `kb.parent`, so its manifests end the chain the 047
+  descent check (`lineageChecker`) walks. This doesn't matter for the
+  overwrite, but it does matter for the merge's tombstone handling.
+  Either the merge stops depending on lineage (Context's B/T/O idea), or
+  declutter tags its parent. That fix would go in kopiadeclutter.
+
+**The edit-free case is the cheap one to fix first.** A commit whose
+dirty records hold no content changes (mtimes only, or nothing that
+differs from T) could rebase and drop them, or skip the commit, when the
+latest has moved. That needs no conflict policy, and it would have
+prevented this. The general three-way merge (Task 2) is still needed for
+real edits on both sides.
+
+**Recovered** by republishing from declutter (root `k89971797…` again,
+manifest `b7fccba1`). Nothing was lost: the writer's only change was the
+mtime, and declutter copies `music/` from the latest snapshot.
+
+**Until this is fixed (kopiadeclutter runbook):** unmount a r/w mount
+of a synthetic kTLD before publishing to it, and mount it again after.
+Don't touch a mount that was open across a publish.
+
+**Priority:** this is no longer only planned. A second writer runs
+whenever Robert publishes all-music while it is mounted.
+
+
+## Design 2026-12-07
+
+### Decisions (user, 2026-12-07)
+
+1. **Both sides changed a file's content:** keep ours, and emit
+   `conflict.detected` for that item. The latest keeps every other change
+   of theirs.
+2. **They deleted a folder, we changed something inside it:** bring back
+   only what we changed, and the folders on the path to it. Nothing else
+   of the deleted folder comes back.
+3. **We deleted a folder (not yet committed), they changed something
+   inside it:** bring back only what they changed, and the folders on the
+   path to it. Symmetric with 2. For a single file: they changed it, we
+   deleted it, their file comes back.
+4. **A folder's mtime alone never makes a commit.** `item.modify` with only
+   `.contentModificationDate` on a plain folder (not a package) is answered
+   without storing it. A folder's date doesn't matter.
+
+### Inventory (Task 1)
+
+What `Rebase` and the commit path guarantee today, and what pins each:
+
+| Guarantee | Pinned by | After this change |
+|---|---|---|
+| 034: a rebase never moves onto a latest older than our own base | `TestRebaseToLatestDoesNotResurrectAcrossStaleReadHandle` | kept: the commit-time rebase uses the same newer-than-base check |
+| 043: the newer-than-base check uses `baseManifestTime`, not the base's ID still being listed | `TestRebaseToLatestProceedsWhenBaseManifestIDIsNoLongerListed` | kept |
+| 044: a rebase's changes reach the working-set feed | `TestWorkingSetCarriesRebaseChanges`, `TestRebaseFeedCarriesAChangedChildOfEveryChangedContainer` | kept, and also for the commit-time rebase |
+| 047: a confirmed delete isn't resurrected by a stale second writer (lineage check) | `TestRebaseTombstoneNotResurrected`, `TestRebaseDoesNotResurrectTombstoneAcrossStaleManifestEvenAfterOwnCommit`, `TestRebaseAllowsLegitimateRecreationProvenByLineage`, `TestSecondWriterResurrectsDeleteCommittedByFirstWriter` | kept in stage 1; revisited in stage 3 |
+| 047: one actor slot serializes commit, poll and rebase | `TestConcurrentManualSnapshotRacesDebounceFire` | kept: the commit-time rebase runs inside the commit, under the slot |
+| 069: put-back grafts count as modified | `TestPutBack*` | kept |
+| 091/092/183: subpath slices share one lineage; a sibling's commit isn't a conflict; no nesting | `TestSubpath*`, `TestSubpathSlicesShareOneLineage` | kept: a subpath store rebases onto its slice of the latest |
+| 124: commits of one kTLD in one process are sequential | `TestSubpathConcurrentCommitsKeepBothEdits` | kept |
+| 155: uncommitted moves are kept | `TestRebaseKeeps*`, `TestRebaseMovedDirectoryTakesUpstreamEdits` | kept |
+| 075 E2: commits blocked when the source's content is gone | `TestCollectedSourceBlocksCommits` and the rest of `backing_test.go` | kept |
+| 181: held items stay at their committed version | `session/hold_test.go` | kept: held items are dirty records, which the rebase keeps |
+| Q8: a commit against a moved latest is last-writer-wins over the whole tree, then `conflict.detected` | `TestConcurrentWriterConflict` | **changed on purpose**: per-item merge; see below |
+| A folder another client deleted, with our edit inside, comes back whole | `TestRebasePreservesDirtyDescendantWhenCleanAncestorVanishes`, `TestRebaseKeepsMoveIntoUpstreamDeletedDir` | **changed on purpose** (decision 2): only the edited items and their folders come back |
+
+### Stage 1: rebase before commit
+
+All in `CreateSnapshotHolding`, under the per-kTLD commit lock and after
+both handles are refreshed, so every commit path (debounce, explicit
+`snapshot.create`, the commit at close) gets it:
+
+1. Read the source's latest. If it's newer than our base (the 034/043
+   check), run `Rebase` onto it: onto the latest's root, or for a subpath
+   store onto the slice at the subpath. The result goes back to the
+   session in `SnapshotResult.Rebase`; the session reports it to the
+   working-set feed and emits per-item `conflict.detected`, as the poll
+   does. A `rebase` stats event records the base transition for
+   actionaudit.
+2. If nothing is modified after the rebase, don't upload:
+   `SnapshotResult.Committed` is false and its manifest is the latest.
+   (Held items alone never reach here; `doSnapshot` stops earlier.)
+3. Otherwise build the overlay on the new base and commit as today. The
+   result is T plus our edits.
+
+`detectConflict` and its whole-tree "last-writer-wins" event go away:
+conflicts now come per item from the rebase.
+
+Rules added to `rebaseDir` (the B/T/O view: B is a record's `Base`, T the
+latest's entry, O the record):
+
+- **Metadata-only edits give way.** A record whose only change is local
+  metadata (`MetaModified`, not `Dirty`, not moved, has a Base) takes T's
+  entry when T changed it, dropping the local metadata, and is forgotten
+  when T deleted it. Metadata-only records no longer protect a deleted
+  folder.
+- **Decision 2.** When T deleted a folder that holds substantive local
+  edits (content, created, moved in), the folders on the path to each edit
+  become local folders (no Base, metadata kept), clean registered children
+  that aren't on such a path are forgotten, and tombstones under them are
+  dropped. The overlay of a folder without a Base lists only its store
+  children, so nothing else of the deleted folder is uploaded.
+- **Decision 3.** When we have a pending (not yet committed) delete of a
+  name and T's entry there differs from the deleted record's Base: for a
+  file, the tombstone is cleared and T's file is registered. For a folder,
+  diff B's folder against T's: the tombstone is cleared, the folder comes
+  back as a local folder, and each file T added or changed is registered
+  under local folders on its path. A pending delete whose entry T didn't
+  change stays deleted and is no longer flagged as a conflict.
+- **Decision 4** is in `session/ops.go` (`item.modify`), not the rebase.
+
+What stage 1 doesn't close: a commit overtaken during its own upload. kopia
+has no compare-and-swap, so another client can save between our read of the
+latest and our save. Stage 1 detects it (after saving, list the source; a
+manifest that isn't ours with a start time after our read) and logs and
+emits `commit.overtaken`. The window shrinks from hours (until the next
+poll) to one upload.
+
+Tests (written first, `-race`):
+- `TestCommitKeepsOtherClientsSnapshot` (gokopiafp, two repo handles on the
+  P0 fixture as two clients): client 1 adds a file and deletes a folder;
+  client 2, based on the older snapshot, edits another file's content and
+  only the metadata of the deleted folder, then commits. The latest has
+  client 1's file, the folder stays deleted, client 2's edit is there.
+- `TestCommitMetadataOnlyAfterLatestMovedSavesNothing`: the all-music
+  shape. No new manifest; the base moves to the latest.
+- Decision 2 and 3 cases in `rebase_fake_test.go`.
+- `TestModifyFolderDateAloneIsNotStored` (session).
+- `TestConcurrentWriterConflict` rewritten for the per-item merge.
+
+### Stage 2: a tree merge for an overtaken commit (outline; designed after stage 1)
+
+A pure function over kopia directory objects, no store:
+`merge3(B, T, O)` walks only folders whose ObjectIDs differ and builds an
+`fs.Directory` the uploader can short-circuit (the same shape as
+`splicedDir`). Rules are the stage 1 rules, at tree level. After a commit
+is overtaken, merge with B = the latest we rebased onto, T = the
+overtaking manifest, O = our new manifest; upload the merge as one more
+manifest; re-check; at most 3 rounds. `buildSpliceRoot` (124) becomes
+`merge3` where O changed only the subpath.
+
+### Stage 3: simplify `Rebase` (later)
+
+Move the poll-time rebase onto the same rules, then decide what of 047's
+lineage tombstones is still needed when B is always known. This also ends
+the dependence on `kb.parent`, which declutter doesn't set.
