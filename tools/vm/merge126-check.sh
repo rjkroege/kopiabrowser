@@ -54,13 +54,14 @@ fresh_mount() {
   tools/vm/attach.sh --reset >/dev/null
   guest "for i in \$(seq 40); do pgrep -x KopiaWriter >/dev/null && exit 0; sleep 1; done; exit 1" ||
     fail "KopiaWriter isn't running: the mount would be read-only"
-  guest "$T cat $MNT/README.txt >/dev/null && $T ls $MNT/media/photo-01.jpg >/dev/null" ||
-    fail "README.txt or media/photo-01.jpg missing from the mount"
+  guest "$T cat $MNT/README.txt >/dev/null && $T ls $MNT/docs >/dev/null" ||
+    fail "README.txt or docs/ missing from the mount"
 }
 
 two_writer() {
   echo "== two-writer: a fresh mount =="
   fresh_mount
+  guest "$T ls $MNT/media/photo-01.jpg >/dev/null" || fail "media/photo-01.jpg missing from the mount"
   local before theirs ours i diffout lines
   before=$(latest)
   lines=$(guest "wc -l <$WLOG" | tr -d ' ')
