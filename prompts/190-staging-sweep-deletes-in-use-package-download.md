@@ -100,6 +100,8 @@ because the source path was gone. All of that transfer was wasted.
 
 Recommendation: 3.
 
+yes.
+
 ## Verify
 
 - **Swift test:** `sweepStaging` leaves an in-use entry alone, whatever

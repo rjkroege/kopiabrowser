@@ -104,6 +104,10 @@ Repeat a few times; also with a Provider attached as the control.
    sets a Shared flag the app can show, like commits-blocked.
 3. **Both.** Recommendation: 3.
 
+can the Swift code have access to NWPathMonitor? if so, can we gate retries
+and activity on the kind of network? i.e. if on cellular, increase times between debounces,
+etc. 
+
 ## Verify
 
 - **Go test:** a debounce fire whose `CreateSnapshot` fails once
@@ -221,9 +225,141 @@ Nothing has been written yet.
 
 1. The backoff schedule `1, 2, 5, 15, 30 min`, then every 30 min with
    no end. Alternatively, stop after N tries and rely on the warning.
+
+check network state. if not available (i.e. no network), don't try to request.
+research if there is a way to communicate to fileproviderd that file is temporarily unavailable because
+of network? does fileproviderd support network availability?
+
+summary: retry 1, 2, 5 minutes after network (NWPathMonitor) supposedly available.
+
 2. When the app shows the warning: after 3 failures (proposed), on the
    first, or only after a set time (e.g. 15 min).
+
+show a warning in the app if the network is not available. add messaging to indicate that
+the KopiaBrowser will resume when the network is available.
+
+
 3. Whether a failing commit should also show on the files, with
    Finder's "not uploaded" state plus an error, or only in the app.
    Proposed: app only. Finder's error badges have been unreliable
    (183).
+
+## Update 2026-12-08: revised after the user's comments
+
+The comments above (under "Fix options" and under decisions 1 and 2) ask
+for retries and other activity to follow the network state. The plan
+below replaces step 1 of the proposed approach and adds to step 2. Step
+0, the Go state, the events and the tests otherwise stand.
+
+### Can the code see the network state?
+
+Yes. `NWPathMonitor` is in the Network framework. It needs no
+entitlement and works in a sandboxed process, so the writer, the
+Provider and the app can each run one. A path gives:
+
+- `status`: `.satisfied`, `.unsatisfied` or `.requiresConnection`.
+- `isExpensive`: cellular, or a Personal Hotspot.
+- `isConstrained`: Low Data Mode.
+- `usesInterfaceType(.cellular)`.
+
+`.satisfied` means a route exists, not that the repository host can be
+reached: a captive portal or DNS outage still looks satisfied (see the
+2026-09-02 B2 DNS outage). So retries are still needed when the path
+says the network is up.
+
+### Where it lives
+
+- The **writer** runs the monitor. It runs every commit, and it outlives
+  the Providers.
+- On each change it calls a new op, `net.state {available, expensive,
+  constrained}`, through `KopiaFFI.callInProcess`. Go keeps it on the
+  `Manager` and passes it to each session's debouncer.
+- It logs the change: `wlog.info("network: available=… expensive=…")`.
+- Without a writer (in-process Provider, the tests), Go assumes the
+  network is available and not expensive. That's today's behaviour.
+
+### Commits (debouncer)
+
+- **No network:** a debounce fire doesn't try. It keeps the records
+  dirty, emits `snapshot.waiting {reason: "offline"}` once, and arms no
+  timer. A new edit also just waits.
+- **Network back:** the debouncer fires after 1 minute if anything is
+  dirty, so the route can settle.
+- **Failure with the network up:** retry 1, 2 and 5 minutes after the
+  failure. After the third failure, keep retrying every 5 minutes and
+  show the warning (step 2). A new edit restarts the sequence at the
+  normal 30 s quiet. A change to "network back" restarts it at 1 minute.
+- **Not retried** (unchanged): `ErrCommitsBlocked`, `ErrSubpathGone`, a
+  closing session, only-stuck records.
+- **Expensive or constrained network** (cellular, hotspot, Low Data
+  Mode):
+  - The quiet period goes from 30 s to 5 min and the max latency is
+    doubled, so a stream of edits makes fewer, larger commits.
+  - The 128 read-ahead (prefetch) is off.
+  - Reads a user asks for (fetchContents) are unchanged: someone is
+    waiting for them.
+  - The numbers are knobs in one place, to tune later.
+
+### Reads while offline (fileproviderd)
+
+- With no network, `fetchContents` and `enumerateItems` for content not
+  in the local caches fail at once with `NSFileProviderError.serverUnreachable`.
+  Today they wait for kopia's network timeout.
+- Content already on disk, the block cache and the store's listings are
+  still served, so a folder that's been listed still opens offline.
+- **What fileproviderd does with `serverUnreachable` is not documented.**
+  Apple's reference defines it only as "the extension can't reach the
+  server". The only retry wording Apple gives is for
+  `providerDomainTemporarilyUnavailable` ("try again later"), and
+  nothing says fileproviderd retries when the network comes back.
+- So the guest test checks it: take the network away, open a dataless
+  file (expect an error at once, not a hang), restore the network, open
+  it again. Also check whether fileproviderd retries on its own and
+  whether Finder shows anything.
+- If a stale "unreachable" result sticks, as an Apple forum thread
+  reports for errors on iCloud files, call `signalEnumerator(for:
+  .workingSet)` when the network comes back.
+- Not proposed: `NSFileProviderManager.disconnect(reason:)`, which makes
+  Finder show a message. A disconnected domain also stops serving
+  content it already has, which is worse than per-item errors.
+
+### Messages in the app
+
+- **Offline:** while the writer reports no network, the app shows on
+  every rw domain with unsaved changes: "No network. Changes are saved
+  on this Mac and KopiaBrowser will upload them when the network is
+  back." On every domain it shows: "Files not yet downloaded can't be
+  opened until the network is back."
+  - Shared flag `Shared.networkUnavailable` (one for all domains), set
+    by the writer.
+  - The app could run its own `NWPathMonitor`. The flag keeps the app's
+    message in step with what the writer actually does.
+- **Failing with the network up:** unchanged from step 2: after 3
+  failures, "Changes not saved to the repository since HH:MM: <error>".
+
+### Tests added to the list above
+
+- **Go:**
+  - With `net.state` unavailable, a fire makes no commit and arms no
+    timer.
+  - After `available`, it commits after 1 minute (short delays in the
+    test).
+  - With `expensive`, the quiet period is the longer one.
+- **Guest** (the network can be taken away by turning off the guest's
+  adapter, or with `pf`):
+  - Edit while offline: the writer logs `snapshot.waiting offline` and
+    the app shows the message.
+  - Network back: the edit commits within about 1 minute with no new
+    edit.
+  - A dataless file opened offline fails at once, not after a timeout.
+  - The fileproviderd behaviour above, recorded in this file.
+
+### Decisions still open
+
+1. After the 1, 2 and 5 minute retries with the network up: keep trying
+   every 5 minutes (as written above), or stop and rely on the warning?
+2. Is the cellular/expensive behaviour above (5 min quiet, no
+   read-ahead) what you meant, or should commits wait for a
+   non-expensive network altogether?
+3. (Unchanged) whether a failing commit shows on the files in Finder or
+   only in the app. Proposed: app only.
