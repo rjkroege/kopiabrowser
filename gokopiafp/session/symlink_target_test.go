@@ -33,7 +33,7 @@ func TestSymlinkTargetReadFailureIsRetryable(t *testing.T) {
 	m := NewManager()
 	handle := openSession(t, m, false)
 	s := retargetSession(t, m, handle)
-	s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+	s.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 
 	repo := &symlinkFailRepo{repoBackend: s.repo}
 	repo.fail.Store(true)

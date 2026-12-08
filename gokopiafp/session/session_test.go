@@ -103,7 +103,7 @@ func openSession(t *testing.T, m *Manager, readOnly bool) uint64 {
 	// shared fixture source. Tests that exercise the debounce install their own
 	// (see retargetSession), pointed at a throwaway source.
 	if s, ok := m.session(out.Handle); ok {
-		s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+		s.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 	}
 
 	t.Cleanup(func() {

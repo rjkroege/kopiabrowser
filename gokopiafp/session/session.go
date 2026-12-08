@@ -139,6 +139,13 @@ type Session struct {
 	deb     *debouncer
 	emit    func(kind string, fields map[string]any)
 
+	// prompts/191: the Manager's network state (nil: up, as in tests),
+	// the commit backoff (nil: defaultRetryDelays), and whether this
+	// offline period's snapshot.waiting was emitted.
+	net            *netState
+	retry          []time.Duration
+	waitingOffline atomic.Bool
+
 	// prefetch is the prompts/018-prefetch-cache.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
 	// here can never affect the metadata/delta store's correctness.
@@ -300,6 +307,9 @@ func (m *Manager) adopt(ctx context.Context, prev *Session, prevHandle uint64, s
 		// gone to no Provider. Swift sets the picker's flags from it.
 		"subpathMissing": subpathMissing,
 		"commitsBlocked": commitsBlocked,
+		// prompts/191: the failing commit sequence once it gave up, else
+		// null. Swift sets the app's warning from it.
+		"commitFailing": prev.commitFailing(),
 	}), true
 }
 
@@ -517,6 +527,10 @@ type Manager struct {
 	requests   map[string]context.CancelFunc
 	sink     func(eventJSON string)
 
+	// net is the network state the KopiaWriter reports (net.state,
+	// prompts/191); every session points at it.
+	net netState
+
 	// The idle-close reaper (lifecycle.go), started by the first repo.detach.
 	reaperOnce sync.Once
 	stopOnce   sync.Once
@@ -733,6 +747,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.opRepoDetach(req.Handle)
 	case "repo.closeDomain":
 		return m.opRepoCloseDomain(ctx, req.Args)
+	case "net.state":
+		return m.opNetState(req.Args)
 	case "snapshot.list":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotList(ctx, req.Args) })
 	case "snapshot.latest":
@@ -1051,6 +1067,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 
 	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, pinnedManifest: a.ManifestID, subpath: a.Subpath, prefetch: pf}
 	s.stateDir, s.openKey = a.StateDir, openKey
+	s.net = &m.net
 	s.emit = func(kind string, fields map[string]any) {
 		f := make(map[string]any, len(fields)+1)
 		for k, v := range fields {
@@ -1153,6 +1170,9 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	s.handle.Store(handle)
 	m.mu.Unlock()
 
+	// After registering: a net.state from here on reaches it too.
+	s.applyNet()
+
 	subpathMissing, commitsBlocked := s.backingAnswer()
 
 	return okResponse(map[string]any{
@@ -1171,6 +1191,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 		// prompts/188: the Provider sets the picker's flags from these.
 		"subpathMissing": subpathMissing,
 		"commitsBlocked": commitsBlocked,
+		// prompts/191: as in adopt.
+		"commitFailing": s.commitFailing(),
 	})
 }
 

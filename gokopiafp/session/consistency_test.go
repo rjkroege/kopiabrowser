@@ -170,7 +170,7 @@ func openStateDir(t *testing.T, m *Manager, source, stateDir string) uint64 {
 	}
 
 	if s, ok := m.session(out.Handle); ok {
-		s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+		s.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 	}
 
 	return out.Handle
@@ -327,7 +327,7 @@ func TestDirtySymlinkWithBaseIsUnreachable(t *testing.T) {
 	m := NewManager()
 	handle := openSession(t, m, false)
 	s := retargetSession(t, m, handle)
-	s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+	s.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 
 	link := enumerate(t, m, handle, store.RootID)["link-to-readme"]
 	if link.Type != "s" || link.SymlinkTarget != "README.txt" {
