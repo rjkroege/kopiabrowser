@@ -61,7 +61,62 @@ enum BackingProblem: Equatable {
     }
 }
 
+/// prompts/191: why a mounted domain's edits aren't reaching the repository.
+/// Not a backing problem: the domain stays in its row, with a note (and,
+/// for a failure, a button to try again).
+enum UploadProblem: Equatable {
+    /// The KopiaWriter reports no network. `unsavedEdits`: this read-write
+    /// domain has edits waiting for it.
+    case offline(unsavedEdits: Bool)
+    /// A read-write domain's commits failed with the network up until Go
+    /// gave up retrying.
+    case commitFailing(since: Date?, error: String)
+
+    static let offlineEditsMessage = "No network. Changes are saved on this Mac and KopiaBrowser will upload them when the network is back."
+    static let offlineReadsMessage = "No network. Files not yet downloaded can't be opened until the network is back."
+    static let retryButtonTitle = "Network should be fixed, please try again"
+
+    /// The warning for `.commitFailing`: "Changes not saved to the
+    /// repository since HH:MM: <error>".
+    static func failingMessage(since: Date?, error: String) -> String {
+        let when = since.map { " since \(timeFormatter.string(from: $0))" } ?? ""
+        return "Changes not saved to the repository\(when): \(error)"
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .none
+        f.timeStyle = .short
+        return f
+    }()
+}
+
 enum BackingCheck {
+    /// prompts/191: the upload note for each domain, by domain ID.
+    ///
+    /// - With no network every domain gets `.offline`; only a read-write
+    ///   one can have unsaved edits.
+    /// - Otherwise a live read-write domain in `commitFailing` (Go gave up
+    ///   retrying) gets `.commitFailing`. A read-only or pinned domain never
+    ///   commits, so a stale entry for one is ignored.
+    static func uploadProblems(domains: [DomainConfig],
+                               commitFailing: [String: Shared.CommitFailing],
+                               waitingOffline: Set<String>,
+                               networkUnavailable: Bool) -> [String: UploadProblem] {
+        var out: [String: UploadProblem] = [:]
+
+        for cfg in domains {
+            let readWrite = !cfg.readOnly && cfg.pinnedManifestID == nil
+            if networkUnavailable {
+                out[cfg.id] = .offline(unsavedEdits: readWrite && waitingOffline.contains(cfg.id))
+            } else if readWrite, let f = commitFailing[cfg.id] {
+                out[cfg.id] = .commitFailing(since: f.since, error: f.error)
+            }
+        }
+
+        return out
+    }
+
     /// - Parameters:
     ///   - domains: every configured domain.
     ///   - sources: the sources a successful `repo.sources` listed. kopia

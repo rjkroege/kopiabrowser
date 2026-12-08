@@ -860,6 +860,30 @@ final class BackingCheckTests: XCTestCase {
         XCTAssertEqual(out, [:])
     }
 
+    /// prompts/191: a failing-commits warning shows only for a live
+    /// read-write domain; with no network every domain gets the offline
+    /// note, and only a read-write one waiting for it has unsaved edits.
+    func testUploadProblemsCommitFailingOnlyForReadWrite191() {
+        let since = Date(timeIntervalSince1970: 1_796_722_595)
+        let failing = ["live": Shared.CommitFailing(since: since, error: "no such host"),
+                       "liveRO": Shared.CommitFailing(since: since, error: "stale"),
+                       "pinned": Shared.CommitFailing(since: since, error: "stale")]
+
+        let up = BackingCheck.uploadProblems(domains: [live, liveRO, liveRW, pinned], commitFailing: failing,
+                                             waitingOffline: [], networkUnavailable: false)
+        XCTAssertEqual(up, ["live": .commitFailing(since: since, error: "no such host")])
+
+        let down = BackingCheck.uploadProblems(domains: [live, liveRO, liveRW, pinned], commitFailing: failing,
+                                               waitingOffline: ["live", "liveRO"], networkUnavailable: true)
+        XCTAssertEqual(down, ["live": .offline(unsavedEdits: true), "liveRO": .offline(unsavedEdits: false),
+                              "liveRW": .offline(unsavedEdits: false), "pinned": .offline(unsavedEdits: false)])
+
+        XCTAssertTrue(UploadProblem.failingMessage(since: since, error: "no such host")
+            .hasPrefix("Changes not saved to the repository since "))
+        XCTAssertTrue(UploadProblem.failingMessage(since: nil, error: "e")
+            == "Changes not saved to the repository: e")
+    }
+
     func testSourcesNeedingSnapshots() {
         let need = BackingCheck.sourcesNeedingSnapshots(domains: [live, pinned, pinnedGoneSource],
                                                         sources: ["u@h:/live"])

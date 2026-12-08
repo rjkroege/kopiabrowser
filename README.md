@@ -138,8 +138,12 @@ failed. KopiaBrowser shows that in its own window instead:
 
 - With no network, it says that changes are kept on this Mac and will upload
   when the network is back. They upload about a minute after it returns.
-- If an upload fails three times while the network looks fine, KopiaBrowser
-  stops trying and shows a warning with a button to try again.
+  Files not yet downloaded can't be opened meanwhile; Finder shows an error
+  for them at once instead of waiting.
+- If an upload fails while the network looks fine, KopiaBrowser tries again
+  1, 2 and 5 minutes later. If those three retries fail too, it stops trying
+  and shows a warning with a button to try again. A new edit in that mount,
+  or the network coming back, also starts the retries again.
 
 Details are in [prompts/191](prompts/191-failed-debounce-snapshot-never-retried.md).
 
