@@ -289,6 +289,7 @@ extension Shared {
     static let commitFailingKey = "commitFailing"
     static let waitingOfflineKey = "waitingOffline"
     static let networkUnavailableKey = "networkUnavailable"
+    static let lastSavedKey = "lastSaved"
 
     /// A domain whose commits failed with the network up until Go gave up
     /// (every retry failed). `since` is the first failure since the last
@@ -346,16 +347,29 @@ extension Shared {
         }
     }
 
+    /// When a commit of the domain last succeeded (snapshot.completed), so the
+    /// app can drop a "still failing" note that a later retry made stale.
+    public static func lastSaved(_ domainID: String) -> Date? {
+        (defaults.dictionary(forKey: lastSavedKey) as? [String: Date])?[domainID]
+    }
+
+    static func setLastSaved(_ domainID: String, _ date: Date?) {
+        var raw = defaults.dictionary(forKey: lastSavedKey) as? [String: Date] ?? [:]
+        raw[domainID] = date
+        defaults.set(raw, forKey: lastSavedKey)
+    }
+
     /// Forgets a removed domain's upload state.
     public static func clearUploadState(for domainID: String) {
         setCommitFailing(domainID, since: nil)
         setWaitingOffline(domainID, false)
+        setLastSaved(domainID, nil)
     }
 
     /// Applies one Go event of `domainID`'s session to the flags above:
     /// snapshot.failed with gaveUp sets the failure and without it (a retry
     /// is coming) clears it; snapshot.waiting marks the domain waiting for
-    /// the network; snapshot.completed clears both. Other events, and a
+    /// the network; snapshot.completed clears both and records lastSaved. Other events, and a
     /// snapshot.failed with no gaveUp (an error with its own recovery), change
     /// nothing.
     public static func applyUploadEvent(domainID: String, _ event: [String: Any]) {
@@ -373,6 +387,7 @@ extension Shared {
         case "snapshot.completed":
             setCommitFailing(domainID, since: nil)
             setWaitingOffline(domainID, false)
+            setLastSaved(domainID, Date())
         default:
             break
         }

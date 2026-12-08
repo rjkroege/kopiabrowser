@@ -265,9 +265,15 @@ final class ExtensionTests: XCTestCase {
         Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.waiting", "reason": "offline"])
         XCTAssertTrue(Shared.waitingOfflineDomainIDs.contains(id))
 
+        XCTAssertNil(Shared.lastSaved(id))
+        let beforeSave = Date()
         Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.completed"])
         XCTAssertNil(Shared.commitFailingDomains[id])
         XCTAssertFalse(Shared.waitingOfflineDomainIDs.contains(id))
+        let saved = try XCTUnwrap(Shared.lastSaved(id), "snapshot.completed recorded no lastSaved")
+        XCTAssertGreaterThanOrEqual(saved, beforeSave)
+        Shared.clearUploadState(for: id)
+        XCTAssertNil(Shared.lastSaved(id))
 
         // repo.open's answer: fractional seconds, as Go's JSON writes them.
         let answer = try JSONDecoder().decode(CommitFailureOut.self, from: Data(

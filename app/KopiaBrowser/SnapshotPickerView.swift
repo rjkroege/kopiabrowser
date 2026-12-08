@@ -109,7 +109,10 @@ struct SnapshotPickerView: View {
     /// Domains whose try-again (Snapshot Now) is running, and the outcome
     /// of the last one per domain.
     @State private var retryingUploads: Set<String> = []
+    /// A failed try-again's note stays while its retries run: until the
+    /// domain saves (Shared.lastSaved) or the warning comes back.
     @State private var retryOutcome: [String: String] = [:]
+    @State private var retryOutcomeAt: [String: Date] = [:]
     private static let uploadPoll = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     /// prompts/075: domains whose backing content is gone, by domain ID.
@@ -403,6 +406,15 @@ struct SnapshotPickerView: View {
                                                    networkUnavailable: offline)
         if offline != networkUnavailable { networkUnavailable = offline }
         if problems != uploadProblems { uploadProblems = problems }
+        for (id, at) in retryOutcomeAt {
+            let saved = Shared.lastSaved(id).map { $0 > at } ?? false
+            var gaveUpAgain = false
+            if case .commitFailing = problems[id], Date().timeIntervalSince(at) > 60 { gaveUpAgain = true }
+            if saved || gaveUpAgain {
+                retryOutcome[id] = nil
+                retryOutcomeAt[id] = nil
+            }
+        }
     }
 
     /// prompts/191: a domain's upload note, under its row. Non-blocking: the
@@ -474,6 +486,7 @@ struct SnapshotPickerView: View {
                 case .failure(let error):
                     appLog.error("upload retry on \(config.displayName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                     retryOutcome[config.id] = "Still failing: \(error.localizedDescription). Trying again in 1, 2 and 5 minutes."
+                    retryOutcomeAt[config.id] = Date()
                 }
                 refreshUploadProblems()
             }
