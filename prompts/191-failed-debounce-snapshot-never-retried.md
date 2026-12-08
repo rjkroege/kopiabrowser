@@ -516,3 +516,17 @@ checks.
   3 runs: all three debounce commits succeeded from the writer. The
   07:07 failure does not reproduce on the guest.
 - Next: rebuild 49a002d0, redeploy, rerun §10 and the button check.
+
+### 2026-12-08: VM run 2 (build a476dfb3, with the note fix); VM RELEASED
+
+- Checks 3+4 redone: retries at +0/+1/+3/+8 min, gave up; the app showed
+  the warning; the button with the repo still read-only gave "Still
+  failing: …" and restarted the retries; permissions restored, the 1-min
+  retry committed and the note went away (Shared.lastSaved set).
+- §10 on a476dfb3: vm-test-swift --fixture ok (ext 232 / 1 skipped,
+  app 105; 191's three and 190's three pass), vm-ui-smoke PASS,
+  vm-package-roundtrip PASS, vm-e2e PASS, vm-merge126 PASS, actionaudit
+  clean (both merge126 runs). Final vm-fixture done; guest healthy on
+  a476dfb3, network enabled, repo writable.
+- Ready to merge once the orchestrator agrees. Not reproduced: the
+  07:07 failure itself (step 0); the retry covers it either way.
