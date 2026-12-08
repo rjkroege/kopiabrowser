@@ -16,7 +16,7 @@ Patches are welcome with some caveats:
 
 - Please don't send me AI-written patches. This is very vibey so no need to add more.
 - Human rewrites of obvious slop is welcome but I'd encourage you to not waste
-your time and make me do that.
+your time but make me do that.
 
 Instead:
 
