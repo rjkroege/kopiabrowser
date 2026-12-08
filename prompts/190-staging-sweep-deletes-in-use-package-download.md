@@ -245,3 +245,39 @@ short:
   sweep interval and the age to N s; empty in every other build. Swift
   tests in SharedConstantsTests (`testEntriesInUseAreKeptAtAnyAge`,
   `testStagingEntryOfPaths`); not compiled yet (VM).
+- **B done** (commit "190 B: …"):
+  - Go: `Repo.Materialize` wraps restore's output (`cancellableOutput`,
+    materialize.go) so each content read checks ctx. **Checked, not
+    assumed:** without it a cancel did NOT stop inside a file (a mutation
+    run of `TestPackageMaterializeCancelledMidway` took 10.9 s after the
+    cancel, 521 reads); kopia only checks ctx between entries, and
+    local/cached reads ignore it. prefetch `grow`/`growTo` take the call's
+    ctx (was `context.Background()`) and check it per 4 MiB chunk.
+    `package.materialize` / `content.ensure` remove destPath on any
+    failure and answer the new code `canceled` when ctx ended; Go logs
+    `package.materialize cancelled: id=…` / `content.ensure cancelled`.
+    Test hooks: `gokopiafp.SetMaterializeReadHookForTest`,
+    `prefetch.SetGrowChunkHookForTest`.
+  - Go tests: session/cancel_test.go (both ops through Manager.Call +
+    request.cancel: return < 1 s, nothing at destPath, the next call
+    works), prefetch/cancel_test.go (reader blocking on ctx; slow reader
+    ignoring ctx).
+  - Writer: `withRequestID` adds a requestId to package.materialize /
+    content.ensure when missing; `Peers.beginCall/endCall` record it in
+    `PeerRequests` (framework, WriterClient.swift, so tests reach it);
+    `Peers.remove` returns `(handles, requests)`; the INVALID handler
+    calls `cancelCalls` (logs "cancelled N calls of gone peer pid P",
+    retries request.cancel up to 2 s while the call still runs, for the
+    gap before Go registers the id). A call arriving after its peer is
+    gone is refused with `canceled`.
+  - Provider: fetchContents makes a requestId, passes it to
+    `materializePackage` / `ensureMaterialized`, sets
+    `progress.cancellationHandler` → `DomainSession.cancelRequest` on a
+    global queue; mapError maps `canceled` → `CocoaError(.userCancelled)`.
+    fetchPartialContents is left as is (bounded ranges; the writer side
+    still cancels them when a Provider dies).
+  - Swift test: `PeerRequestsTests` (SharedConstantsTests.swift).
+- Host Go tests on B: `make test` all ok; `go test -race ./...` all ok
+  except session, which hit the default 10 min timeout (running
+  TestOpSnapshotListAndLatest, not a hang); `go test -race -timeout 40m
+  ./session/` ok in 1242 s. Next: VM, when the orchestrator grants it.

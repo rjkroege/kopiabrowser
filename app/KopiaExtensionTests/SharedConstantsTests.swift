@@ -339,3 +339,33 @@ final class WriterStagingSweepTests: XCTestCase {
         XCTAssertEqual(WriterClient.sweepStaging(container: nil), [])
     }
 }
+
+/// prompts/190: the writer cancels the calls of a Provider that went away,
+/// and only that Provider's.
+final class PeerRequestsTests: XCTestCase {
+    func testRemoveReturnsThatPeersRequestsOnly() {
+        let r = PeerRequests()
+        // Both peers stay alive, so their identifiers differ.
+        let pa = NSObject(), pb = NSObject()
+        let ia = ObjectIdentifier(pa), ib = ObjectIdentifier(pb)
+
+        r.begin("a1", peer: ia)
+        r.begin("a2", peer: ia)
+        r.begin("b1", peer: ib)
+        r.begin("a3", peer: ia)
+        r.end("a3", peer: ia)
+
+        XCTAssertEqual(r.remove(peer: ia), ["a1", "a2"])
+        XCTAssertEqual(r.remove(peer: ia), [], "a gone peer is forgotten")
+        // A removed peer's calls run until Go stops them.
+        XCTAssertTrue(r.isRunning("a1"))
+        XCTAssertFalse(r.isRunning("a3"))
+
+        XCTAssertEqual(r.remove(peer: ib), ["b1"])
+        r.end("a1", peer: ia)
+        XCTAssertFalse(r.isRunning("a1"))
+        XCTAssertTrue(r.isRunning("a2"))
+        withExtendedLifetime(pa) {}
+        withExtendedLifetime(pb) {}
+    }
+}

@@ -772,7 +772,7 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		return rerr
 	})
 	if err != nil {
-		return contentEnsureError(a.ItemID, err)
+		return contentEnsureError(ctx, a.ItemID, a.DestPath, err)
 	}
 
 	// fetchContents: fileproviderd now holds the whole file, and the next
@@ -809,13 +809,14 @@ func (s *Session) contentEnsurePartial(ctx context.Context, itemID string, base 
 		return rerr
 	})
 	if err != nil {
-		return contentEnsureError(itemID, err)
+		return contentEnsureError(ctx, itemID, destPath, err)
 	}
 
 	// prompts/180: the cache keeps zero runs as holes, but a partial
 	// fetch must hand back real bytes for the range it reports.
 	if destPath != "" {
 		if err := prefetch.FillHoles(destPath, region.Start, region.End); err != nil {
+			removeDest(destPath)
 			return errResponse(CodeOpFailed, "content.ensure %q: %v", itemID, err)
 		}
 	}
@@ -827,7 +828,18 @@ func (s *Session) contentEnsurePartial(ctx context.Context, itemID string, base 
 	})
 }
 
-func contentEnsureError(itemID string, err error) []byte {
+// contentEnsureError answers a failed content.ensure and removes whatever is
+// at destPath: when the caller is gone (prompts/190) nobody else will. The
+// cache only clones into destPath after a growth succeeds, so this is
+// belt and braces.
+func contentEnsureError(ctx context.Context, itemID, destPath string, err error) []byte {
+	removeDest(destPath)
+
+	if ctx.Err() != nil {
+		log.Printf("[%s] content.ensure cancelled: item=%s: %v", tag, itemID, err)
+		return errResponse(CodeCanceled, "content.ensure %q: %v", itemID, ctx.Err())
+	}
+
 	if isContentGone(err) {
 		log.Printf("[%s] content.ensure: content gone from the repository: item=%s: %v", tag, itemID, err)
 		return errResponse(CodeBackingGone, "content.ensure %q: %v", itemID, err)

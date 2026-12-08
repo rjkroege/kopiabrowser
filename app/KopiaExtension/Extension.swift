@@ -603,11 +603,26 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                 let session = try self.session()
                 let storeID = DomainSession.storeID(itemIdentifier)
 
+                // prompts/190: when fileproviderd (or Finder) cancels, Go
+                // stops the download and removes what it wrote. Sent from
+                // another queue: this one is blocked on the call.
+                let requestID = UUID().uuidString
+                progress.cancellationHandler = {
+                    extLog.info("fetchContents cancelled item=\(itemIdentifier.rawValue, privacy: .public) request=\(requestID, privacy: .public)")
+                    DispatchQueue.global(qos: .userInitiated).async { session.cancelRequest(requestID) }
+                }
+                defer { progress.cancellationHandler = nil }
+
                 // The item handed back is the one the bytes belong to
                 // (fetchConsistently, prompts/149).
                 let ((url, bytesReported), ffi) = try self.fetchConsistently(
                     "fetchContents", session: session, identifier: itemIdentifier, resultURL: { $0.0 }
                 ) { ffi -> (URL, Int64) in
+                    // A cancel between attempts: don't start another.
+                    if progress.isCancelled {
+                        throw CocoaError(.userCancelled)
+                    }
+
                     // Drive Finder's circular download indicator: totalUnitCount is
                     // the file size and session.read advances completedUnitCount per
                     // chunk (P1). Guarantee it reaches 100% on success so a byte
@@ -622,7 +637,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                     // get here; a stray plain "d" would fail in content.ensure.
                     if ffi.type == "d" && ffi.packageType != nil {
                         // A package is fetched whole, as a directory (prompts/074).
-                        return (try session.materializePackage(itemID: storeID, domain: self.domain), 0)
+                        return (try session.materializePackage(itemID: storeID, requestID: requestID, domain: self.domain), 0)
                     } else if ffi.size == 0 {
                         // An empty file has nothing to materialize — content.ensure
                         // would reject [0,1) against a 0-byte file (there's no such
@@ -644,7 +659,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                         // (not a fresh read) is what's handed to the completion
                         // handler (prompts/018-prefetch-cache.md).
                         let (region, clone) = try session.ensureMaterialized(itemID: storeID, offset: 0, length: ffi.size,
-                                                                             domain: self.domain)
+                                                                             requestID: requestID, domain: self.domain)
                         return (clone, region.regionEnd - region.regionStart)
                     }
                 }
@@ -1471,6 +1486,11 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
                                userInfo: [NSLocalizedDescriptionKey: readOnlyMessage])
             case "repo-unreachable":
                 return NSFileProviderError(.serverUnreachable)
+            case "canceled":
+                // prompts/190: the fetch's progress was cancelled
+                // (fetchContents sent request.cancel); the caller asked
+                // for this.
+                return CocoaError(.userCancelled)
             case "not-empty":
                 // A non-recursive delete rejected because the directory still has
                 // registered children. Permanent until the caller recurses or

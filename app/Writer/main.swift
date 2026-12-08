@@ -52,14 +52,33 @@ final class Peers {
     }
 
     /// Forget a gone peer; returns the open sessions it held, which the
-    /// caller detaches.
-    func remove(_ c: xpc_connection_t) -> [UInt64] {
+    /// caller detaches, and the requestIds of its calls still running,
+    /// which the caller cancels (prompts/190).
+    func remove(_ c: xpc_connection_t) -> (handles: [UInt64], requests: [String]) {
         lock.lock()
         defer { lock.unlock() }
         conns[ObjectIdentifier(c)] = nil
         let held = owner.filter { $0.value === c }.map(\.key)
         owner = owner.filter { $0.value !== c }
-        return held
+        return (held, requests.remove(peer: ObjectIdentifier(c)))
+    }
+
+    /// The requestIds of each peer's cancellable calls (prompts/190).
+    let requests = PeerRequests()
+
+    /// Records a call of `c` as running. false when `c` is already gone: a
+    /// call that started after remove would never be cancelled, so the
+    /// caller doesn't run it. The caller holds `c`, so its
+    /// ObjectIdentifier can't be reused meanwhile.
+    func beginCall(_ requestID: String, by c: xpc_connection_t) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard conns[ObjectIdentifier(c)] === c else { return false }
+        requests.begin(requestID, peer: ObjectIdentifier(c))
+        return true
+    }
+
+    func endCall(_ requestID: String, by c: xpc_connection_t) {
+        requests.end(requestID, peer: ObjectIdentifier(c))
     }
 
     /// The Provider let go of the session; it stays open.
@@ -203,6 +222,38 @@ func injectConnection(_ request: String) -> String {
     return String(decoding: d, as: UTF8.self)
 }
 
+/// The downloads a gone Provider's calls may still be running (prompts/190).
+let cancellableOps: Set<String> = ["package.materialize", "content.ensure"]
+
+/// A cancellable call's request with a requestId (the Provider's, or a new
+/// one), and that id; other requests unchanged, with nil.
+func withRequestID(_ request: String, _ req: [String: Any]?) -> (String, String?) {
+    guard var req, let op = req["op"] as? String, cancellableOps.contains(op) else { return (request, nil) }
+    if let id = req["requestId"] as? String, !id.isEmpty { return (request, id) }
+
+    let id = "writer-\(UUID().uuidString)"
+    req["requestId"] = id
+    guard let d = try? JSONSerialization.data(withJSONObject: req) else { return (request, nil) }
+    return (String(decoding: d, as: UTF8.self), id)
+}
+
+/// Cancels a gone peer's calls (prompts/190). A call can be between
+/// beginCall and Go registering its requestId, where request.cancel finds
+/// nothing; retry while it still runs.
+func cancelCalls(_ ids: [String], ofGonePid pid: pid_t) {
+    guard !ids.isEmpty else { return }
+    wlog.info("cancelled \(ids.count) calls of gone peer pid \(pid): \(ids.joined(separator: " "), privacy: .public)")
+    DispatchQueue.global(qos: .utility).async {
+        for id in ids {
+            for _ in 0..<40 {
+                let r = KopiaFFI.callInProcess(#"{"op":"request.cancel","args":{"requestId":"\#(id)"}}"#)
+                if r.contains(#""canceled":true"#) || !peers.requests.isRunning(id) { break }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+    }
+}
+
 func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
     let injected = injectConnection(request)
     if injected.hasPrefix(#"{"error""#) { return injected }
@@ -212,7 +263,13 @@ func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
     inFlight.enter(staged)
     defer { inFlight.leave(staged) }
 
-    let response = KopiaFFI.callInProcess(injected)
+    let (call, requestID) = withRequestID(injected, req)
+    if let requestID, !peers.beginCall(requestID, by: peer) {
+        return errorJSON("canceled", "KopiaWriter: the caller is gone")
+    }
+    defer { if let requestID { peers.endCall(requestID, by: peer) } }
+
+    let response = KopiaFFI.callInProcess(call)
 
     if req?["op"] as? String == "repo.close", let h = req?["handle"] as? NSNumber {
         peers.closed(h.uint64Value)
@@ -296,8 +353,12 @@ xpc_connection_set_event_handler(listener) { peer in
             if msg === XPC_ERROR_CONNECTION_INVALID {
                 // A Provider that exited without invalidate (or whose
                 // repo.detach didn't arrive): detach its sessions so the
-                // idle close applies to them (prompts/156).
-                for h in peers.remove(peer) {
+                // idle close applies to them (prompts/156). Its downloads
+                // still running have no one to deliver to: cancel them
+                // (prompts/190).
+                let (handles, requests) = peers.remove(peer)
+                cancelCalls(requests, ofGonePid: pid)
+                for h in handles {
                     _ = KopiaFFI.callInProcess(#"{"op":"repo.detach","handle":\#(h)}"#)
                     wlog.info("peer pid \(pid) gone: detached handle \(h)")
                 }

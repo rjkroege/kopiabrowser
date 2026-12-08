@@ -224,6 +224,44 @@ public struct WriterRetryPolicy {
     }
 }
 
+/// The writer's record of which peer's calls are running, by requestId
+/// (prompts/190), so it can cancel a gone Provider's calls: nobody can use
+/// their results. Peers are ObjectIdentifiers of their connections; the
+/// writer keeps each connection alive while it is a key here. Here rather
+/// than in the writer so the tests can reach it.
+public final class PeerRequests {
+    private let lock = NSLock()
+    private var byPeer: [ObjectIdentifier: Set<String>] = [:]
+    private var running: Set<String> = []
+
+    public init() {}
+
+    public func begin(_ requestID: String, peer: ObjectIdentifier) {
+        lock.lock(); defer { lock.unlock() }
+        byPeer[peer, default: []].insert(requestID)
+        running.insert(requestID)
+    }
+
+    public func end(_ requestID: String, peer: ObjectIdentifier) {
+        lock.lock(); defer { lock.unlock() }
+        byPeer[peer]?.remove(requestID)
+        if byPeer[peer]?.isEmpty == true { byPeer[peer] = nil }
+        running.remove(requestID)
+    }
+
+    /// Forgets a gone peer and returns the requestIds it has running, sorted.
+    public func remove(peer: ObjectIdentifier) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return (byPeer.removeValue(forKey: peer) ?? []).sorted()
+    }
+
+    /// The call hasn't returned yet (whether or not its peer is gone).
+    public func isRunning(_ requestID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return running.contains(requestID)
+    }
+}
+
 extension WriterClient {
     /// The writer is sandboxed and can't read FileProvider's temp file
     /// (`~/Library/Application Support/FileProvider/…/wharf/…`), so hand it a
