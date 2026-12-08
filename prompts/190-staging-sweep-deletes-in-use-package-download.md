@@ -300,3 +300,11 @@ short:
 - Guest check 3 (kill only the reader, Provider alive): "fetchContents
   cancelled … request=…", Go cancelled within 50 ms, fetchContents failed
   with `canceled`, CPU → 0, staging empty.
+- Guest check 4 used `KB_SWEEP_SECONDS=5`, not 60: a 3 GiB package
+  fetch takes ~15 s here and the guest has ~11 GiB free, so nothing could
+  outlast a 60 s sweep. Result: "staging sweep: kept
+  writer-outgoing/5555998B-… in use, 9 s old" and "…14 s old", then
+  "fetchContents done", `shasum` of the 3 GiB file OK (same hash as the
+  earlier fetch). Gotcha found: `make vm-deploy` rebuilds, which dropped
+  the setting on the first try; it must be passed to vm-deploy too
+  (comment added in tools/vm/build.sh).

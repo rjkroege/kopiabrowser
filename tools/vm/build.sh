@@ -60,7 +60,8 @@ archive_id >"$STAMP"
 
 # KB_SWEEP_SECONDS=N (prompts/190 guest test): the writer sweeps staging
 # every N s and treats entries older than N s as abandoned. Unset: hourly,
-# 10 min (the only setting any other build has).
+# 10 min (the only setting any other build has). vm-deploy rebuilds, so
+# give it there too: `KB_SWEEP_SECONDS=5 make vm-deploy`.
 echo "== xcodebuild Debug -> $VM_BUILD (revision $REV, CFBundleVersion 1${KB_SWEEP_SECONDS:+, KB_SWEEP_SECONDS=$KB_SWEEP_SECONDS}) =="
 (cd app && xcodebuild -project KopiaBrowser.xcodeproj \
   -target KopiaBrowser -configuration Debug \
