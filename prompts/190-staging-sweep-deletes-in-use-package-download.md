@@ -281,3 +281,22 @@ short:
   except session, which hit the default 10 min timeout (running
   TestOpSnapshotListAndLatest, not a hang); `go test -race -timeout 40m
   ./session/` ok in 1242 s. Next: VM, when the orchestrator grants it.
+- 2026-12-08 VM run (fa794b15, rebase onto main f378300f was a no-op).
+  vm-health before: unhealthy only because the guest's /tmp test repo was
+  gone (post-reboot); vm-fixture fixed it, then healthy on fa794b15.
+  No Swift compile errors (no new warnings in changed code).
+  §10: vm-test-swift --fixture PASS (ext 230 tests, 1 skipped, 0 failures;
+  app 104, 0 failures; the 3 new tests passed), vm-ui-smoke PASS,
+  vm-package-roundtrip PASS, vm-e2e PASS, vm-merge126 PASS. actionaudit
+  (merge126 rerun with build/vm/actionaudit built): clean, 0/0/0/0, in
+  both audited phases.
+- Guest check 2 (3 GiB `BigPkg.rtfd/Data/disk.img` snapshotted into the
+  fixture source, fresh mount, `cat` inside it): kill Provider + reader →
+  writer CPU ~35 % → 0.8 % within 1 s, writer-outgoing emptied, no
+  unlinked files; logs "cancelled 1 calls of gone peer pid …" and Go
+  "package.materialize cancelled". Killing only the Provider (reader still
+  waiting): the call was cancelled, fileproviderd relaunched the Provider
+  and the new fetch completed (cat exit 0) — expected.
+- Guest check 3 (kill only the reader, Provider alive): "fetchContents
+  cancelled … request=…", Go cancelled within 50 ms, fetchContents failed
+  with `canceled`, CPU → 0, staging empty.
