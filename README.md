@@ -128,6 +128,21 @@ away when the file's content changes, or when you unmount the source.
 A file that became unreadable this way on an older build ("Operation timed
 out" on every read) stays unreadable until you unmount and remount its source.
 
+## Upload problems show in the app, not in Finder
+
+An edit in a mount is saved on this Mac first and uploaded to the repository
+about 30 seconds later (5 minutes on cellular, a Personal Hotspot or Low Data
+Mode). Until then Finder shows the file as not uploaded, and that is all Finder
+ever shows: it doesn't say when an upload is waiting for the network or has
+failed. KopiaBrowser shows that in its own window instead:
+
+- With no network, it says that changes are kept on this Mac and will upload
+  when the network is back. They upload about a minute after it returns.
+- If an upload fails three times while the network looks fine, KopiaBrowser
+  stops trying and shows a warning with a button to try again.
+
+Details are in [prompts/191](prompts/191-failed-debounce-snapshot-never-retried.md).
+
 ## Permissions and ownership
 
 FileProvider carries only the owner's permission bits, and fileproviderd runs as

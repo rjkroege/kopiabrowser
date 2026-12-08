@@ -365,3 +365,38 @@ says the network is up.
    non-expensive network altogether?
 3. (Unchanged) whether a failing commit shows on the files in Finder or
    only in the app. Proposed: app only.
+
+## Decisions 2026-12-08 (user)
+
+1. **Retries:** after the 3rd failed try with the network up (1, 2 and
+   5 minutes after the first failure), stop retrying. The app shows a
+   non-blocking warning on the domain's row with a button, "Network
+   should be fixed, please try again". The button makes one more
+   attempt (the same path as Snapshot Now) and starts the 1/2/5
+   sequence again. A new edit, or the network coming back, also starts
+   it again. So the "every 5 minutes after that" in the revised plan is
+   dropped.
+2. **Cellular, hotspot, Low Data Mode:** commit less often (5 min quiet,
+   doubled max latency) and no read-ahead, as in the revised plan.
+   Commits do not wait for a non-expensive network.
+3. **App only:** failures show in the app, not on the files in Finder.
+   This is noted in README.md, "Upload problems show in the app, not in
+   Finder". That section describes 191's behaviour, so 191 must make it
+   true or change it.
+
+The plan is approved with these changes. For how the work is run, see
+"Resumption" below.
+
+## Resumption (2026-12-08): 190 and 191 run as parallel agents
+
+The plan is in the memory note `project_190_191_parallel_run.md`. In
+short:
+
+- One agent per issue, each in its own git worktree. The branches are
+  `fix-190` and `fix-191`.
+- The orchestrating session (not the agents) controls the VM: one branch
+  at a time, through `build/vm.lock` in the main checkout.
+- The orchestrator merges into main.
+- Each agent records its progress in a "## Progress" section at the end
+  of this file, on its branch, so a restarted session can pick up from
+  there.

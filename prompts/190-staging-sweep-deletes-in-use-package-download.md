@@ -216,3 +216,17 @@ the code it changes. Nothing has been written yet.
 - Should A also cover the app's own temporary files (`repo.validate`
   etc.)? I think not: they don't use the staging folders.
 - Option 4 (size cap or confirmation) stays out unless you want it.
+
+## Resumption (2026-12-08): 190 and 191 run as parallel agents
+
+The plan is in the memory note `project_190_191_parallel_run.md`. In
+short:
+
+- One agent per issue, each in its own git worktree. The branches are
+  `fix-190` and `fix-191`.
+- The orchestrating session (not the agents) controls the VM: one branch
+  at a time, through `build/vm.lock` in the main checkout.
+- The orchestrator merges into main.
+- Each agent records its progress in a "## Progress" section at the end
+  of this file, on its branch, so a restarted session can pick up from
+  there.
