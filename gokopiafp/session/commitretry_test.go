@@ -177,7 +177,7 @@ func TestFailedCommitRetriesWithoutNewEdit(t *testing.T) {
 
 	editFile(t, m, h, "probe.txt")
 
-	waitFor(t, "the edit committed", 3*time.Second, func() bool { return filesClean(s) })
+	waitFor(t, "the edit committed", 3*time.Second, func() bool { return filesClean(s) && s.st.GetMeta(metaCommitFailure) == "" })
 
 	if got := flaky.calls(); strings.Join(got, ",") != "debounce,retry,retry" {
 		t.Errorf("commit triggers = %v, want [debounce retry retry]", got)
@@ -245,7 +245,7 @@ func TestFailedCommitGivesUpThenSnapshotNowRestarts(t *testing.T) {
 		t.Error("commitFailing() set while retrying again")
 	}
 
-	waitFor(t, "the retry after Snapshot Now", 3*time.Second, func() bool { return filesClean(s) })
+	waitFor(t, "the retry after Snapshot Now", 3*time.Second, func() bool { return filesClean(s) && s.st.GetMeta(metaCommitFailure) == "" })
 
 	if got := flaky.calls(); len(got) != 6 || got[4] != "manual" || got[5] != "retry" {
 		t.Errorf("commit triggers = %v, want ... manual, retry", got)
@@ -353,7 +353,7 @@ func TestOfflineWaitsThenNetworkBackCommits(t *testing.T) {
 
 	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": true}})
 
-	waitFor(t, "the commit after the network came back", 2*time.Second, func() bool { return filesClean(s) })
+	waitFor(t, "the commit after the network came back", 2*time.Second, func() bool { return filesClean(s) && s.st.GetMeta(metaCommitFailure) == "" })
 
 	if got := flaky.calls(); len(got) != 1 || got[0] != triggerNetwork {
 		t.Errorf("commit triggers = %v, want [network]", got)
@@ -378,7 +378,7 @@ func TestNetworkBackRestartsAfterGivingUp(t *testing.T) {
 	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": false}})
 	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": true}})
 
-	waitFor(t, "the commit after the network came back", 2*time.Second, func() bool { return filesClean(s) })
+	waitFor(t, "the commit after the network came back", 2*time.Second, func() bool { return filesClean(s) && s.st.GetMeta(metaCommitFailure) == "" })
 
 	if got := flaky.calls(); got[len(got)-1] != triggerNetwork {
 		t.Errorf("commit triggers = %v, want the last one network", got)

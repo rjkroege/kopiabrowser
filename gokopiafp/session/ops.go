@@ -635,9 +635,15 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	affected := s.dirtyItemIDs()
 
 	res, err := s.createSnapshotChecked(ctx, a.Trigger, nil)
-	if err != nil {
+
+	switch {
+	case errors.Is(err, ErrCommitsBlocked) || errors.Is(err, ErrSubpathGone):
+		// Their own events and flags report them (075 E2, 142); the
+		// caller gets backing-gone. No retry.
+		outcome = fireOutcome{ran: true, failed: true}
+	case err != nil:
 		outcome = s.commitFailed(ctx, a.Trigger, err)
-	} else {
+	default:
 		s.commitSucceeded()
 	}
 
