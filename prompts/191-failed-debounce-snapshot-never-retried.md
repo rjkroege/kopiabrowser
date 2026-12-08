@@ -477,3 +477,42 @@ checks.
   failure meta to clear.
 - Next: the orchestrator's VM grant; then rebase onto main, the §10 gate,
   and the guest checks listed in the READY FOR VM report.
+
+### 2026-12-08: VM run 1 (rebased onto main 23bbcf3f, build ba359bb4)
+
+- Rebase: conflicts in `prefetch/cache.go` (growStep gained ctx in 190;
+  kept with the read-ahead switch), `session/ops.go` (contentEnsureError:
+  190's cancel path first, then errOffline → repo-unreachable),
+  `Writer/main.swift` (190's InFlight next to SessionDomains). Host
+  `go test ./...` ok, `go test -race ./session` ok (1200 s).
+- §10 on ba359bb4: vm-test-swift --fixture ok (ext 232, app 105; the
+  three 191 and three 190 tests pass), vm-package-roundtrip PASS,
+  vm-e2e PASS, vm-merge126 PASS with actionaudit clean (2 runs).
+  vm-ui-smoke first stopped on a locked guest screen; PASS once unlocked.
+- How the guest was taken offline: `networksetup
+  -setnetworkserviceenabled Ethernet off` works over ssh without sudo
+  (admin user); a background `sleep N; ... on` is armed first.
+- How commits were made to fail: `chmod -R a-w
+  /tmp/kopiabrowser-testrepo/repo` (the fixture repo is local, so the
+  network doesn't matter): "mkdir .../repo/q/aa9: permission denied".
+- Check 2 (offline during a debounce): snapshot.waiting at the 30 s fire,
+  no attempt; net back → trigger=network commit 60 s later. PASS.
+- Check 3 (3 retries fail): attempts at +0, +1, +3, +8 min, 4th
+  gaveUp=1; commitFailing set in the App Group; the app shows "Changes
+  not saved to the repository since 3:38 AM: …" and the button. PASS.
+- Check 4 (button, repo still read-only): manual commit fails, backoff
+  restarts (attempt 1, retry in 1m), warning cleared, note "Still
+  failing: …". Permissions restored: the 1-min retry committed
+  ("snapshot succeeded after 1 failed attempts"). Bug: the "Still
+  failing" note stayed. Fixed in 49a002d0 (Shared.lastSaved).
+- Check 5 (offline reads): dataless `cat` fails in 0.24 s and a
+  never-listed `ls` in 0.05 s, both "Operation timed out" (how
+  fileproviderd shows .serverUnreachable); offline edits still read.
+  Network back: the same reads succeed at once (no stale error, no
+  signalEnumerator needed). networkUnavailable/waitingOffline flags set
+  and cleared as designed (waitingOffline clears when the network
+  returns, before the settle commit).
+- Check 6 (step 0, detached Provider): edit, Provider killed 3 s later,
+  3 runs: all three debounce commits succeeded from the writer. The
+  07:07 failure does not reproduce on the guest.
+- Next: rebuild 49a002d0, redeploy, rerun §10 and the button check.
