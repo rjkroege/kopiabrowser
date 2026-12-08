@@ -84,6 +84,7 @@ public enum Shared {
     public static func removeStateDir(for domainID: String) {
         setCommitsBlocked(domainID, false)
         setSubpathMissing(domainID, false)
+        clearUploadState(for: domainID)
         guard let dir = stateDir(for: domainID) else { return }
         try? FileManager.default.removeItem(at: dir)
     }
@@ -279,5 +280,126 @@ public struct DomainConfig: Codable, Identifiable, Equatable {
 
     public static func find(id: String) -> DomainConfig? {
         loadAll().first { $0.id == id }
+    }
+}
+
+// MARK: - Upload state for the app (prompts/191)
+
+extension Shared {
+    static let commitFailingKey = "commitFailing"
+    static let waitingOfflineKey = "waitingOffline"
+    static let networkUnavailableKey = "networkUnavailable"
+    static let lastSavedKey = "lastSaved"
+
+    /// A domain whose commits failed with the network up until Go gave up
+    /// (every retry failed). `since` is the first failure since the last
+    /// successful commit.
+    public struct CommitFailing: Equatable {
+        public let since: Date?
+        public let error: String
+
+        public init(since: Date?, error: String) {
+            self.since = since
+            self.error = error
+        }
+    }
+
+    /// Domain ID → its failing commits, set by the KopiaWriter (and the
+    /// Provider) from Go's snapshot.failed with gaveUp, and from repo.open's
+    /// answer; cleared on snapshot.completed or a new retry sequence. The
+    /// app shows a warning with a try-again button.
+    public static var commitFailingDomains: [String: CommitFailing] {
+        guard let raw = defaults.dictionary(forKey: commitFailingKey) as? [String: [String: String]] else { return [:] }
+        return raw.mapValues { CommitFailing(since: parseGoTime($0["since"]), error: $0["error"] ?? "") }
+    }
+
+    /// Records (non-nil `since`) or clears (nil) a domain's failing commits.
+    /// `since` is Go's RFC 3339 time.
+    public static func setCommitFailing(_ domainID: String, since: String?, error: String = "") {
+        var raw = defaults.dictionary(forKey: commitFailingKey) as? [String: [String: String]] ?? [:]
+        let new = since.map { ["since": $0, "error": error] }
+        guard raw[domainID] != new else { return }
+        raw[domainID] = new
+        defaults.set(raw, forKey: commitFailingKey)
+    }
+
+    /// Domain IDs whose edits wait for the network (Go's snapshot.waiting).
+    /// Cleared on snapshot.completed and when the network comes back.
+    public static var waitingOfflineDomainIDs: Set<String> {
+        Set(defaults.stringArray(forKey: waitingOfflineKey) ?? [])
+    }
+
+    public static func setWaitingOffline(_ domainID: String, _ waiting: Bool) {
+        var ids = waitingOfflineDomainIDs
+        guard waiting != ids.contains(domainID) else { return }
+        if waiting { ids.insert(domainID) } else { ids.remove(domainID) }
+        defaults.set(ids.sorted(), forKey: waitingOfflineKey)
+    }
+
+    /// True while the KopiaWriter's NWPathMonitor reports no network. One
+    /// flag for all domains; only the writer sets it.
+    public static var networkUnavailable: Bool {
+        get { defaults.bool(forKey: networkUnavailableKey) }
+        set {
+            guard newValue != networkUnavailable else { return }
+            defaults.set(newValue, forKey: networkUnavailableKey)
+            if !newValue { defaults.removeObject(forKey: waitingOfflineKey) }
+        }
+    }
+
+    /// When a commit of the domain last succeeded (snapshot.completed), so the
+    /// app can drop a "still failing" note that a later retry made stale.
+    public static func lastSaved(_ domainID: String) -> Date? {
+        (defaults.dictionary(forKey: lastSavedKey) as? [String: Date])?[domainID]
+    }
+
+    static func setLastSaved(_ domainID: String, _ date: Date?) {
+        var raw = defaults.dictionary(forKey: lastSavedKey) as? [String: Date] ?? [:]
+        raw[domainID] = date
+        defaults.set(raw, forKey: lastSavedKey)
+    }
+
+    /// Forgets a removed domain's upload state.
+    public static func clearUploadState(for domainID: String) {
+        setCommitFailing(domainID, since: nil)
+        setWaitingOffline(domainID, false)
+        setLastSaved(domainID, nil)
+    }
+
+    /// Applies one Go event of `domainID`'s session to the flags above:
+    /// snapshot.failed with gaveUp sets the failure and without it (a retry
+    /// is coming) clears it; snapshot.waiting marks the domain waiting for
+    /// the network; snapshot.completed clears both and records lastSaved. Other events, and a
+    /// snapshot.failed with no gaveUp (an error with its own recovery), change
+    /// nothing.
+    public static func applyUploadEvent(domainID: String, _ event: [String: Any]) {
+        switch event["kind"] as? String {
+        case "snapshot.failed":
+            guard let gaveUp = event["gaveUp"] as? Bool else { return }
+            if gaveUp {
+                setCommitFailing(domainID, since: event["since"] as? String ?? "",
+                                 error: event["error"] as? String ?? "")
+            } else {
+                setCommitFailing(domainID, since: nil)
+            }
+        case "snapshot.waiting":
+            setWaitingOffline(domainID, true)
+        case "snapshot.completed":
+            setCommitFailing(domainID, since: nil)
+            setWaitingOffline(domainID, false)
+            setLastSaved(domainID, Date())
+        default:
+            break
+        }
+    }
+
+    /// Parses Go's RFC 3339 time, with or without fractional seconds.
+    static func parseGoTime(_ s: String?) -> Date? {
+        guard let s, !s.isEmpty else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
     }
 }

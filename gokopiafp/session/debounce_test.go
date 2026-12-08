@@ -16,12 +16,12 @@ func TestDebounceCoalesces(t *testing.T) {
 		triggers []string
 	)
 
-	d := newDebouncer(40*time.Millisecond, time.Second, func(tr string) {
+	d := newDebouncer(40*time.Millisecond, time.Second, noRetry(func(tr string) {
 		mu.Lock()
 		fires++
 		triggers = append(triggers, tr)
 		mu.Unlock()
-	})
+	}))
 
 	// five mutations within the quiet window
 	for i := 0; i < 5; i++ {
@@ -51,11 +51,11 @@ func TestDebounceMaxLatencyCap(t *testing.T) {
 	)
 
 	// quiet longer than the test; cap forces a fire
-	d := newDebouncer(10*time.Second, 80*time.Millisecond, func(string) {
+	d := newDebouncer(10*time.Second, 80*time.Millisecond, noRetry(func(string) {
 		mu.Lock()
 		fired = true
 		mu.Unlock()
-	})
+	}))
 
 	deadline := time.Now().Add(200 * time.Millisecond)
 	for time.Now().Before(deadline) {
@@ -88,7 +88,7 @@ func TestDebounceCoalescesWhileSnapshotInFlight(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
 
-	d := newDebouncer(20*time.Millisecond, time.Second, func(string) {
+	d := newDebouncer(20*time.Millisecond, time.Second, noRetry(func(string) {
 		mu.Lock()
 		fires++
 		n := fires
@@ -98,7 +98,7 @@ func TestDebounceCoalescesWhileSnapshotInFlight(t *testing.T) {
 			started <- struct{}{}
 			<-release // hold the first snapshot "in flight"
 		}
-	})
+	}))
 
 	d.schedule()
 	<-started // first snapshot is now running and blocked
@@ -145,13 +145,13 @@ func TestDebounceSnapshotIsAsynchronous(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
 
-	d := newDebouncer(10*time.Millisecond, time.Second, func(string) {
+	d := newDebouncer(10*time.Millisecond, time.Second, noRetry(func(string) {
 		select {
 		case started <- struct{}{}:
 		default:
 		}
 		<-release
-	})
+	}))
 
 	d.schedule()
 	<-started // snapshot in flight, fire callback blocked
@@ -185,13 +185,13 @@ func TestFlushAndCloseBoundedByContextCancel(t *testing.T) {
 
 	started := make(chan struct{}, 1)
 
-	d := newDebouncer(10*time.Millisecond, time.Second, func(string) {
+	d := newDebouncer(10*time.Millisecond, time.Second, noRetry(func(string) {
 		select {
 		case started <- struct{}{}:
 		default:
 		}
 		<-ctx.Done() // a "stalled upload": returns only when the context is cancelled
-	})
+	}))
 
 	d.schedule()
 	<-started // the snapshot is running and blocked
@@ -220,11 +220,11 @@ func TestDebounceFlushOnClose(t *testing.T) {
 		triggers []string
 	)
 
-	d := newDebouncer(10*time.Second, 10*time.Second, func(tr string) {
+	d := newDebouncer(10*time.Second, 10*time.Second, noRetry(func(tr string) {
 		mu.Lock()
 		triggers = append(triggers, tr)
 		mu.Unlock()
-	})
+	}))
 
 	d.schedule() // pending, quiet period won't elapse
 	d.flushAndClose()
@@ -254,11 +254,11 @@ func TestActorAcquireExcludesDebounceFire(t *testing.T) {
 		fires int
 	)
 
-	d := newDebouncer(20*time.Millisecond, time.Second, func(string) {
+	d := newDebouncer(20*time.Millisecond, time.Second, noRetry(func(string) {
 		mu.Lock()
 		fires++
 		mu.Unlock()
-	})
+	}))
 
 	if err := d.acquire(); err != nil {
 		t.Fatalf("acquire: %v", err)
@@ -300,7 +300,7 @@ func TestActorAcquireExcludesDebounceFire(t *testing.T) {
 // (modeling opSnapshotCreate and rebase/poll calls arriving concurrently)
 // and asserts the actor never grants the slot to more than one at a time.
 func TestActorGrantsAreMutuallyExclusive(t *testing.T) {
-	d := newDebouncer(time.Hour, time.Hour, func(string) {})
+	d := newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 
 	const n = 20
 
@@ -352,7 +352,7 @@ func TestActorGrantsAreMutuallyExclusive(t *testing.T) {
 // hanging forever or, worse, being granted access to a session that's
 // tearing down.
 func TestActorAcquireErrorsAfterClose(t *testing.T) {
-	d := newDebouncer(time.Hour, time.Hour, func(string) {})
+	d := newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 
 	d.flushAndClose()
 

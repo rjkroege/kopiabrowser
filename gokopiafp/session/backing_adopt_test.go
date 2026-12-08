@@ -49,7 +49,7 @@ func TestOpenAnswerCarriesBackingStateAfterDetachedTransition(t *testing.T) {
 	}
 
 	s, _ := m.session(h)
-	s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+	s.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 
 	call(t, m, map[string]any{"op": "repo.detach", "handle": h})
 
@@ -100,7 +100,7 @@ func TestOpenAnswerCarriesBackingStateAfterDetachedTransition(t *testing.T) {
 
 	// The slice comes back, again while detached: the next adopt clears it.
 	s2, _ := m.session(fresh.Handle)
-	s2.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+	s2.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 
 	call(t, m, map[string]any{"op": "repo.detach", "handle": fresh.Handle})
 

@@ -400,3 +400,133 @@ short:
 - Each agent records its progress in a "## Progress" section at the end
   of this file, on its branch, so a restarted session can pick up from
   there.
+
+## Progress
+
+### 2026-12-08: code written on fix-191 (agent, worktree)
+
+Branch `fix-191` from main f378300f. No VM run yet; Swift is not built
+(host rule: no xcodebuild), only type-checked with `swiftc -typecheck`
+against a scratch-emitted KopiaExtension module (no errors in the changed
+files).
+
+**Interpretation of "3 failures".** The first failed attempt (an edit's
+debounce, the network coming back, or Snapshot Now) starts a sequence;
+retries follow 1, 2 and 5 minutes after each failure (about 8 minutes in
+all); when the third retry fails (attempts=4) Go gives up and the app
+shows the warning. README's "Upload problems" section was reworded to
+say exactly that.
+
+**Go (gokopiafp):**
+- `session/debounce.go`: the fire returns a `fireOutcome`
+  {ran, failed, retryIn, offline}; `run()` re-arms the one timer with
+  trigger `retry` (backoff), `network` (settle 1 min after the network
+  comes back, only if the last attempt failed or waited), or `debounce`
+  (an edit, which wins over a pending retry). `releaseWith(outcome)` lets
+  Snapshot Now start the backoff. Expensive/constrained network: quiet
+  5 min, max latency x2 (`debounceConfig`). Offline: `doSnapshot` doesn't
+  try, emits `snapshot.waiting {reason: offline}` once per offline period.
+- `session/commitretry.go` (new): retry policy (`defaultRetryDelays`
+  1/2/5 min), store meta `commitFailure` {since, lastAt, attempts, error,
+  gaveUp}, `snapshot.failed` gains attempts/gaveUp/since/nextRetryIn;
+  not retried: ErrCommitsBlocked, ErrSubpathGone, cancelled ctx, only-stuck
+  records. `net.state` op (Manager-wide `netState`), `offlineReader`.
+- Offline reads: `content.ensure` cache misses and `dir.enumerate` of a
+  never-listed directory fail at once with `repo-unreachable`
+  (→ `.serverUnreachable`); cached content and listings still served.
+- `prefetch.Cache.SetReadAhead(false)` on an expensive network.
+- `hold.go`: the `retry`/`network` triggers hold large items like `debounce`.
+- `repo.open` answers `commitFailing` (the commitFailure once gave up, else
+  null), adopt and fresh. Manual `snapshot.completed` now carries the
+  session's handle (s.emit) so the writer can clear the flag.
+- Tests: `session/commitretry_test.go`, `prefetch/readahead_test.go`.
+
+**Swift:**
+- `Shared/SharedConstants.swift` (appended `extension Shared`, plus one
+  line in `removeStateDir`): `commitFailingDomains`,
+  `waitingOfflineDomainIDs`, `networkUnavailable`, `applyUploadEvent`.
+- `Writer/main.swift`: `NWPathMonitor` → `net.state` + `Shared.networkUnavailable`
+  (cleared at SIGTERM); `SessionDomains` (handle → domain ID from
+  repo.open's stateDir) so events of detached sessions set the flags;
+  `snapshot.failed` now logged at .error, `snapshot.waiting` at .info.
+- `KopiaExtension`: `RepoOpenResult.commitFailing`,
+  `DomainSession.applyCommitFailing`, `Extension.handleGoEvent` applies the
+  upload events too.
+- App: `UploadProblem` + `BackingCheck.uploadProblems` (BackingCheck.swift);
+  SnapshotPickerView shows an offline banner, a per-row note for r/w
+  domains with edits waiting, and the failing warning with the button
+  "Network should be fixed, please try again" (PutBackXPC.snapshotNow).
+  Flags re-read every 5 s.
+- Swift tests: `ExtensionTests.testUploadEventsSetAppFlags191`,
+  `testOpenClearsStaleCommitFailing191`;
+  `BackingCheckTests.testUploadProblemsCommitFailingOnlyForReadWrite191`.
+
+**Not done / for the VM:** step 0's repro (why the 07:07 commit failed)
+and the fileproviderd behaviour of `.serverUnreachable` offline are guest
+checks.
+
+### 2026-12-08: host Go tests pass; READY FOR VM
+
+- `go test ./...` (all 17 packages) pass; `go test -race ./session`
+  passes (1113 s; give it `-timeout 40m` when another agent's tests
+  share the CPU, the default 10 min timed out once). The other packages
+  passed under `-race` earlier the same day.
+- Fixed after the first race run: a manual Snapshot Now refused for
+  ErrCommitsBlocked / ErrSubpathGone emits no `snapshot.failed`
+  (TestCollectedSourceBlocksCommits), and the retry tests wait for the
+  failure meta to clear.
+- Next: the orchestrator's VM grant; then rebase onto main, the §10 gate,
+  and the guest checks listed in the READY FOR VM report.
+
+### 2026-12-08: VM run 1 (rebased onto main 23bbcf3f, build ba359bb4)
+
+- Rebase: conflicts in `prefetch/cache.go` (growStep gained ctx in 190;
+  kept with the read-ahead switch), `session/ops.go` (contentEnsureError:
+  190's cancel path first, then errOffline → repo-unreachable),
+  `Writer/main.swift` (190's InFlight next to SessionDomains). Host
+  `go test ./...` ok, `go test -race ./session` ok (1200 s).
+- §10 on ba359bb4: vm-test-swift --fixture ok (ext 232, app 105; the
+  three 191 and three 190 tests pass), vm-package-roundtrip PASS,
+  vm-e2e PASS, vm-merge126 PASS with actionaudit clean (2 runs).
+  vm-ui-smoke first stopped on a locked guest screen; PASS once unlocked.
+- How the guest was taken offline: `networksetup
+  -setnetworkserviceenabled Ethernet off` works over ssh without sudo
+  (admin user); a background `sleep N; ... on` is armed first.
+- How commits were made to fail: `chmod -R a-w
+  /tmp/kopiabrowser-testrepo/repo` (the fixture repo is local, so the
+  network doesn't matter): "mkdir .../repo/q/aa9: permission denied".
+- Check 2 (offline during a debounce): snapshot.waiting at the 30 s fire,
+  no attempt; net back → trigger=network commit 60 s later. PASS.
+- Check 3 (3 retries fail): attempts at +0, +1, +3, +8 min, 4th
+  gaveUp=1; commitFailing set in the App Group; the app shows "Changes
+  not saved to the repository since 3:38 AM: …" and the button. PASS.
+- Check 4 (button, repo still read-only): manual commit fails, backoff
+  restarts (attempt 1, retry in 1m), warning cleared, note "Still
+  failing: …". Permissions restored: the 1-min retry committed
+  ("snapshot succeeded after 1 failed attempts"). Bug: the "Still
+  failing" note stayed. Fixed in 49a002d0 (Shared.lastSaved).
+- Check 5 (offline reads): dataless `cat` fails in 0.24 s and a
+  never-listed `ls` in 0.05 s, both "Operation timed out" (how
+  fileproviderd shows .serverUnreachable); offline edits still read.
+  Network back: the same reads succeed at once (no stale error, no
+  signalEnumerator needed). networkUnavailable/waitingOffline flags set
+  and cleared as designed (waitingOffline clears when the network
+  returns, before the settle commit).
+- Check 6 (step 0, detached Provider): edit, Provider killed 3 s later,
+  3 runs: all three debounce commits succeeded from the writer. The
+  07:07 failure does not reproduce on the guest.
+- Next: rebuild 49a002d0, redeploy, rerun §10 and the button check.
+
+### 2026-12-08: VM run 2 (build a476dfb3, with the note fix); VM RELEASED
+
+- Checks 3+4 redone: retries at +0/+1/+3/+8 min, gave up; the app showed
+  the warning; the button with the repo still read-only gave "Still
+  failing: …" and restarted the retries; permissions restored, the 1-min
+  retry committed and the note went away (Shared.lastSaved set).
+- §10 on a476dfb3: vm-test-swift --fixture ok (ext 232 / 1 skipped,
+  app 105; 191's three and 190's three pass), vm-ui-smoke PASS,
+  vm-package-roundtrip PASS, vm-e2e PASS, vm-merge126 PASS, actionaudit
+  clean (both merge126 runs). Final vm-fixture done; guest healthy on
+  a476dfb3, network enabled, repo writable.
+- Ready to merge once the orchestrator agrees. Not reproduced: the
+  07:07 failure itself (step 0); the retry covers it either way.

@@ -626,11 +626,27 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	if err := s.deb.acquire(); err != nil {
 		return errResponse(CodeOpFailed, "snapshot.create: %v", err)
 	}
-	defer s.deb.release()
+
+	// prompts/191: a manual attempt restarts the retry sequence; the
+	// debouncer follows up its outcome on release.
+	outcome := fireOutcome{ran: true}
+	defer func() { s.deb.releaseWith(outcome) }()
 
 	affected := s.dirtyItemIDs()
 
 	res, err := s.createSnapshotChecked(ctx, a.Trigger, nil)
+
+	switch {
+	case errors.Is(err, ErrCommitsBlocked) || errors.Is(err, ErrSubpathGone):
+		// Their own events and flags report them (075 E2, 142); the
+		// caller gets backing-gone. No retry.
+		outcome = fireOutcome{ran: true, failed: true}
+	case err != nil:
+		outcome = s.commitFailed(ctx, a.Trigger, err)
+	default:
+		s.commitSucceeded()
+	}
+
 	if errors.Is(err, ErrCommitsBlocked) || errors.Is(err, ErrSubpathGone) {
 		return errResponse(CodeBackingGone, "creating snapshot: %v", err)
 	}
@@ -643,7 +659,14 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 	// snapshot.completed event.
 	s.markItemsChanged(affected...)
 
-	m.emit("snapshot.completed", map[string]any{
+	// Through the session's emit, which adds the handle, so the KopiaWriter
+	// knows the domain whose failure flag to clear (prompts/191).
+	emit := m.emit
+	if s.emit != nil {
+		emit = s.emit
+	}
+
+	emit("snapshot.completed", map[string]any{
 		"manifest":  res.Manifest.ID,
 		"source":    res.Manifest.Source,
 		"committed": res.Committed,
@@ -762,12 +785,12 @@ func (s *Session) opContentEnsure(ctx context.Context, args json.RawMessage) []b
 		var rerr error
 
 		if a.DestPath == "" {
-			path, region, rerr = s.prefetch.Ensure(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
+			path, region, rerr = s.prefetch.Ensure(ctx, s.repoReader(), rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length)
 			return rerr
 		}
 
 		path = s.prefetch.PathFor(a.ItemID)
-		region, rerr = s.prefetch.EnsureInto(ctx, s.repo, rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length, a.DestPath)
+		region, rerr = s.prefetch.EnsureInto(ctx, s.repoReader(), rec.Base, a.ItemID, de.ObjectID.String(), de.FileSize, a.Offset, a.Length, a.DestPath)
 
 		return rerr
 	})
@@ -804,7 +827,7 @@ func (s *Session) contentEnsurePartial(ctx context.Context, itemID string, base 
 	err := s.readRetryingMissingBlob(ctx, "content.ensure", itemID, func() error {
 		var rerr error
 
-		path, region, rerr = s.prefetch.EnsurePartialInto(ctx, s.repo, base, itemID, objectID, size, start, end, alignment, destPath)
+		path, region, rerr = s.prefetch.EnsurePartialInto(ctx, s.repoReader(), base, itemID, objectID, size, start, end, alignment, destPath)
 
 		return rerr
 	})
@@ -838,6 +861,10 @@ func contentEnsureError(ctx context.Context, itemID, destPath string, err error)
 	if ctx.Err() != nil {
 		log.Printf("[%s] content.ensure cancelled: item=%s: %v", tag, itemID, err)
 		return errResponse(CodeCanceled, "content.ensure %q: %v", itemID, ctx.Err())
+	}
+
+	if errors.Is(err, errOffline) {
+		return errResponse(CodeUnreachable, "content.ensure %q: %v", itemID, err)
 	}
 
 	if isContentGone(err) {
@@ -922,6 +949,10 @@ func (s *Session) opDirEnumerate(ctx context.Context, args json.RawMessage) []by
 		s.rec.Record(stats.OpEvent{Op: "dir.enumerate", Source: source})
 	}
 
+	if errors.Is(err, errOffline) {
+		return errResponse(CodeUnreachable, "listing %q: %v", a.ItemID, err)
+	}
+
 	if err != nil {
 		return errResponse(CodeOpFailed, "%v", err)
 	}
@@ -982,6 +1013,12 @@ func (s *Session) registerBaseChildren(ctx context.Context, rec store.Record, kn
 	// instead of re-paying one live kopia read per directory.
 	if objID != "" && rec.EnumeratedObjectID == objID {
 		return "cache", nil
+	}
+
+	// prompts/191: no network, so fail now rather than after kopia's
+	// timeouts. What the store already lists was served above.
+	if s.offline() {
+		return "offline", errOffline
 	}
 
 	children, err := s.repo.ReadDir(ctx, rec.Base)

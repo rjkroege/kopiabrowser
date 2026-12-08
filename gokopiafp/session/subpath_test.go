@@ -200,7 +200,7 @@ func openSliceRaw(t *testing.T, m *Manager, args map[string]any) uint64 {
 
 	// Same as openSession: no auto-snapshot behind the test's back.
 	if s, ok := m.session(out.Handle); ok {
-		s.deb = newDebouncer(time.Hour, time.Hour, func(string) {})
+		s.deb = newDebouncer(time.Hour, time.Hour, noRetry(func(string) {}))
 	}
 
 	t.Cleanup(func() {

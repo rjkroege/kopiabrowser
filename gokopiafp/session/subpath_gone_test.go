@@ -106,7 +106,7 @@ func TestSubpathDeletedFromSourceIsBackingGone(t *testing.T) {
 
 	// Record debounce fires instead of committing behind the test's back.
 	fired := make(chan string, 16)
-	s.deb = newDebouncer(10*time.Millisecond, time.Second, func(tr string) { fired <- tr })
+	s.deb = newDebouncer(10*time.Millisecond, time.Second, noRetry(func(tr string) { fired <- tr }))
 
 	// Another client deletes media/ from the source.
 	f.externalCommit(t, func(ext *store.Store) {

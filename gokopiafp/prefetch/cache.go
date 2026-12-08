@@ -157,6 +157,10 @@ type Cache struct {
 	readers   int // GrowReaders
 	rec       *stats.Recorder
 
+	// noReadAhead: fetch only the bytes asked for, not a window around
+	// them (prompts/191: on a cellular, hotspot or Low Data Mode network).
+	noReadAhead atomic.Bool
+
 	replyChunk  int64
 	replyGrowth int64
 
@@ -757,7 +761,12 @@ func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string
 
 // growStep is one growthTarget step of grow: fetch, then record the region.
 func (c *Cache) growStep(ctx context.Context, r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) error {
-	target, idx, fetchFrom, fetchTo := growthTarget(e.regions, c.window, fileSize, offset, end)
+	window := c.window
+	if c.noReadAhead.Load() {
+		window = 0
+	}
+
+	target, idx, fetchFrom, fetchTo := growthTarget(e.regions, window, fileSize, offset, end)
 
 	// Reserve the growth first and make room for it, so the disk peak stays
 	// near the cap instead of overshooting by every in-flight growth (one
@@ -1175,6 +1184,14 @@ func readAtFrom(rd io.ReadSeeker, off int64, buf []byte) (int, error) {
 	}
 
 	return n, err
+}
+
+// SetReadAhead turns the window read-ahead on (the default) or off
+// (prompts/191). With it off a growth fetches only [offset, end): no extra
+// bytes around a request on an expensive network. A whole-file
+// fetchContents asks for the whole file either way.
+func (c *Cache) SetReadAhead(on bool) {
+	c.noReadAhead.Store(!on)
 }
 
 // Close closes the underlying bbolt database. Sparse files and their bbolt

@@ -32,8 +32,12 @@ const (
 	defaultHoldQuiet = 10 * time.Minute
 )
 
-// holdTrigger is the only snapshot trigger that holds anything.
-const holdTrigger = "debounce"
+// holdsFor reports whether a snapshot with trigger holds anything: the
+// debouncer's own fires (a quiet burst, and prompts/191's backoff retry and
+// network-back fires), not a manual or shutdown snapshot.
+func holdsFor(trigger string) bool {
+	return trigger == "debounce" || trigger == triggerRetry || trigger == triggerNetwork
+}
 
 type holdState struct {
 	mu sync.Mutex
@@ -79,7 +83,7 @@ func (s *Session) noteWrite(id string) {
 // version: the large items written less than holdQuiet ago. It forgets the
 // entries that can no longer be held.
 func (s *Session) heldItems(trigger string) map[string]bool {
-	if trigger != holdTrigger {
+	if !holdsFor(trigger) {
 		return nil
 	}
 

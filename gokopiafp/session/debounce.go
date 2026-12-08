@@ -22,6 +22,15 @@ package session
 // asynchronously, reporting completion via fireDone), acquire/release don't
 // run anything themselves — the caller does its own work after acquiring the
 // slot and releases it when done; run() only ever grants one at a time.
+//
+// prompts/191: a failed commit is retried. The fire reports a fireOutcome;
+// a retryable failure carries the backoff delay (commitretry.go decides it)
+// and run() re-arms the same single timer with trigger "retry". A new edit
+// re-arms it with the normal quiet period, which restarts the sequence.
+// The network state (net.state, from the KopiaWriter's NWPathMonitor)
+// reaches run() too: offline, a fire doesn't try (doSnapshot); when the
+// network comes back, a stalled commit fires after networkSettle; on an
+// expensive network the quiet period and max latency are longer.
 
 import (
 	"time"
@@ -35,49 +44,128 @@ import (
 const (
 	defaultQuietPeriod = 30 * time.Second
 	defaultMaxLatency  = 5 * time.Minute
+
+	// prompts/191 knobs. On an expensive or constrained network (cellular,
+	// a Personal Hotspot, Low Data Mode) a burst waits expensiveQuietPeriod
+	// and the max latency is multiplied by expensiveLatencyFactor, so a
+	// stream of edits makes fewer, larger commits.
+	expensiveQuietPeriod   = 5 * time.Minute
+	expensiveLatencyFactor = 2
+	// networkSettle is how long after the network comes back a commit
+	// that waited for it (or failed) is tried again, so the route can
+	// settle first.
+	networkSettle = time.Minute
+)
+
+// Snapshot triggers the debouncer itself fires with (prompts/191), besides
+// "debounce" (a burst went quiet) and "shutdown" (the close flush).
+const (
+	triggerRetry   = "retry"   // a failed commit's backoff ran out
+	triggerNetwork = "network" // the network came back
 )
 
 // errActorClosed is returned by acquire when the session is closing and will
 // never grant the execution slot again.
 var errActorClosed = errors.New("session actor closed")
 
-type debouncer struct {
+// fireOutcome is what a commit attempt reports back to the debouncer
+// (prompts/191). The zero value means "nothing to follow up".
+type fireOutcome struct {
+	// ran: a commit was attempted, or skipped for the network. A
+	// release() from poll/rebase carries ran=false and changes nothing.
+	ran bool
+	// failed: the commit failed, so edits are left uncommitted.
+	failed bool
+	// retryIn > 0: try again after this long (backoff). 0 with failed
+	// means no automatic retry: the session gave up (until an edit, the
+	// network coming back, or a manual Snapshot Now) or the error has its
+	// own recovery.
+	retryIn time.Duration
+	// offline: nothing was tried because the network is down; the edits
+	// wait for it.
+	offline bool
+}
+
+// netUpdate is a network state change passed to run().
+type netUpdate struct {
+	online bool
+	slow   bool // expensive or constrained
+}
+
+// debounceConfig holds the debouncer's timings. Tests shrink them.
+type debounceConfig struct {
 	quiet      time.Duration
 	maxLatency time.Duration
-	fire       func(trigger string)
+	// On an expensive network: the quiet period, and the max latency's
+	// multiplier.
+	slowQuiet         time.Duration
+	slowLatencyFactor int
+	// settle is the delay of the "network" fire after the network comes
+	// back.
+	settle time.Duration
+}
+
+func defaultDebounceConfig(quiet, maxLatency time.Duration) debounceConfig {
+	return debounceConfig{
+		quiet:             quiet,
+		maxLatency:        maxLatency,
+		slowQuiet:         expensiveQuietPeriod,
+		slowLatencyFactor: expensiveLatencyFactor,
+		settle:            networkSettle,
+	}
+}
+
+type debouncer struct {
+	cfg  debounceConfig
+	fire func(trigger string) fireOutcome
 
 	scheduleCh chan struct{}
 	closeCh    chan struct{}
-	fireDone   chan struct{}
+	fireDone   chan fireOutcome
+	netCh      chan netUpdate
 	done       chan struct{} // closed by run() right before it returns
 
 	// grantCh/releaseCh implement acquire/release (see package comment
 	// above). grantCh carries a reply channel that run() closes to signal
-	// the grant; releaseCh carries no data.
+	// the grant; releaseCh carries the outcome of a manual commit made
+	// while the slot was held (the zero value for anything else).
 	grantCh   chan chan struct{}
-	releaseCh chan struct{}
+	releaseCh chan fireOutcome
 
 	// The fields below are touched only inside run() (and the helpers it
 	// calls, arm/startFire) — never from another goroutine — so they need no
 	// lock.
-	timer      *time.Timer
-	timerC     <-chan time.Time // nil while no timer is armed
-	firstDirty time.Time
-	running    bool
-	closing    bool
+	timer        *time.Timer
+	timerC       <-chan time.Time // nil while no timer is armed
+	timerTrigger string           // what the armed timer fires
+	firstDirty   time.Time
+	running      bool
+	closing      bool
+	// online/slow: the network state last reported (prompts/191); online
+	// until told otherwise.
+	online bool
+	slow   bool
+	// stalled: the last commit attempt left edits uncommitted (it failed,
+	// or waited for the network). The network coming back retries it.
+	stalled bool
 }
 
-func newDebouncer(quiet, maxLatency time.Duration, fire func(string)) *debouncer {
+func newDebouncer(quiet, maxLatency time.Duration, fire func(string) fireOutcome) *debouncer {
+	return newDebouncerConfig(defaultDebounceConfig(quiet, maxLatency), fire)
+}
+
+func newDebouncerConfig(cfg debounceConfig, fire func(string) fireOutcome) *debouncer {
 	d := &debouncer{
-		quiet:      quiet,
-		maxLatency: maxLatency,
+		cfg:        cfg,
 		fire:       fire,
 		scheduleCh: make(chan struct{}),
 		closeCh:    make(chan struct{}),
-		fireDone:   make(chan struct{}),
+		fireDone:   make(chan fireOutcome),
+		netCh:      make(chan netUpdate),
 		done:       make(chan struct{}),
 		grantCh:    make(chan chan struct{}),
-		releaseCh:  make(chan struct{}),
+		releaseCh:  make(chan fireOutcome),
+		online:     true,
 	}
 
 	go d.run()
@@ -116,24 +204,33 @@ func (d *debouncer) run() {
 
 			d.arm()
 
+		case n := <-d.netCh:
+			d.setNet(n)
+
 		case <-timerC:
 			d.timerC = nil
-			d.startFire("debounce")
+			d.startFire(d.timerTrigger)
 
 		case reply := <-grantCh:
 			d.running = true
 			close(reply)
 
-		case <-d.releaseCh:
+		case o := <-d.releaseCh:
 			d.running = false
+
+			if o.ran {
+				d.afterOutcome(o)
+			}
+
 			d.afterSlotFreed()
 
 			if d.closing {
 				return
 			}
 
-		case <-d.fireDone:
+		case o := <-d.fireDone:
 			d.running = false
+			d.afterOutcome(o)
 			d.afterSlotFreed()
 
 			if d.closing {
@@ -143,10 +240,7 @@ func (d *debouncer) run() {
 		case <-d.closeCh:
 			d.closing = true
 
-			if d.timer != nil {
-				d.timer.Stop()
-				d.timerC = nil
-			}
+			d.stopTimer()
 
 			if d.running {
 				continue // finish up once fireDone/releaseCh arrives
@@ -180,17 +274,58 @@ func (d *debouncer) afterSlotFreed() {
 	}
 }
 
+// afterOutcome follows up a commit attempt (prompts/191): it arms the
+// backoff retry a failure asked for, unless an edit arrived meanwhile, whose
+// own debounce then runs and restarts the sequence. Anything else (a
+// success, giving up, waiting for the network) cancels a pending retry.
+// Called only from run().
+func (d *debouncer) afterOutcome(o fireOutcome) {
+	d.stalled = o.failed || o.offline
+
+	if d.closing || !d.firstDirty.IsZero() {
+		return // a new edit's debounce is armed: it wins
+	}
+
+	switch {
+	case o.retryIn > 0:
+		d.armFor(o.retryIn, triggerRetry)
+	case d.timerTrigger == triggerRetry || d.timerTrigger == triggerNetwork:
+		d.stopTimer()
+	}
+}
+
+// setNet applies a network state change. The network coming back retries
+// a commit that waited for it or failed, after cfg.settle, unless an
+// edit's debounce is already armed; that restarts the backoff sequence.
+// Called only from run().
+func (d *debouncer) setNet(n netUpdate) {
+	back := !d.online && n.online
+	d.online, d.slow = n.online, n.slow
+
+	if back && d.stalled && !d.closing && d.firstDirty.IsZero() {
+		d.armFor(d.cfg.settle, triggerNetwork)
+	}
+}
+
 // arm (re)arms the quiet/cap timer. The snapshot fires when the tree has been
 // quiet for `quiet`, but no later than `maxLatency` after the first mutation
-// of the burst. Called only from run().
+// of the burst. On an expensive network both are longer (prompts/191). It
+// replaces a pending backoff retry: a new edit restarts the sequence.
+// Called only from run().
 func (d *debouncer) arm() {
 	now := time.Now()
 	if d.firstDirty.IsZero() {
 		d.firstDirty = now
 	}
 
-	deadline := now.Add(d.quiet)
-	if capped := d.firstDirty.Add(d.maxLatency); capped.Before(deadline) {
+	quiet, maxLatency := d.cfg.quiet, d.cfg.maxLatency
+	if d.slow {
+		quiet = d.cfg.slowQuiet
+		maxLatency *= time.Duration(d.cfg.slowLatencyFactor)
+	}
+
+	deadline := now.Add(quiet)
+	if capped := d.firstDirty.Add(maxLatency); capped.Before(deadline) {
 		deadline = capped
 	}
 
@@ -199,12 +334,27 @@ func (d *debouncer) arm() {
 		delay = 0
 	}
 
+	d.armFor(delay, "debounce")
+}
+
+// armFor sets the single timer to fire trigger after delay, replacing
+// whatever it was armed for. Called only from run().
+func (d *debouncer) armFor(delay time.Duration, trigger string) {
+	d.stopTimer()
+
+	d.timer = time.NewTimer(delay)
+	d.timerC = d.timer.C
+	d.timerTrigger = trigger
+}
+
+// stopTimer disarms the timer. Called only from run().
+func (d *debouncer) stopTimer() {
 	if d.timer != nil {
 		d.timer.Stop()
 	}
 
-	d.timer = time.NewTimer(delay)
-	d.timerC = d.timer.C
+	d.timerC = nil
+	d.timerTrigger = ""
 }
 
 // startFire runs the snapshot asynchronously so run() stays responsive to new
@@ -214,10 +364,10 @@ func (d *debouncer) arm() {
 func (d *debouncer) startFire(trigger string) {
 	d.running = true
 	d.firstDirty = time.Time{}
+	d.timerTrigger = ""
 
 	go func() {
-		d.fire(trigger)
-		d.fireDone <- struct{}{}
+		d.fireDone <- d.fire(trigger)
 	}()
 }
 
@@ -226,6 +376,19 @@ func (d *debouncer) startFire(trigger string) {
 func (d *debouncer) schedule() {
 	select {
 	case d.scheduleCh <- struct{}{}:
+	case <-d.done:
+	}
+}
+
+// setNetwork passes the network state to run() (prompts/191). It never
+// blocks past the actor's exit. No-op on a nil receiver.
+func (d *debouncer) setNetwork(online, slow bool) {
+	if d == nil {
+		return
+	}
+
+	select {
+	case d.netCh <- netUpdate{online: online, slow: slow}:
 	case <-d.done:
 	}
 }
@@ -270,26 +433,42 @@ func (d *debouncer) acquire() error {
 // release hands the execution slot back. No-op on a nil receiver or an
 // already-closed actor, matching acquire.
 func (d *debouncer) release() {
+	d.releaseWith(fireOutcome{})
+}
+
+// releaseWith is release for a caller that attempted a commit while holding
+// the slot (a manual Snapshot Now): o is followed up as a debounce-fire's
+// would be, so a retryable failure starts the backoff (prompts/191).
+func (d *debouncer) releaseWith(o fireOutcome) {
 	if d == nil {
 		return
 	}
 
 	select {
-	case d.releaseCh <- struct{}{}:
+	case d.releaseCh <- o:
 	case <-d.done:
 	}
 }
 
 // doSnapshot is the debouncer's fire callback: it snapshots the dirty tree,
-// surfacing conflicts (Q8) and emitting completion events.
-func (s *Session) doSnapshot(trigger string) {
+// surfacing conflicts (Q8) and emitting completion events. Its outcome tells
+// the debouncer whether to retry (prompts/191).
+func (s *Session) doSnapshot(trigger string) fireOutcome {
 	if s.readOnly || s.st.DirtyCount() == 0 {
-		return
+		return fireOutcome{}
 	}
 
 	// prompts/075 E2: no commit can succeed; don't retry on every flush.
 	if s.commitsBlocked() {
-		return
+		return fireOutcome{}
+	}
+
+	// prompts/191: no network, no try. The edits stay dirty and wait;
+	// the network coming back fires again.
+	if s.offline() {
+		s.noteWaitingOffline(trigger)
+
+		return fireOutcome{ran: true, offline: true}
 	}
 
 	// Large items still being written stay at their committed version
@@ -300,7 +479,7 @@ func (s *Session) doSnapshot(trigger string) {
 		defer s.armHoldWake(held)
 
 		if s.onlyHeldModified(held) {
-			return
+			return fireOutcome{}
 		}
 	}
 
@@ -329,10 +508,11 @@ func (s *Session) doSnapshot(trigger string) {
 	res, err := s.createSnapshotChecked(ctx, trigger, held)
 	if err != nil {
 		s.rec.Record(stats.SnapshotEvent{Trigger: trigger, Err: err.Error()})
-		s.emit("snapshot.failed", map[string]any{"trigger": trigger, "error": err.Error()})
 
-		return
+		return s.commitFailed(ctx, trigger, err)
 	}
+
+	s.commitSucceeded()
 
 	// The push is done and the affected items are clean; re-report them so the
 	// working-set change feed clears their "waiting to upload" badge / spinner.
@@ -345,4 +525,6 @@ func (s *Session) doSnapshot(trigger string) {
 		"trigger":   trigger,
 		"committed": res.Committed,
 	})
+
+	return fireOutcome{ran: true}
 }
