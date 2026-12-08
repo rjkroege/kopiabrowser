@@ -366,9 +366,32 @@ func (s *Session) opPackageMaterialize(ctx context.Context, args json.RawMessage
 	}
 
 	if err := s.repo.Materialize(ctx, s.st, a.ItemID, a.DestPath); err != nil {
+		// Remove what was written: when the caller is gone (its Provider
+		// died, prompts/190) nobody else will (writeForProvider's catch
+		// runs in that Provider).
+		removeDest(a.DestPath)
+
+		if ctx.Err() != nil {
+			log.Printf("[%s] package.materialize cancelled: id=%q: %v", tag, a.ItemID, err)
+			return errResponse(CodeCanceled, "materializing package: %v", ctx.Err())
+		}
+
 		log.Printf("[%s] package.materialize failed: id=%q: %v", tag, a.ItemID, err)
+
 		return errResponse(CodeOpFailed, "materializing package: %v", err)
 	}
 
 	return s.liveItemResponse(ctx, rec, false)
+}
+
+// removeDest removes a failed call's partial result at destPath
+// (package.materialize, content.ensure; prompts/190).
+func removeDest(destPath string) {
+	if destPath == "" {
+		return
+	}
+
+	if err := os.RemoveAll(destPath); err != nil {
+		log.Printf("[%s] removing %q after a failed call: %v", tag, destPath, err)
+	}
 }

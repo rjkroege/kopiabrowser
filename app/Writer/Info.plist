@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>KopiaGitRevision</key>
 	<string>$(KOPIA_GIT_REVISION)</string>
+	<key>KopiaSweepSeconds</key>
+	<string>$(KB_SWEEP_SECONDS)</string>
 	<key>LSBackgroundOnly</key>
 	<true/>
 	<key>LSUIElement</key>

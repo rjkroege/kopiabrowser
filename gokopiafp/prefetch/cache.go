@@ -729,6 +729,12 @@ func (c *Cache) Held(itemID, objectID string) []Region {
 // A request that reaches past both ends of a nearby region takes two steps
 // (growthTarget extends one direction per step).
 func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) (Region, error) {
+	// select picks at random among ready cases; a cancelled call must not
+	// take a slot.
+	if err := ctx.Err(); err != nil {
+		return Region{}, err //nolint:wrapcheck
+	}
+
 	select {
 	case c.growSem <- struct{}{}:
 		defer func() { <-c.growSem }()
@@ -737,7 +743,7 @@ func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string
 	}
 
 	for step := 0; step < 2; step++ {
-		if err := c.growStep(r, deJSON, itemID, e, fileSize, offset, end, cloning); err != nil {
+		if err := c.growStep(ctx, r, deJSON, itemID, e, fileSize, offset, end, cloning); err != nil {
 			return Region{}, err
 		}
 
@@ -750,7 +756,7 @@ func (c *Cache) grow(ctx context.Context, r Reader, deJSON []byte, itemID string
 }
 
 // growStep is one growthTarget step of grow: fetch, then record the region.
-func (c *Cache) growStep(r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) error {
+func (c *Cache) growStep(ctx context.Context, r Reader, deJSON []byte, itemID string, e *entry, fileSize, offset, end int64, cloning bool) error {
 	target, idx, fetchFrom, fetchTo := growthTarget(e.regions, c.window, fileSize, offset, end)
 
 	// Reserve the growth first and make room for it, so the disk peak stays
@@ -770,7 +776,7 @@ func (c *Cache) growStep(r Reader, deJSON []byte, itemID string, e *entry, fileS
 
 	start := time.Now()
 
-	if err := c.growTo(r, deJSON, itemID, fetchFrom, fetchTo); err != nil {
+	if err := c.growTo(ctx, r, deJSON, itemID, fetchFrom, fetchTo); err != nil {
 		c.mu.Lock()
 		c.reserved -= need
 		c.mu.Unlock()
@@ -910,7 +916,13 @@ func copyDataExtents(in, out *os.File, size int64) error {
 // The file is created even when [from,to) is empty: Ensure returns its path
 // and the caller clones it, so it must exist. A 0-byte item grows to the
 // region [0,0) and reads nothing (prompts/136).
-func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) error {
+//
+// ctx is the call's (prompts/190): reads use it, and each chunk checks it
+// first, so a cancelled call stops within a chunk even when its reads are
+// served from a cache that never looks at ctx. The region isn't recorded,
+// so the bytes already written are just unreferenced space in the sparse
+// file, as after any failed read.
+func (c *Cache) growTo(ctx context.Context, r Reader, deJSON []byte, itemID string, from, to int64) error {
 	f, err := os.OpenFile(c.pathForLocked(itemID), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return errors.Wrap(err, "opening prefetch cache file")
@@ -947,7 +959,6 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 
 	for range readers {
 		wg.Go(func() {
-			ctx := context.Background()
 			readAt := func(off int64, buf []byte) (int, error) { return r.ReadFile(ctx, deJSON, off, buf) }
 			if hasOpener {
 				rd, err := opener.OpenFile(ctx, deJSON)
@@ -967,6 +978,14 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 				}
 				pos := from + i*growChunk
 				want := min(to-pos, growChunk)
+
+				if err := ctx.Err(); err != nil {
+					fail(err)
+					return
+				}
+				if growChunkHook != nil {
+					growChunkHook()
+				}
 
 				n, err := readAt(pos, buf[:want])
 				if err != nil {
@@ -1001,6 +1020,18 @@ func (c *Cache) growTo(r Reader, deJSON []byte, itemID string, from, to int64) e
 	}
 
 	return finishHoles(f, to, holes)
+}
+
+// growChunkHook, if non-nil, runs before each chunk read of a growth (tests:
+// a slow repository behind a session).
+var growChunkHook func()
+
+// SetGrowChunkHookForTest sets growChunkHook and returns a function that
+// clears it. Tests only.
+func SetGrowChunkHookForTest(hook func()) func() {
+	growChunkHook = hook
+
+	return func() { growChunkHook = nil }
 }
 
 // holeBlock is the granularity of the zero check (prompts/180): an aligned

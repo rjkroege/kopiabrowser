@@ -63,6 +63,10 @@ const (
 	// (prompts/075). Permanent until the user removes the domain, so Swift
 	// must not map it to a retryable error.
 	CodeBackingGone = "backing-gone"
+	// A request.cancel ended the call (prompts/190): package.materialize
+	// and content.ensure, whose caller (fileproviderd, or a Provider that
+	// died) no longer wants the result. Swift: NSUserCancelledError.
+	CodeCanceled = "canceled"
 )
 
 // kfp_read error returns (negative; 0 and positive are byte counts).

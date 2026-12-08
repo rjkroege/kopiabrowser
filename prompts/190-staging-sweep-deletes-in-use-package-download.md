@@ -230,3 +230,81 @@ short:
 - Each agent records its progress in a "## Progress" section at the end
   of this file, on its branch, so a restarted session can pick up from
   there.
+
+## Progress
+
+- 2026-12-08, agent on branch `fix-190` (worktree
+  `.claude/worktrees/agent-a141712b89651b9ce`), branched from main
+  f378300f. Open questions: no answer in the file beyond "yes", so the
+  defaults hold (A does not cover the app's temp files; no option 4).
+- **A done** (commit "190 A: …"): `WriterClient.stagingEntry(of:)` +
+  `sweepStaging(skip:)` (WriterClient.swift); writer `InFlight` set fed
+  from `destPath`/`contentPath` in `serveCall`, passed to the sweep
+  (main.swift). `KB_SWEEP_SECONDS=N make vm-build` (tools/vm/build.sh →
+  build setting → Writer Info.plist `KopiaSweepSeconds`) sets both the
+  sweep interval and the age to N s; empty in every other build. Swift
+  tests in SharedConstantsTests (`testEntriesInUseAreKeptAtAnyAge`,
+  `testStagingEntryOfPaths`); not compiled yet (VM).
+- **B done** (commit "190 B: …"):
+  - Go: `Repo.Materialize` wraps restore's output (`cancellableOutput`,
+    materialize.go) so each content read checks ctx. **Checked, not
+    assumed:** without it a cancel did NOT stop inside a file (a mutation
+    run of `TestPackageMaterializeCancelledMidway` took 10.9 s after the
+    cancel, 521 reads); kopia only checks ctx between entries, and
+    local/cached reads ignore it. prefetch `grow`/`growTo` take the call's
+    ctx (was `context.Background()`) and check it per 4 MiB chunk.
+    `package.materialize` / `content.ensure` remove destPath on any
+    failure and answer the new code `canceled` when ctx ended; Go logs
+    `package.materialize cancelled: id=…` / `content.ensure cancelled`.
+    Test hooks: `gokopiafp.SetMaterializeReadHookForTest`,
+    `prefetch.SetGrowChunkHookForTest`.
+  - Go tests: session/cancel_test.go (both ops through Manager.Call +
+    request.cancel: return < 1 s, nothing at destPath, the next call
+    works), prefetch/cancel_test.go (reader blocking on ctx; slow reader
+    ignoring ctx).
+  - Writer: `withRequestID` adds a requestId to package.materialize /
+    content.ensure when missing; `Peers.beginCall/endCall` record it in
+    `PeerRequests` (framework, WriterClient.swift, so tests reach it);
+    `Peers.remove` returns `(handles, requests)`; the INVALID handler
+    calls `cancelCalls` (logs "cancelled N calls of gone peer pid P",
+    retries request.cancel up to 2 s while the call still runs, for the
+    gap before Go registers the id). A call arriving after its peer is
+    gone is refused with `canceled`.
+  - Provider: fetchContents makes a requestId, passes it to
+    `materializePackage` / `ensureMaterialized`, sets
+    `progress.cancellationHandler` → `DomainSession.cancelRequest` on a
+    global queue; mapError maps `canceled` → `CocoaError(.userCancelled)`.
+    fetchPartialContents is left as is (bounded ranges; the writer side
+    still cancels them when a Provider dies).
+  - Swift test: `PeerRequestsTests` (SharedConstantsTests.swift).
+- Host Go tests on B: `make test` all ok; `go test -race ./...` all ok
+  except session, which hit the default 10 min timeout (running
+  TestOpSnapshotListAndLatest, not a hang); `go test -race -timeout 40m
+  ./session/` ok in 1242 s. Next: VM, when the orchestrator grants it.
+- 2026-12-08 VM run (fa794b15, rebase onto main f378300f was a no-op).
+  vm-health before: unhealthy only because the guest's /tmp test repo was
+  gone (post-reboot); vm-fixture fixed it, then healthy on fa794b15.
+  No Swift compile errors (no new warnings in changed code).
+  §10: vm-test-swift --fixture PASS (ext 230 tests, 1 skipped, 0 failures;
+  app 104, 0 failures; the 3 new tests passed), vm-ui-smoke PASS,
+  vm-package-roundtrip PASS, vm-e2e PASS, vm-merge126 PASS. actionaudit
+  (merge126 rerun with build/vm/actionaudit built): clean, 0/0/0/0, in
+  both audited phases.
+- Guest check 2 (3 GiB `BigPkg.rtfd/Data/disk.img` snapshotted into the
+  fixture source, fresh mount, `cat` inside it): kill Provider + reader →
+  writer CPU ~35 % → 0.8 % within 1 s, writer-outgoing emptied, no
+  unlinked files; logs "cancelled 1 calls of gone peer pid …" and Go
+  "package.materialize cancelled". Killing only the Provider (reader still
+  waiting): the call was cancelled, fileproviderd relaunched the Provider
+  and the new fetch completed (cat exit 0) — expected.
+- Guest check 3 (kill only the reader, Provider alive): "fetchContents
+  cancelled … request=…", Go cancelled within 50 ms, fetchContents failed
+  with `canceled`, CPU → 0, staging empty.
+- Guest check 4 used `KB_SWEEP_SECONDS=5`, not 60: a 3 GiB package
+  fetch takes ~15 s here and the guest has ~11 GiB free, so nothing could
+  outlast a 60 s sweep. Result: "staging sweep: kept
+  writer-outgoing/5555998B-… in use, 9 s old" and "…14 s old", then
+  "fetchContents done", `shasum` of the 3 GiB file OK (same hash as the
+  earlier fetch). Gotcha found: `make vm-deploy` rebuilds, which dropped
+  the setting on the first try; it must be passed to vm-deploy too
+  (comment added in tools/vm/build.sh).

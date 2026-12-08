@@ -307,9 +307,65 @@ final class WriterStagingSweepTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: a))
     }
 
+    /// prompts/190: an entry a call in flight names stays at any age; the
+    /// age rule still removes the rest.
+    func testEntriesInUseAreKeptAtAnyAge() throws {
+        let busy = try plant("writer-outgoing", "busy", package: true)
+        let left = try plant("writer-outgoing", "left")
+        let upload = try plant("writer-incoming", "upload")
+        let removed = WriterClient.sweepStaging(container: container,
+                                                now: Date().addingTimeInterval(100 * 3600),
+                                                skip: ["writer-outgoing/busy", "writer-incoming/upload"])
+        XCTAssertEqual(removed, [left])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: busy))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: upload))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left))
+    }
+
+    /// The skip keys come from request paths (destPath, contentPath).
+    func testStagingEntryOfPaths() {
+        let c = container.path
+        XCTAssertEqual(WriterClient.stagingEntry(of: "\(c)/writer-outgoing/ABC"), "writer-outgoing/ABC")
+        XCTAssertEqual(WriterClient.stagingEntry(of: "\(c)/writer-outgoing/ABC/Data/x.img"), "writer-outgoing/ABC")
+        XCTAssertEqual(WriterClient.stagingEntry(of: "\(c)/writer-incoming/U/"), "writer-incoming/U")
+        XCTAssertNil(WriterClient.stagingEntry(of: "\(c)/writer-outgoing"))
+        XCTAssertNil(WriterClient.stagingEntry(of: "/tmp/some/file"))
+        XCTAssertNil(WriterClient.stagingEntry(of: ""))
+    }
+
     func testMissingDirsAndContainerAreFine() throws {
         try FileManager.default.removeItem(at: container)
         XCTAssertEqual(WriterClient.sweepStaging(container: container), [])
         XCTAssertEqual(WriterClient.sweepStaging(container: nil), [])
+    }
+}
+
+/// prompts/190: the writer cancels the calls of a Provider that went away,
+/// and only that Provider's.
+final class PeerRequestsTests: XCTestCase {
+    func testRemoveReturnsThatPeersRequestsOnly() {
+        let r = PeerRequests()
+        // Both peers stay alive, so their identifiers differ.
+        let pa = NSObject(), pb = NSObject()
+        let ia = ObjectIdentifier(pa), ib = ObjectIdentifier(pb)
+
+        r.begin("a1", peer: ia)
+        r.begin("a2", peer: ia)
+        r.begin("b1", peer: ib)
+        r.begin("a3", peer: ia)
+        r.end("a3", peer: ia)
+
+        XCTAssertEqual(r.remove(peer: ia), ["a1", "a2"])
+        XCTAssertEqual(r.remove(peer: ia), [], "a gone peer is forgotten")
+        // A removed peer's calls run until Go stops them.
+        XCTAssertTrue(r.isRunning("a1"))
+        XCTAssertFalse(r.isRunning("a3"))
+
+        XCTAssertEqual(r.remove(peer: ib), ["b1"])
+        r.end("a1", peer: ia)
+        XCTAssertFalse(r.isRunning("a1"))
+        XCTAssertTrue(r.isRunning("a2"))
+        withExtendedLifetime(pa) {}
+        withExtendedLifetime(pb) {}
     }
 }

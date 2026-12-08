@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 
+	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/snapshot/restore"
 	"golang.org/x/sys/unix"
 
@@ -36,7 +37,7 @@ func (r *Repo) Materialize(ctx context.Context, st *store.Store, id, destDir str
 	// RestoreDirEntryAtDepth bounds the depth restored as real content;
 	// anything deeper becomes a kopia shallow placeholder. 0 would restore
 	// only the top level, so ask for everything.
-	if _, err := restore.Entry(ctx, r.read, out, root, restore.Options{RestoreDirEntryAtDepth: math.MaxInt32}); err != nil {
+	if _, err := restore.Entry(ctx, r.read, cancellableOutput{out}, root, restore.Options{RestoreDirEntryAtDepth: math.MaxInt32}); err != nil {
 		return errors.Wrapf(err, "restoring %q", id)
 	}
 
@@ -58,4 +59,62 @@ func (r *Repo) Materialize(ctx context.Context, st *store.Store, id, destDir str
 	}
 
 	return nil
+}
+
+// cancellableOutput stops a restore inside a file when ctx ends
+// (prompts/190). restore.Entry checks ctx between entries, and kopia's
+// blob fetches use it, but a file's copy (iocopy.Copy) runs to its end
+// otherwise, and reads served from a cache never look at ctx: a package
+// holding one VM disk image kept downloading for hours after its caller
+// was gone. Each read of a file's content checks ctx first.
+type cancellableOutput struct {
+	*restore.FilesystemOutput
+}
+
+func (o cancellableOutput) WriteFile(ctx context.Context, relativePath string, f fs.File, progressCb restore.FileWriteProgress) error {
+	return o.FilesystemOutput.WriteFile(ctx, relativePath, cancellableFile{File: f}, progressCb) //nolint:wrapcheck
+}
+
+// cancellableFile is f whose readers check the ctx Open was given. Every
+// other method is f's own, so restore sets the same attributes.
+type cancellableFile struct {
+	fs.File
+}
+
+func (f cancellableFile) Open(ctx context.Context) (fs.Reader, error) {
+	r, err := f.File.Open(ctx)
+	if err != nil {
+		return nil, err //nolint:wrapcheck
+	}
+
+	return cancellableReader{Reader: r, ctx: ctx}, nil
+}
+
+type cancellableReader struct {
+	fs.Reader
+	ctx context.Context //nolint:containedctx
+}
+
+func (r cancellableReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err //nolint:wrapcheck
+	}
+
+	if materializeReadHook != nil {
+		materializeReadHook()
+	}
+
+	return r.Reader.Read(p) //nolint:wrapcheck
+}
+
+// materializeReadHook, if non-nil, runs before each content read of a
+// materialize (tests: a slow repository).
+var materializeReadHook func()
+
+// SetMaterializeReadHookForTest sets materializeReadHook and returns a
+// function that clears it. Tests only.
+func SetMaterializeReadHookForTest(hook func()) func() {
+	materializeReadHook = hook
+
+	return func() { materializeReadHook = nil }
 }

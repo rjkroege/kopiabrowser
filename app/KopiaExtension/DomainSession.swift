@@ -555,15 +555,29 @@ final class DomainSession {
     /// the clone over (a rename: both are on the Data volume).
     ///
     /// `alignment`: see ContentEnsureArgs (fetchPartialContents passes it).
+    /// `requestID`: cancellable with cancelRequest (prompts/190).
     func ensureMaterialized(itemID: String, offset: Int64, length: Int64, alignment: Int64? = nil,
+                            requestID: String? = nil,
                             domain: NSFileProviderDomain) throws -> (region: ContentEnsureResult, url: URL) {
         let dest = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         let region: ContentEnsureResult = try writeForProvider(at: dest) { target in
-            try KopiaFFI.call(op: "content.ensure", handle: handle, via: transport,
+            try KopiaFFI.call(op: "content.ensure", handle: handle, requestID: requestID, via: transport,
                               args: ContentEnsureArgs(itemID: itemID, offset: offset, length: length,
                                                       alignment: alignment, destPath: target))
         }
         return (region, dest)
+    }
+
+    /// Cancels the call sent with `requestID` (prompts/190): Go cancels its
+    /// context, and package.materialize / content.ensure stop and remove
+    /// what they wrote. Sent where the session lives (the writer or
+    /// in-process). Never call it on the thread blocked on that call.
+    func cancelRequest(_ requestID: String) {
+        do {
+            try KopiaFFI.callVoid(op: "request.cancel", via: transport, args: ["requestId": requestID])
+        } catch {
+            extLog.error("request.cancel \(requestID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Runs `op` with a path for Go to create a file or directory tree at,
@@ -598,12 +612,13 @@ final class DomainSession {
     /// Writes a package's whole tree into a fresh scratch directory for a
     /// fetchContents completion handler (prompts/074). Through the writer,
     /// via the App Group container like ensureMaterialized (prompts/139).
-    func materializePackage(itemID: String, domain: NSFileProviderDomain) throws -> URL {
+    /// `requestID`: cancellable with cancelRequest (prompts/190).
+    func materializePackage(itemID: String, requestID: String? = nil, domain: NSFileProviderDomain) throws -> URL {
         struct Args: Encodable { let itemID: String; let destPath: String }
 
         let url = scratchDirectory(domain: domain).appendingPathComponent(UUID().uuidString)
         let _: ItemResult = try writeForProvider(at: url) { target in
-            try KopiaFFI.call(op: "package.materialize", handle: handle, via: transport,
+            try KopiaFFI.call(op: "package.materialize", handle: handle, requestID: requestID, via: transport,
                               args: Args(itemID: itemID, destPath: target))
         }
 
