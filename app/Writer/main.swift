@@ -23,6 +23,7 @@
 
 import Foundation
 import KopiaExtension
+import Network
 import os
 import XPC
 
@@ -158,6 +159,31 @@ func stagingEntries(_ req: [String: Any]?) -> [String] {
         .compactMap(WriterClient.stagingEntry(of:))
 }
 
+/// prompts/191: each open session's domain ID, so the writer can set the
+/// app's upload flags (Shared.applyUploadEvent) for a session no Provider
+/// holds. repo.open's stateDir is Shared.stateDir(for: domainID), whose
+/// last component is the domain ID.
+final class SessionDomains {
+    private let lock = NSLock()
+    private var byHandle: [UInt64: String] = [:]
+
+    func opened(_ handle: UInt64, stateDir: String) {
+        let id = URL(fileURLWithPath: stateDir).lastPathComponent
+        lock.lock(); byHandle[handle] = id; lock.unlock()
+    }
+
+    func closed(_ handle: UInt64) {
+        lock.lock(); byHandle[handle] = nil; lock.unlock()
+    }
+
+    func domain(of handle: UInt64) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return byHandle[handle]
+    }
+}
+
+let sessionDomains = SessionDomains()
+
 /// The writer's own record of the events that matter (prompts/188): a
 /// session's events reach only the Provider holding it, and on Release the
 /// Go log is off, so without this a commit or conflict while no Provider is
@@ -168,9 +194,9 @@ func logEvent(_ obj: [String: Any]?, handle: UInt64?) {
     let source = obj["source"] as? String ?? "?"
     let h = handle ?? 0
     switch kind {
-    case "snapshot.completed", "snapshot.failed", "source.restored":
+    case "snapshot.completed", "snapshot.waiting", "source.restored":
         wlog.info("event \(kind, privacy: .public) handle=\(h) source=\(source, privacy: .public): \(eventDetail(obj), privacy: .public)")
-    case "conflict.detected", "commit.blocked", "source.missing", "rename.parked.unresolved":
+    case "snapshot.failed", "conflict.detected", "commit.blocked", "source.missing", "rename.parked.unresolved":
         wlog.error("event \(kind, privacy: .public) handle=\(h) source=\(source, privacy: .public): \(eventDetail(obj), privacy: .public)")
     default:
         break
@@ -189,6 +215,9 @@ KopiaFFI.eventHandler = { json in
     let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
     let h = (obj?["handle"] as? NSNumber)?.uint64Value
     logEvent(obj, handle: h)
+    if let obj, let h, let domainID = sessionDomains.domain(of: h) {
+        Shared.applyUploadEvent(domainID: domainID, obj)
+    }
     peers.deliver(json, handle: h)
 }
 KopiaFFI.installEventCallback()
@@ -273,6 +302,7 @@ func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
 
     if req?["op"] as? String == "repo.close", let h = req?["handle"] as? NSNumber {
         peers.closed(h.uint64Value)
+        sessionDomains.closed(h.uint64Value)
     }
 
     if req?["op"] as? String == "repo.detach", let h = req?["handle"] as? NSNumber {
@@ -284,6 +314,7 @@ func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
        let r = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
        let h = (r["result"] as? [String: Any])?["handle"] as? NSNumber {
         peers.closed(h.uint64Value)
+        sessionDomains.closed(h.uint64Value)
         wlog.info("repo.closeDomain closed handle \(h.uint64Value) for pid \(xpc_connection_get_pid(peer))")
     }
 
@@ -291,6 +322,9 @@ func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
        let r = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any],
        let h = (r["result"] as? [String: Any])?["handle"] as? NSNumber {
         peers.own(h.uint64Value, by: peer)
+        if let stateDir = (req?["args"] as? [String: Any])?["stateDir"] as? String {
+            sessionDomains.opened(h.uint64Value, stateDir: stateDir)
+        }
         wlog.info("repo.open → handle \(h.uint64Value) for pid \(xpc_connection_get_pid(peer))")
     }
     return response
@@ -382,6 +416,9 @@ term.setEventHandler {
     for h in peers.handles() {
         _ = KopiaFFI.callInProcess(#"{"op":"repo.close","handle":\#(h)}"#)
     }
+    // prompts/191: no writer, no network state; don't leave the app saying
+    // the network is down.
+    Shared.networkUnavailable = false
     exit(0)
 }
 term.resume()
@@ -405,5 +442,28 @@ sweep.setEventHandler {
     if n > 0 { wlog.info("staging sweep removed \(n) entries") }
 }
 sweep.resume()
+
+// prompts/191: commits and reads follow the network. Go learns the path
+// state through net.state: offline, a debounce commit waits and a read
+// the caches can't answer fails at once; back online, a waiting or failed
+// commit is tried after a minute; on an expensive or constrained path
+// (cellular, Personal Hotspot, Low Data Mode) commits wait longer and the
+// read-ahead is off. The app reads Shared.networkUnavailable.
+let networkQueue = DispatchQueue(label: "org.liqui.kopiabrowser.writer.network")
+var lastNetState: (available: Bool, expensive: Bool, constrained: Bool)?
+let pathMonitor = NWPathMonitor()
+pathMonitor.pathUpdateHandler = { path in
+    let state = (available: path.status == .satisfied, expensive: path.isExpensive,
+                 constrained: path.isConstrained)
+    if let last = lastNetState, last == state { return }
+    lastNetState = state
+    wlog.info("network: available=\(state.available) expensive=\(state.expensive) constrained=\(state.constrained) status=\(String(describing: path.status), privacy: .public)")
+    let r = KopiaFFI.callInProcess(#"{"op":"net.state","args":{"available":\#(state.available),"expensive":\#(state.expensive),"constrained":\#(state.constrained)}}"#)
+    if r.hasPrefix(#"{"error""#) {
+        wlog.error("net.state: \(r, privacy: .public)")
+    }
+    Shared.networkUnavailable = !state.available
+}
+pathMonitor.start(queue: networkQueue)
 
 dispatchMain()

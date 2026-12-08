@@ -402,6 +402,18 @@ public struct RepoOpenResult: Decodable {
     /// flags from these. Absent (an older Go side) means unknown.
     public let subpathMissing: Bool?
     public let commitsBlocked: Bool?
+    /// prompts/191: the domain's failing commits once Go gave up retrying
+    /// (null otherwise); the opener sets the app's warning from it, since
+    /// the events may have gone to no Provider.
+    public let commitFailing: CommitFailureOut?
+}
+
+/// prompts/191: Go's commitFailure (session/commitretry.go). Times are
+/// Go's RFC 3339 strings.
+public struct CommitFailureOut: Decodable, Equatable {
+    public let since: String
+    public let attempts: Int
+    public let error: String
 }
 
 /// Working-set changes lost at a non-graceful exit (prompts/162). fromRebase

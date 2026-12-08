@@ -149,6 +149,17 @@ final class DomainSession {
         }
     }
 
+    /// prompts/191: sets the app's failing-commits warning from repo.open's
+    /// answer. Go reports it only once it gave up retrying; null clears it.
+    /// The events that set it may have gone to no Provider.
+    static func applyCommitFailing(domainID: String, _ failing: CommitFailureOut?) {
+        let was = Shared.commitFailingDomains[domainID] != nil
+        if was != (failing != nil) {
+            extLog.info("repo.open: commits failing \(failing != nil) for \(domainID, privacy: .public)")
+        }
+        Shared.setCommitFailing(domainID, since: failing?.since, error: failing?.error ?? "")
+    }
+
     static func open(domain: NSFileProviderDomain) throws -> DomainSession {
         guard let config = DomainConfig.find(id: domain.identifier.rawValue) else {
             extLog.error("no DomainConfig for domain \(domain.identifier.rawValue, privacy: .public)")
@@ -201,6 +212,7 @@ final class DomainSession {
         extLog.info("opened domain \(config.displayName, privacy: .public) handle \(result.handle) base \(result.baseManifest, privacy: .public)")
         applyBackingState(domainID: config.id, subpathMissing: result.subpathMissing,
                           commitsBlocked: result.commitsBlocked)
+        applyCommitFailing(domainID: config.id, result.commitFailing)
 
         return DomainSession(handle: result.handle, baseManifest: result.baseManifest, config: config,
                              readOnly: readOnly, capsResync: result.capsResync ?? false,
