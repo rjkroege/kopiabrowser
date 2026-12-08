@@ -320,8 +320,10 @@ says the network is up.
   reports for errors on iCloud files, call `signalEnumerator(for:
   .workingSet)` when the network comes back.
 - Not proposed: `NSFileProviderManager.disconnect(reason:)`, which makes
-  Finder show a message. A disconnected domain also stops serving
-  content it already has, which is worse than per-item errors.
+  Finder show a message. While disconnected the system stops calling
+  the extension at all, so even content it could serve from its own
+  caches would fail. Not checked live. Per-item errors are less
+  disruptive.
 
 ### Messages in the app
 
