@@ -264,18 +264,35 @@ extension WriterClient {
     /// The App Group directories `stageForWriter` and `outgoingPath` hand out
     /// paths in.
     public static let stagingDirs = ["writer-incoming", "writer-outgoing"]
-    /// An entry in use lives for one call (seconds; a large upload's clone
-    /// for as long as the writer takes to read it). Anything older was left
-    /// by a Provider that died between the call and its cleanup.
+    /// Most entries live for one call (seconds; a large upload's clone for
+    /// as long as the writer takes to read it). Anything older and not in
+    /// use (`sweepStaging`'s `skip`) was left by a Provider or writer that
+    /// died between the call and its cleanup. A call can take much longer
+    /// (a package of tens of GB, prompts/190); the writer's skip set covers it.
     public static let stagingMaxAge: TimeInterval = 10 * 60
+
+    /// The staging entry `path` lies in, as "writer-outgoing/<name>": the
+    /// staging dir and the first component under it. nil for a path outside
+    /// the staging dirs. Matching by components, not by container prefix,
+    /// so /private/var vs /var spellings of one path give one key.
+    public static func stagingEntry(of path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        for i in parts.indices.dropLast() where stagingDirs.contains(String(parts[i])) {
+            return "\(parts[i])/\(parts[i + 1])"
+        }
+        return nil
+    }
 
     /// Removes staging entries older than `maxAge` (prompts/138) and returns
     /// their paths. Age is from the entry's ctime: a clone keeps its source's
-    /// mtime and birth time, but ctime is always its creation.
+    /// mtime and birth time, but ctime is always its creation. Entries in
+    /// `skip` (`stagingEntry` keys of the writer's calls in flight,
+    /// prompts/190) are kept at any age.
     @discardableResult
     public static func sweepStaging(container: URL? = Shared.containerURL,
                                     olderThan maxAge: TimeInterval = stagingMaxAge,
-                                    now: Date = Date()) -> [String] {
+                                    now: Date = Date(),
+                                    skip: Set<String> = []) -> [String] {
         guard let container else { return [] }
         let fm = FileManager.default
         var removed: [String] = []
@@ -290,6 +307,10 @@ extension WriterClient {
                                  + TimeInterval(st.st_ctimespec.tv_nsec) / 1e9)
                 let age = now.timeIntervalSince(ctime)
                 guard age > maxAge else { continue }
+                if skip.contains("\(name)/\(e)") {
+                    extLog.info("staging sweep: kept \(name, privacy: .public)/\(e, privacy: .public) in use, \(Int(age)) s old")
+                    continue
+                }
                 do {
                     try fm.removeItem(atPath: p)
                     removed.append(p)

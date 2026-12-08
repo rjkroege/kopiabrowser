@@ -103,6 +103,42 @@ final class Peers {
 
 let peers = Peers()
 
+/// The staging entries (WriterClient.stagingEntry keys) named by calls in
+/// flight, which the sweep leaves alone at any age (prompts/190). Counted,
+/// so two calls naming one entry don't free it early.
+final class InFlight {
+    private let lock = NSLock()
+    private var count: [String: Int] = [:]
+
+    func enter(_ keys: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        for k in keys { count[k, default: 0] += 1 }
+    }
+
+    func leave(_ keys: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        for k in keys {
+            let n = (count[k] ?? 1) - 1
+            count[k] = n > 0 ? n : nil
+        }
+    }
+
+    func entries() -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return Set(count.keys)
+    }
+}
+
+let inFlight = InFlight()
+
+/// The staging entries a request names: destPath (package.materialize,
+/// content.ensure) and contentPath (an upload's writer-incoming clone).
+func stagingEntries(_ req: [String: Any]?) -> [String] {
+    guard let args = req?["args"] as? [String: Any] else { return [] }
+    return ["destPath", "contentPath"].compactMap { args[$0] as? String }
+        .compactMap(WriterClient.stagingEntry(of:))
+}
+
 /// The writer's own record of the events that matter (prompts/188): a
 /// session's events reach only the Provider holding it, and on Release the
 /// Go log is off, so without this a commit or conflict while no Provider is
@@ -171,8 +207,12 @@ func serveCall(_ request: String, from peer: xpc_connection_t) -> String {
     let injected = injectConnection(request)
     if injected.hasPrefix(#"{"error""#) { return injected }
 
-    let response = KopiaFFI.callInProcess(injected)
     let req = try? JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any]
+    let staged = stagingEntries(req)
+    inFlight.enter(staged)
+    defer { inFlight.leave(staged) }
+
+    let response = KopiaFFI.callInProcess(injected)
 
     if req?["op"] as? String == "repo.close", let h = req?["handle"] as? NSNumber {
         peers.closed(h.uint64Value)
@@ -289,11 +329,18 @@ wlog.info("KopiaWriter started pid \(getpid()) rev \(rev, privacy: .public)")
 
 // Staging files a Provider never cleaned up (it died between a call and its
 // move or remove): sweep at start and hourly, since the writer outlives
-// Providers (prompts/138).
+// Providers (prompts/138). Entries of calls in flight stay (prompts/190).
+// KopiaSweepSeconds (build setting KB_SWEEP_SECONDS, tools/vm/build.sh; empty
+// in every other build) sets both the interval and the age, for the guest
+// test of a fetch that outlasts a sweep.
+let sweepSeconds = (Bundle.main.object(forInfoDictionaryKey: "KopiaSweepSeconds") as? String)
+    .flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+if let s = sweepSeconds { wlog.info("staging sweep every \(s) s, age \(s) s (KB_SWEEP_SECONDS)") }
 let sweep = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-sweep.schedule(deadline: .now(), repeating: .seconds(3600))
+sweep.schedule(deadline: .now(), repeating: .seconds(sweepSeconds ?? 3600))
 sweep.setEventHandler {
-    let n = WriterClient.sweepStaging().count
+    let n = WriterClient.sweepStaging(olderThan: sweepSeconds.map { TimeInterval($0) } ?? WriterClient.stagingMaxAge,
+                                      skip: inFlight.entries()).count
     if n > 0 { wlog.info("staging sweep removed \(n) entries") }
 }
 sweep.resume()

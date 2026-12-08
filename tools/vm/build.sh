@@ -58,12 +58,16 @@ archive_id() { echo "$REV $(stat -f %m build/libkopiafp.a 2>/dev/null)"; }
 make check-entitlements build/libkopiafp.a GOEXTRA="-ldflags '-X main.revision=$REV'"
 archive_id >"$STAMP"
 
-echo "== xcodebuild Debug -> $VM_BUILD (revision $REV, CFBundleVersion 1) =="
+# KB_SWEEP_SECONDS=N (prompts/190 guest test): the writer sweeps staging
+# every N s and treats entries older than N s as abandoned. Unset: hourly,
+# 10 min (the only setting any other build has).
+echo "== xcodebuild Debug -> $VM_BUILD (revision $REV, CFBundleVersion 1${KB_SWEEP_SECONDS:+, KB_SWEEP_SECONDS=$KB_SWEEP_SECONDS}) =="
 (cd app && xcodebuild -project KopiaBrowser.xcodeproj \
   -target KopiaBrowser -configuration Debug \
   SYMROOT="$ROOT/$VM_BUILD" OBJROOT="$ROOT/$VM_BUILD/obj" \
   -allowProvisioningUpdates \
   MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=1 KOPIA_GIT_REVISION="$REV" \
+  KB_SWEEP_SECONDS="${KB_SWEEP_SECONDS:-}" \
   build) >"$VM_BUILD.log" 2>&1 || {
   tail -30 "$VM_BUILD.log"
   die "xcodebuild failed; full log: $VM_BUILD.log"

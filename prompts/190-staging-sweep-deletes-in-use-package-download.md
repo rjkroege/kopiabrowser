@@ -230,3 +230,18 @@ short:
 - Each agent records its progress in a "## Progress" section at the end
   of this file, on its branch, so a restarted session can pick up from
   there.
+
+## Progress
+
+- 2026-12-08, agent on branch `fix-190` (worktree
+  `.claude/worktrees/agent-a141712b89651b9ce`), branched from main
+  f378300f. Open questions: no answer in the file beyond "yes", so the
+  defaults hold (A does not cover the app's temp files; no option 4).
+- **A done** (commit "190 A: …"): `WriterClient.stagingEntry(of:)` +
+  `sweepStaging(skip:)` (WriterClient.swift); writer `InFlight` set fed
+  from `destPath`/`contentPath` in `serveCall`, passed to the sweep
+  (main.swift). `KB_SWEEP_SECONDS=N make vm-build` (tools/vm/build.sh →
+  build setting → Writer Info.plist `KopiaSweepSeconds`) sets both the
+  sweep interval and the age to N s; empty in every other build. Swift
+  tests in SharedConstantsTests (`testEntriesInUseAreKeptAtAnyAge`,
+  `testStagingEntryOfPaths`); not compiled yet (VM).

@@ -307,6 +307,32 @@ final class WriterStagingSweepTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: a))
     }
 
+    /// prompts/190: an entry a call in flight names stays at any age; the
+    /// age rule still removes the rest.
+    func testEntriesInUseAreKeptAtAnyAge() throws {
+        let busy = try plant("writer-outgoing", "busy", package: true)
+        let left = try plant("writer-outgoing", "left")
+        let upload = try plant("writer-incoming", "upload")
+        let removed = WriterClient.sweepStaging(container: container,
+                                                now: Date().addingTimeInterval(100 * 3600),
+                                                skip: ["writer-outgoing/busy", "writer-incoming/upload"])
+        XCTAssertEqual(removed, [left])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: busy))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: upload))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: left))
+    }
+
+    /// The skip keys come from request paths (destPath, contentPath).
+    func testStagingEntryOfPaths() {
+        let c = container.path
+        XCTAssertEqual(WriterClient.stagingEntry(of: "\(c)/writer-outgoing/ABC"), "writer-outgoing/ABC")
+        XCTAssertEqual(WriterClient.stagingEntry(of: "\(c)/writer-outgoing/ABC/Data/x.img"), "writer-outgoing/ABC")
+        XCTAssertEqual(WriterClient.stagingEntry(of: "\(c)/writer-incoming/U/"), "writer-incoming/U")
+        XCTAssertNil(WriterClient.stagingEntry(of: "\(c)/writer-outgoing"))
+        XCTAssertNil(WriterClient.stagingEntry(of: "/tmp/some/file"))
+        XCTAssertNil(WriterClient.stagingEntry(of: ""))
+    }
+
     func testMissingDirsAndContainerAreFine() throws {
         try FileManager.default.removeItem(at: container)
         XCTAssertEqual(WriterClient.sweepStaging(container: container), [])
