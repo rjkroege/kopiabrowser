@@ -5,7 +5,7 @@ status: open
 priority: high
 type: bug
 created: 2026-11-29
-updated: 2026-11-29
+updated: 2026-12-08
 tags: [writer, staging, package, materialize, fetchContents, cancel, 138, 139, 074]
 related: [138, 139, 074, 156, 188]
 ---
@@ -22,8 +22,9 @@ have 188, so the Go log is off and the writer logs no events. On
 (package materialize through the writer); 074 (packages are fetched
 whole); 156 (sessions outlive their Provider).
 
-**Decide before coding:** the fix options below are still to decide. Ask
-the user.
+**Decide before coding:** see "Proposed approach (2026-12-08)" at the
+bottom, which turns option 3 into a plan. The user has to approve it
+first.
 
 ## Seen (host, 2026-11-29)
 
@@ -125,3 +126,91 @@ lsof -a -n +L1 -p $(pgrep -x KopiaWriter) | grep writer-
 If there is one, stop the writer with `kill -TERM <pid>`. It closes its
 sessions, flushing pending edits, and launchd starts it again on the next
 connection.
+
+## Proposed approach (2026-12-08)
+
+This is option 3: A protects a slow call whose caller is still there,
+B ends a call whose caller has gone. Both go on one branch, as separate
+commits. Option 4 (a size cap) is not proposed. Each part below names
+the code it changes. Nothing has been written yet.
+
+### A. The sweep skips staging entries in use (writer only)
+
+- **Track what's in use.** `serveCall` (`app/Writer/main.swift`) already
+  parses each request. Before calling Go, it records the staging entry
+  named in the args in a new locked `InFlight` set: `destPath` for
+  `package.materialize` and `content.ensure`, and the `writer-incoming`
+  clone path for uploads. It removes the entry when the call returns.
+  The entry is the first path component under `writer-incoming` or
+  `writer-outgoing`.
+- **Leave it alone in the sweep.** `WriterClient.sweepStaging` gets a
+  `skip: Set<String>` parameter. The writer's hourly timer passes
+  `InFlight`. An entry in the set is left alone at any age, and the
+  sweep logs it once per pass ("staging sweep: kept … in use, N s old").
+- **Keep the age rule** for everything else. It still removes what a
+  crashed writer or Provider left behind. While an entry is in use, only
+  the call's own `writeForProvider` (on success or failure) or B's
+  cleanup removes it.
+- **Only the writer sweeps.** `grep` finds no other caller of
+  `sweepStaging` outside the tests, so the writer's set covers every
+  sweep.
+
+### B. Cancel with the caller
+
+1. **The writer cancels when a peer goes.** This is the case seen on
+   2026-11-29, and the writer can handle it without help from the
+   Provider.
+   - For `package.materialize` and `content.ensure`, `serveCall` adds a
+     `requestId` when the request has none (the same JSON rewrite as
+     `injectConnection`).
+   - `Peers` records each peer's requestIds while its calls are running.
+   - `Peers.remove`, which runs on `XPC_ERROR_CONNECTION_INVALID`,
+     returns them as well as the handles it detaches. The writer then
+     calls `request.cancel` for each one through `KopiaFFI.callInProcess`.
+   - Go already keys `ctx` by requestId (`Manager.Call`, `m.requests`),
+     so the call's context is cancelled.
+2. **The Provider cancels when fileproviderd does.**
+   - `Extension.fetchContents` makes a requestId and passes it through
+     `materializePackage` / `ensureMaterialized` to `KopiaFFI.call`.
+   - It sets `progress.cancellationHandler` to send `request.cancel`
+     with that id. Send it on another queue: the calling thread is
+     blocked on the call.
+   - This covers a Finder cancel, and fileproviderd giving up while the
+     Provider is still alive.
+3. **Go stops and cleans up.**
+   - `Repo.Materialize` passes `ctx` to `restore.Entry`, and kopia's
+     blob reads use it, so a cancel should fail the next blob fetch.
+     *Check this in the Go test rather than assume it.* If `iocopy.Copy`
+     inside one large file doesn't stop, wrap the destination writer so
+     each `Write` checks `ctx.Err()`.
+   - On any failure, `opPackageMaterialize` and `opContentEnsure` remove
+     what they wrote at `destPath`. In case 1 no Provider is left to do
+     it in `writeForProvider`'s catch.
+   - A cancel also releases `muPackage.RLock`. Today an hours-long
+     materialize holds that lock for its whole run, which blocks anything
+     waiting for the write lock on that package's generation.
+4. **Log it.** `wlog.info("cancelled N calls of gone peer pid P")`, and
+   Go logs `package.materialize cancelled: id=…` (logged when Go logging
+   is on).
+
+### Tests
+
+- **Swift:** `sweepStaging(skip:)` leaves an old entry in the set alone
+  and removes one that isn't in it.
+- **Swift (writer):** `Peers.remove` returns the requestIds of that
+  peer only.
+- **Go:** `package.materialize` and `content.ensure` with a ctx cancelled
+  in the middle (a fake repo whose reads block) return within 1 s and
+  leave nothing at `destPath`.
+- **Guest:** the "Verify" steps above. A fetch of a large package plus
+  `pkill -KILL -x Provider` should stop the writer's CPU and `nettop`
+  bytes in within seconds. A fetch that outlasts a shortened sweep should
+  still complete. A short build-time setting (`KB_SWEEP_SECONDS`)
+  shortens the sweep for the test.
+- Full runbook §10 list.
+
+### Open questions for the user
+
+- Should A also cover the app's own temporary files (`repo.validate`
+  etc.)? I think not: they don't use the staging folders.
+- Option 4 (size cap or confirmation) stays out unless you want it.

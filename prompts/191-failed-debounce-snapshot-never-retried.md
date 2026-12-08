@@ -5,7 +5,7 @@ status: open
 priority: high
 type: bug
 created: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-08
 tags: [writer, debounce, snapshot, commit, retry, observability, 047, 075, 088, 156, 188]
 related: [047, 075, 088, 156, 183, 188]
 ---
@@ -23,8 +23,9 @@ loop, `startFire`, `doSnapshot`); `session/backing.go`
 088 (stuck records and chains of identical snapshots); 075 E2 (commits
 blocked); 188 (writer events while detached).
 
-**Decide before coding:** the retry policy below (backoff, cap, what
-counts as retryable). Ask the user.
+**Decide before coding:** see "Proposed approach (2026-12-08)" at the
+bottom (retry policy and how the app shows the failure). The user has to
+approve it first.
 
 **Second question, still open:** *why* the 07:07 commit failed. See
 "Cause of the failure: not found" below. Reproduce it on a build with
@@ -120,3 +121,109 @@ Repeat a few times; also with a Provider attached as the control.
 If a file in a mount stays "not uploaded" for more than a few minutes,
 use Snapshot Now on its domain, or make any edit in the same slice. Check
 with `/usr/local/bin/kopia snapshot list 'rjkroege@adaskin:/a'`.
+
+## Proposed approach (2026-12-08)
+
+This is option 3. Step 0 runs first because the cause is still unknown.
+Nothing has been written yet.
+
+### 0. Reproduce on current main first
+
+- 126 now rebases onto the latest snapshot before each commit, which
+  changes the first repository reads of a commit, the part where the
+  07:07 run stopped. So reproduce on a guest build from main, not 7c5abc77.
+- 188's writer logs `event snapshot.failed` whatever the attach state,
+  so the error text will be in the writer's log.
+- Run the repro from "Cause of the failure" a few times: an edit, then
+  the Provider invalidated before the 30 s debounce fires. Run it as a
+  control with a Provider attached too.
+- If it fails only when detached, that's a separate bug and gets its
+  own fix on this branch. The retry below is needed either way: a
+  transient network error has the same effect.
+
+### 1. Retry with backoff (Go, `session/debounce.go`)
+
+- **The fire reports whether to retry.** `fire` becomes
+  `func(string) (retry bool)`. `doSnapshot` returns true only when all
+  of these hold:
+  - `createSnapshotChecked` failed;
+  - the error is not `ErrCommitsBlocked` or `ErrSubpathGone` (they have
+    their own recovery, 075 E2 and 142);
+  - the error is not the session's context being cancelled (closing);
+  - `DirtyCountExcludingStuck(StuckRecordThreshold, now) > 0`, so a
+    record that fails every time (088) can't keep the loop going.
+- **The debouncer schedules the retry.** On `fireDone` with retry
+  wanted, `run()` sets the existing single timer to
+  `retryDelays[min(step, len-1)]` and increments `step`.
+  - `retryDelays = [1m, 2m, 5m, 15m, 30m]`, then every 30 min with no
+    end, as long as the conditions above hold.
+  - The timer fires `startFire("retry")`.
+  - It reuses `d.timer`/`d.timerC`, so a new mutation's `arm()` replaces
+    it with the normal 30 s quiet. `step` is reset to 0 on a mutation
+    and on any successful fire.
+  - `firstDirty` stays zero during backoff, so the 30 s / max-latency
+    rules apply only to new edits.
+- **Close and Snapshot Now.** `flushAndClose` stops the retry timer and
+  makes its usual last attempt. A manual Snapshot Now that succeeds
+  resets `step`, through the same success path.
+- **Hold wake (181).** No change. `armHoldWake` already re-arms on its
+  own, and a fire that's only holding returns retry=false.
+
+### 2. Say so
+
+- **Go keeps the state.** In store meta, `commitFailure` =
+  `{since, lastAt, attempts, error}`. It is set or updated on each
+  retryable failure and cleared on success. Because it's in the store,
+  it survives a writer restart, and `repo.open` can report it.
+- **Events.** `snapshot.failed` gains `attempts` and `nextRetryIn`. The
+  writer logs it at `.error` (188's `logEvent`), so it's kept past the
+  ~hour-long info purge, and logs the next retry time.
+- **Shared flag.** This is the commits-blocked pattern:
+  - `Shared.commitFailingDomainIDs` in the App Group defaults.
+  - `repo.open`'s result gains `commitFailing`, which
+    `DomainSession.applyBackingState` copies into the flag.
+  - The Provider sets the flag on `snapshot.failed` and clears it on
+    `snapshot.completed`.
+  - The case in this issue had no Provider, so the **writer** sets the
+    flag too. It has the App Group, but it needs handle → domain ID. It
+    records that at `repo.open`; check whether the open args already
+    carry the domain ID, and add it if not.
+- **App.** `BackingCheck` gains a `.commitFailing(since:, error:)`
+  problem, shown on the domain's row: "Changes not saved to the
+  repository since HH:MM: <error>", next to the existing Snapshot Now.
+  - It shows only after **3 consecutive failures** (about 8 minutes into
+    backoff), so a single network blip doesn't flash a warning.
+
+### Tests
+
+- **Go:** the three "Verify" tests above, plus:
+  - The backoff sequence uses an injected clock or a short
+    `retryDelays`. A failure that succeeds on the 2nd retry commits with
+    no new mutation.
+  - `ErrCommitsBlocked`, `ErrSubpathGone`, a cancelled ctx, and
+    only-stuck records don't re-arm.
+  - A mutation during backoff fires after 30 s, and the step goes back
+    to 0.
+  - `commitFailure` meta is set after a failure, cleared on success, and
+    returned by `repo.open`.
+- **Swift:** `BackingCheck` maps `commitFailing` to the new problem only
+  for rw domains.
+- **Guest:**
+  - Block the repository host with `pf` for one fire, with no Provider
+    attached.
+  - Check that the writer log shows `snapshot.failed attempts=1
+    nextRetryIn=1m0s` and that the flag is set.
+  - Unblock. The edit should commit without any new edit
+    (`kopia snapshot list`), and the flag should clear.
+- Full runbook §10 list.
+
+### Decisions for the user
+
+1. The backoff schedule `1, 2, 5, 15, 30 min`, then every 30 min with
+   no end. Alternatively, stop after N tries and rely on the warning.
+2. When the app shows the warning: after 3 failures (proposed), on the
+   first, or only after a set time (e.g. 15 min).
+3. Whether a failing commit should also show on the files, with
+   Finder's "not uploaded" state plus an error, or only in the app.
+   Proposed: app only. Finder's error badges have been unreliable
+   (183).
