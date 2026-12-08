@@ -464,3 +464,16 @@ say exactly that.
 **Not done / for the VM:** step 0's repro (why the 07:07 commit failed)
 and the fileproviderd behaviour of `.serverUnreachable` offline are guest
 checks.
+
+### 2026-12-08: host Go tests pass; READY FOR VM
+
+- `go test ./...` (all 17 packages) pass; `go test -race ./session`
+  passes (1113 s; give it `-timeout 40m` when another agent's tests
+  share the CPU, the default 10 min timed out once). The other packages
+  passed under `-race` earlier the same day.
+- Fixed after the first race run: a manual Snapshot Now refused for
+  ErrCommitsBlocked / ErrSubpathGone emits no `snapshot.failed`
+  (TestCollectedSourceBlocksCommits), and the retry tests wait for the
+  failure meta to clear.
+- Next: the orchestrator's VM grant; then rebase onto main, the §10 gate,
+  and the guest checks listed in the READY FOR VM report.
