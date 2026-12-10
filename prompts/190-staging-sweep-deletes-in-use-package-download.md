@@ -1,11 +1,11 @@
 ---
 id: 190
 title: "The writer's staging sweep deletes a package download that is still running, and the download can't be cancelled: hours of wasted transfer into an unlinked file"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-11-29
-updated: 2026-12-08
+updated: 2026-12-10
 tags: [writer, staging, package, materialize, fetchContents, cancel, 138, 139, 074]
 related: [138, 139, 074, 156, 188]
 ---
@@ -308,3 +308,26 @@ short:
   earlier fetch). Gotcha found: `make vm-deploy` rebuilds, which dropped
   the setting on the first try; it must be passed to vm-deploy too
   (comment added in tools/vm/build.sh).
+
+## Update 2026-12-10: verified on the host (Release build 3789, main 10484773) — done
+
+Watched the writer and extension logs plus KopiaWriter's CPU, network,
+`writer-outgoing` and `lsof +L1` every few seconds, on the
+`KopiaBrowser-vmimages` mount.
+
+| Test | Result |
+|---|---|
+| 1. `cat storp-nas.tgz` (78.8 GB) + Ctrl-C | PASS, but not the 190 path: `cat` is served by bounded `fetchPartialContents` calls, which simply stop being asked for. |
+| 2. `ls` inside `macOS 2.utm` (whole-package fetch) + Ctrl-C after 30 s | PASS: `fetchContents cancelled`, Go stopped 121 ms later (`canceled: materializing package: context canceled`), writer CPU 0, network stopped, `writer-outgoing` emptied, no unlinked files. A second run at 04:38 (cancelled after 1.4 s) also clean. |
+| 3. Finder Download Now of `storp-vms.tgz` (8.4 GB) + × | PASS: Go stopped 469 ms later (`canceled: content.ensure "i4"`), ~994 MB in; item back to dataless; staging empty. |
+| 4. Package download outliving the hourly sweep | PASS: `staging sweep: kept writer-outgoing/05283D04-… in use, 1823 s old` at 06:01:17; the download continued. Stopped from Finder at 06:10 after 2384 s and 21.7 GB: Go stopped 1.7 s later (removing the partial package), staging emptied, no unlinked files. Completion was not waited for (download too slow); the guest already verified a fetch completes past a sweep. |
+| 5. Regressions | none seen: no stray `canceled` errors. |
+
+Notes:
+- The writer's sweep timer (`DispatchSource`, `.now()` + 3600 s) counts
+  only time awake: the Mac slept ~20 min between 05:09 and 05:30, which
+  moved the 05:41:55 sweep to 06:01:17. Harmless, but sweeps run less
+  often than hourly on a Mac that sleeps.
+- Package downloads ran at only ~10–15 MB/s (one sequential reader per
+  file in kopia's restore); filed as prompts/193 with the user's
+  direction to adapt fetch parallelism to the repository.
