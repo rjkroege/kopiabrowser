@@ -269,12 +269,17 @@ func (s *Session) createSnapshotChecked(ctx context.Context, trigger string, hel
 
 	var res gokopiafp.SnapshotResult
 
-	err := s.readRetryingMissingBlob(ctx, "snapshot", trigger, func() error {
+	// Storage that does nothing but fail ends the attempt (commitwatch.go).
+	wctx, endWatch := s.watchStorage(ctx)
+
+	err := s.readRetryingMissingBlob(wctx, "snapshot", trigger, func() error {
 		var cerr error
-		res, cerr = s.repo.CreateSnapshotHolding(ctx, s.st, s.source, trigger, s.rec, held)
+		res, cerr = s.repo.CreateSnapshotHolding(wctx, s.st, s.source, trigger, s.rec, held)
 
 		return cerr
 	})
+
+	err = endWatch(err)
 	if err == nil {
 		s.reportCommitMerge(res, trigger)
 
