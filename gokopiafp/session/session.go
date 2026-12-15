@@ -145,6 +145,10 @@ type Session struct {
 	net            *netState
 	retry          []time.Duration
 	waitingOffline atomic.Bool
+	// stallLimit and stallGap override defaultStallLimit and
+	// defaultStallGap (commitwatch.go) in tests; 0 keeps the default.
+	stallLimit time.Duration
+	stallGap   time.Duration
 
 	// prefetch is the prompts/018-prefetch-cache.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
@@ -525,7 +529,7 @@ type Manager struct {
 	// Session.openKey).
 	byStateDir map[string]uint64
 	requests   map[string]context.CancelFunc
-	sink     func(eventJSON string)
+	sink       func(eventJSON string)
 
 	// net is the network state the KopiaWriter reports (net.state,
 	// prompts/191); every session points at it.

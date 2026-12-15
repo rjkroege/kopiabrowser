@@ -30,8 +30,10 @@ Guided stages (each starts the recording if it isn't running, tells you
 when to switch Wi-Fi or click, waits, and prints PASS/FAIL):
   a FILE    edit FILE, you go offline ~1 min, back online; expects the
             commit to wait, then go through ~60 s after the network returns
-  b FILE    block the upload host, edit FILE, watch ~12 min for the four
-            failures and gaveUp (the app then shows the warning + button)
+  b FILE    block the upload host, edit FILE, watch ~25 min for the four
+            failures and gaveUp (the app then shows the warning + button).
+            Each attempt fails after storage has failed for 3 min, so the
+            failures come at about +4, +8, +12 and +20 min.
   c         after b: you click the button; expects a fresh attempt, then
             unblocks and expects the next retry to commit
   d PATH    PATH = a file never downloaded (cloud icon), or a folder holding
@@ -72,7 +74,7 @@ B — failures while the network is up, then giving up (~10 min):
                        the endpoint (an existing keep-alive would bypass it)
   edit FILE            append a timestamped line to FILE (a scratch file in a
                        read-write mount); the debounce commit fires ~30 s later
-  (then wait ~9 min; "watch-show" or "status" shows attempts 1..4, gaveUp)
+  (then wait ~22 min; "watch-show" or "status" shows attempts 1..4, gaveUp)
 
 C — the button:
   (click "Network should be fixed, please try again" in the app while
@@ -306,7 +308,9 @@ cmd_a() {
 }
 
 cmd_b() {
+  setopt local_traps
   need_file "${1:-}" || return 1
+  trap 'print; say "interrupted: removing the block"; cmd_unblock; return 130' INT
   online || die "B needs the network on"
   ensure_watch
   cmd_block || return 1
@@ -314,36 +318,39 @@ cmd_b() {
   sleep 5
   local m=$(mark)
   cmd_edit "$1"
-  say "watching up to 12 min: expect snapshot.failed at ~+0.5, +1.5, +3.5 and +8.5 min, the last gaveUp"
+  say "watching up to 25 min: expect snapshot.failed ('repository storage failing') at ~+4, +8, +12 and +20 min, the last gaveUp"
   local t0=$EPOCHSECONDS started=0
   local shown=0 n
-  while (( EPOCHSECONDS - t0 < 720 )); do
+  while (( EPOCHSECONDS - t0 < 1500 )); do
     n=$(new_events $m | wc -l | tr -d ' ')
     if (( n > shown )); then new_events $m | tail -n +$(( shown + 1 )) | sed 's/^/    /'; shown=$n; fi
     if new_events $m | grep -q '"gaveUp":true'; then
       say "B PASS: gave up. The app should now show 'Changes not saved…' and the button. Next: 'c'."
       return 0
     fi
-    if has_event $m completed; then say "B FAIL: the commit went through despite the block"; return 1; fi
+    if has_event $m completed; then say "B FAIL: the commit went through despite the block"; cmd_unblock; return 1; fi
     # A commit that starts and neither fails nor completes is hanging.
     local last=$(new_events $m | tail -1)
-    if [[ $last == *'"snapshot.started"'* ]] && (( EPOCHSECONDS - t0 > 240 )) && (( ! started )); then
+    if [[ $last == *'"snapshot.started"'* ]] && (( EPOCHSECONDS - t0 > 360 )) && (( ! started )); then
       started=1
-      say "NOTE: a commit started and has neither failed nor completed for minutes: it is hanging, not failing (seen 2026-12-15)"
+      say "NOTE: a commit has run 6 min with neither failure nor success: the 3 min storage limit did not end it"
     fi
     sleep 2
   done
-  say "B FAIL: no gaveUp within 12 min. Leaving the block in place; 'unblock' when done."
+  say "B FAIL: no gaveUp within 25 min; removing the block"
+  cmd_unblock
   return 1
 }
 
 cmd_c() {
+  setopt local_traps
+  trap 'print; say "interrupted: removing the block"; cmd_unblock; return 130' INT
   ensure_watch
   grep -qF "$MARK" /etc/hosts || die "C follows B: the upload host must still be blocked"
   local m=$(mark)
   say ">>> in the app, click 'Network should be fixed, please try again' on the domain's warning"
   say "    expect the warning to go and the row to say 'Still failing…' after the attempt"
-  wait_for $m failed 300 || { say "C: no new attempt within 5 min of waiting for the click"; return 1 }
+  wait_for $m failed 600 || { say "C FAIL: no failed attempt within 10 min (one takes ~4 min after the click); removing the block"; cmd_unblock; return 1 }
   new_events $m | grep '"kind":"snapshot.failed"' | grep -q '"attempts":1' &&
     say "the click restarted the sequence (attempts=1)" || say "NOTE: the new failure is not attempts=1"
   cmd_unblock
