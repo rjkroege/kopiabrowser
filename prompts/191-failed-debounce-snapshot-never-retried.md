@@ -531,6 +531,25 @@ checks.
 - Ready to merge once the orchestrator agrees. Not reproduced: the
   07:07 failure itself (step 0); the retry covers it either way.
 
+## Update 2026-12-15: host checks (build 3789, tools/t191.sh)
+
+| Check | Result |
+|---|---|
+| A offline during an edit | PASS (twice, 05:47 and 15:34). Offline 15:34:55, `snapshot.waiting reason=offline` 15:35:20, online 15:36:54, commit `trigger=network` 15:37:54, completed 15:37:55. The app showed the no-network banner, then cleared it. |
+| B upload host blocked (`/etc/hosts` → 0.0.0.0), network up | FAIL: the commit **hangs, it never fails**. 05:57:35 → completed 2 s after the unblock at 06:07:08; again 15:39:45 → 15:54:21. No `snapshot.failed`, so no retries, no give-up, no warning. |
+| C the button | Not reachable (needs B's give-up). |
+| D offline read of a dataless file | PASS: `fetchPartialContents failed … repo-unreachable … no network` in 9–12 ms; the read worked again online. |
+
+Open: a commit to an unreachable upload host never returns an error, so
+191's retry/warning path never runs for this (likely the most common)
+kind of outage. kopia's own blob retries are bounded (10 attempts, ≤ 32 s
+sleeps), so the hang is elsewhere: needs a goroutine dump of the writer
+during a blocked commit. Proposed fix: a deadline on each commit attempt
+(e.g. 5 min) that turns a hang into a failed attempt.
+Note: the app's `networkUnavailable` key was never seen in the plist
+file by the 5 s sampler although the banner showed; the file lags
+cfprefsd, so the sampler is not evidence either way.
+
 ## Update 2026-12-15 (later): why B hung, and the fix (branch fix-191-stall)
 
 **Cause: not a hang but a very slow failure.** Reproduced with a real kopia
