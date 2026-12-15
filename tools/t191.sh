@@ -26,6 +26,20 @@ usage() {
   cat <<EOF
 usage: tools/t191.sh <stage> [args]
 
+Guided stages (each starts the recording if it isn't running, tells you
+when to switch Wi-Fi or click, waits, and prints PASS/FAIL):
+  a FILE    edit FILE, you go offline ~1 min, back online; expects the
+            commit to wait, then go through ~60 s after the network returns
+  b FILE    block the upload host, edit FILE, watch ~12 min for the four
+            failures and gaveUp (the app then shows the warning + button)
+  c         after b: you click the button; expects a fresh attempt, then
+            unblocks and expects the next retry to commit
+  d PATH    PATH = a file never downloaded (cloud icon), or a folder holding
+            one directly; you go offline, it reads 1 MiB (should fail at
+            once), you go online, it reads again (should work)
+  FILE is a scratch file in a read-write mount, e.g.
+  ~/Library/CloudStorage/KopiaBrowser-a/pupu
+
 Recording (runs locally, keeps going while the network is off):
   watch-start          record writer+extension logs and the app flags to
                        $DIR (log stream + a 5 s flag sampler)
@@ -124,7 +138,12 @@ cmd_watch_start() {
   mkdir -p "$DIR"
   [[ -f $DIR/stream.pid ]] && kill -0 "$(<$DIR/stream.pid)" 2>/dev/null && die "already recording (watch-stop first)"
   local stamp=$(date +%Y%m%d-%H%M%S)
-  nohup $LOG stream --info --style compact --predicate "$PRED" > "$DIR/log-$stamp.txt" 2>&1 &!
+  # log stream died once mid-run (2026-12-15 ~05:57); restart it if it exits.
+  nohup zsh -c '
+    while true; do
+      '"$LOG"' stream --info --style compact --predicate "$1" >> "$2" 2>&1
+      sleep 1
+    done' _ "$PRED" "$DIR/log-$stamp.txt" > /dev/null 2>&1 &!
   print $! > "$DIR/stream.pid"
   nohup zsh -c '
     plist=$1; out=$2
@@ -148,7 +167,11 @@ cmd_watch_start() {
 cmd_watch_stop() {
   local f
   for f in stream sampler; do
-    if [[ -f $DIR/$f.pid ]]; then kill "$(<$DIR/$f.pid)" 2>/dev/null || true; rm -f "$DIR/$f.pid"; fi
+    if [[ -f $DIR/$f.pid ]]; then
+      kill "$(<$DIR/$f.pid)" 2>/dev/null || true
+      pkill -P "$(<$DIR/$f.pid)" 2>/dev/null || true
+      rm -f "$DIR/$f.pid"
+    fi
   done
   say "recording stopped; files stay in $DIR"
 }
@@ -216,6 +239,158 @@ cmd_read() {
   rm -f "$DIR/read.err"
 }
 
+# ---- guided stages ---------------------------------------------------------
+
+recording() { [[ -f $DIR/stream.pid ]] && kill -0 "$(<$DIR/stream.pid)" 2>/dev/null }
+ensure_watch() { recording || cmd_watch_start }
+
+# mark: the current length of the recorded log; events after it are new.
+mark() { wc -l < "$DIR/log-current.txt" | tr -d ' ' }
+
+# new_events FROM: the snapshot events (from the Provider's "go event" lines,
+# which carry every kind with its fields) recorded after line FROM.
+new_events() {
+  tail -n +$(( $1 + 1 )) "$DIR/log-current.txt" |
+    grep -E 'go event: .*"kind":"snapshot\.' | sed -E 's/^[0-9-]+ ([0-9:]+)\.[0-9]+ .*go event: /\1 /' || true
+}
+
+has_event() { new_events $1 | grep -q "\"kind\":\"snapshot.$2\"" }
+
+online() { [[ -n $(route -n get default 2>/dev/null | awk '/gateway:/{print $2}') ]] }
+
+# wait_net on|off: until the default route appears or disappears.
+wait_net() {
+  local want=$1
+  until { [[ $want == on ]] && online } || { [[ $want == off ]] && ! online }; do sleep 1; done
+  say "$(date +%T) network $want"
+}
+
+# wait_for FROM KIND SECONDS: until event KIND after line FROM, or timeout.
+# Prints each new event as it arrives. Returns 1 on timeout.
+wait_for() {
+  local from=$1 kind=$2 limit=$3 shown=0 t0=$EPOCHSECONDS n
+  while (( EPOCHSECONDS - t0 < limit )); do
+    n=$(new_events $from | wc -l | tr -d ' ')
+    if (( n > shown )); then new_events $from | tail -n +$(( shown + 1 )) | sed 's/^/    /'; shown=$n; fi
+    has_event $from $kind && return 0
+    sleep 2
+  done
+  return 1
+}
+
+need_file() {
+  [[ -n ${1:-} ]] || die "needs FILE (a scratch file in a read-write mount)"
+}
+
+cmd_a() {
+  need_file "${1:-}" || return 1
+  online || die "start A with the network on"
+  ensure_watch; local m=$(mark)
+  cmd_edit "$1"
+  say ">>> turn Wi-Fi off now (and unplug Ethernet), within 30 s"
+  wait_net off
+  say "offline. Look at the app: no-network banner, and this domain 'waiting for the network'."
+  say "waiting for the debounce to notice (event snapshot.waiting)..."
+  wait_for $m waiting 90 || say "no snapshot.waiting within 90 s"
+  local left=60
+  while (( left > 0 )); do printf '\rt191: stay offline %2d s ' $left; sleep 5; (( left -= 5 )); done; print
+  say ">>> turn Wi-Fi back on now"
+  wait_net on
+  say "online. The app notes should clear; the commit is due ~60 s after the network came back."
+  if wait_for $m completed 180; then
+    say "A PASS: waited offline, committed after the network returned"
+  else
+    say "A FAIL: no snapshot.completed within 3 min of the network returning"
+  fi
+}
+
+cmd_b() {
+  need_file "${1:-}" || return 1
+  online || die "B needs the network on"
+  ensure_watch
+  cmd_block || return 1
+  say "if 'block' warned about an open connection, ^C now, wait 2 min and run 'b' again"
+  sleep 5
+  local m=$(mark)
+  cmd_edit "$1"
+  say "watching up to 12 min: expect snapshot.failed at ~+0.5, +1.5, +3.5 and +8.5 min, the last gaveUp"
+  local t0=$EPOCHSECONDS started=0
+  local shown=0 n
+  while (( EPOCHSECONDS - t0 < 720 )); do
+    n=$(new_events $m | wc -l | tr -d ' ')
+    if (( n > shown )); then new_events $m | tail -n +$(( shown + 1 )) | sed 's/^/    /'; shown=$n; fi
+    if new_events $m | grep -q '"gaveUp":true'; then
+      say "B PASS: gave up. The app should now show 'Changes not saved…' and the button. Next: 'c'."
+      return 0
+    fi
+    if has_event $m completed; then say "B FAIL: the commit went through despite the block"; return 1; fi
+    # A commit that starts and neither fails nor completes is hanging.
+    local last=$(new_events $m | tail -1)
+    if [[ $last == *'"snapshot.started"'* ]] && (( EPOCHSECONDS - t0 > 240 )) && (( ! started )); then
+      started=1
+      say "NOTE: a commit started and has neither failed nor completed for minutes: it is hanging, not failing (seen 2026-12-15)"
+    fi
+    sleep 2
+  done
+  say "B FAIL: no gaveUp within 12 min. Leaving the block in place; 'unblock' when done."
+  return 1
+}
+
+cmd_c() {
+  ensure_watch
+  grep -qF "$MARK" /etc/hosts || die "C follows B: the upload host must still be blocked"
+  local m=$(mark)
+  say ">>> in the app, click 'Network should be fixed, please try again' on the domain's warning"
+  say "    expect the warning to go and the row to say 'Still failing…' after the attempt"
+  wait_for $m failed 300 || { say "C: no new attempt within 5 min of waiting for the click"; return 1 }
+  new_events $m | grep '"kind":"snapshot.failed"' | grep -q '"attempts":1' &&
+    say "the click restarted the sequence (attempts=1)" || say "NOTE: the new failure is not attempts=1"
+  cmd_unblock
+  say "waiting for the next retry (~1 min) to commit..."
+  if wait_for $m completed 240; then say "C PASS: committed after the button and the unblock"
+  else say "C FAIL: no snapshot.completed within 4 min of the unblock"; fi
+}
+
+# d_pick PATH: PATH if it is a dataless file, or the first dataless regular
+# file directly inside directory PATH (not recursive: no walks of the mount).
+d_pick() {
+  local p=$1 f
+  if [[ -f $p ]]; then print -r -- "$p"; return; fi
+  [[ -d $p ]] || return 1
+  for f in "$p"/*(N.); do
+    [[ $(ls -lO "$f" | awk '{print $5}') == *dataless* ]] && { print -r -- "$f"; return }
+  done
+  return 1
+}
+
+timed_read() {
+  local f=$1 t0 rc=0 err
+  t0=$EPOCHREALTIME
+  err=$(head -c 1048576 "$f" 2>&1 > /dev/null) || rc=$?
+  printf 't191: read of the first 1 MiB: exit=%d in %.2f s %s\n' $rc $(( EPOCHREALTIME - t0 )) "$err"
+  return $rc
+}
+
+cmd_d() {
+  local p=${1:-}
+  [[ -n $p ]] || die "d needs a file or folder in a mount, with a file that was never downloaded (cloud icon in Finder)"
+  local f; f=$(d_pick "$p") || die "no dataless file at $p (in a folder: none directly inside it)"
+  [[ $(ls -lO "$f" | awk '{print $5}') == *dataless* ]] || say "note: $f is already downloaded; the read won't need the network"
+  say "using $f"
+  online || die "start D with the network on"
+  say ">>> turn Wi-Fi off now"
+  wait_net off
+  sleep 3   # let the writer see the change (NWPathMonitor)
+  local rc=0; timed_read "$f" || rc=$?
+  (( rc )) && say "offline read failed (expected); it should have taken well under a second" ||
+    say "D FAIL? the offline read succeeded: was the file already local?"
+  say ">>> turn Wi-Fi back on now"
+  wait_net on
+  sleep 5
+  if timed_read "$f"; then say "D PASS if the offline read failed fast and this one worked"
+  else say "D FAIL: the read still fails online"; fi
+}
+
 main() {
   local stage=${1:-}
   (( $# )) && shift
@@ -230,6 +405,10 @@ main() {
     unblock)     cmd_unblock ;;
     edit)        cmd_edit "$@" ;;
     read)        cmd_read "$@" ;;
+    a)           cmd_a "$@" ;;
+    b)           cmd_b "$@" ;;
+    c)           cmd_c ;;
+    d)           cmd_d "$@" ;;
     ""|-h|help|--help) usage ;;
     *) usage; return 2 ;;
   esac
