@@ -168,8 +168,9 @@ cmd_watch_stop() {
   local f
   for f in stream sampler; do
     if [[ -f $DIR/$f.pid ]]; then
-      kill "$(<$DIR/$f.pid)" 2>/dev/null || true
+      kill -STOP "$(<$DIR/$f.pid)" 2>/dev/null || true   # no restart while its child goes
       pkill -P "$(<$DIR/$f.pid)" 2>/dev/null || true
+      kill -KILL "$(<$DIR/$f.pid)" 2>/dev/null || true
       rm -f "$DIR/$f.pid"
     fi
   done
