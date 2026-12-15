@@ -530,3 +530,33 @@ checks.
   a476dfb3, network enabled, repo writable.
 - Ready to merge once the orchestrator agrees. Not reproduced: the
   07:07 failure itself (step 0); the retry covers it either way.
+
+## Update 2026-12-15 (later): why B hung, and the fix (branch fix-191-stall)
+
+**Cause: not a hang but a very slow failure.** Reproduced with a real kopia
+repository on a local S3 server (`rclone serve s3`), opened while the
+server was up and then stopped, as the writer's repository is when the
+host is blocked:
+
+- One storage call to an unreachable endpoint takes ~51 s to fail: kopia's
+  `retrying` wrapper makes 10 attempts, and minio retries each of those up
+  to 10 times.
+- kopia does not stop at those failures. Each new content first tries to
+  write the session marker blob (`writeSessionMarkerLocked`), fails after
+  ~51 s, and the upload carries on with the content held in memory; only
+  the final flush fails the commit. With 2 small files that took 2.5 min.
+  A real tree has many more content writes, hence 10-15 min, and when the
+  block was lifted the final flush went through and the commit completed.
+
+**Fix (session/commitwatch.go).** Each commit attempt watches kopia's
+`retry` logger through its context (each failed attempt logs "got error
+... before retrying"). Once storage has failed without a break of 90 s for
+3 min, the attempt is cancelled and fails with `repository storage
+failing: failed without a break for 3m0s; last error: ...`, which 191's
+retry sequence handles like any other failure. A slow upload whose
+storage works logs no retries and is never cut. In the probe, the 20
+retries of a blocked commit were never more than 11 s apart.
+
+Expected on the host (tools/t191.sh b): failures at about +4, +8, +12 and
++20 min after the edit, the last giving up; then the warning and the
+button.
