@@ -197,3 +197,63 @@ that holds the repository.
   which removes the log parsing.
 
 ## Progress
+
+### 2026-12-16: current plan implemented on fix-191-progress; VM gate run
+
+Branch `fix-191-progress` from main ea3b79fa; tip 23914b40 (plus this
+note). Not merged, host not redeployed.
+
+**Code.**
+- `gokopiafp/observed.go`: the storage wrapper. Registered as blob type
+  `kopiabrowser-observed`; only `OpenRepositoryFromConfig` wraps (the
+  path production and the guest use). Tools that open a config file are
+  unwrapped.
+- `session/uploadwatch.go`: the progress watch, the pace and the stop
+  plumbing. Replaces `commitwatch.go`.
+- `session/commitretry.go`: retries at 4 then 30 min; `commitFailure`
+  gains `stopped` and drops `gaveUp`; `upload.state`; `snapshot.stop`.
+  `net.state` offline → online clears a stop and resets the pace.
+- The `upload.state` baseline is `repo.open`'s answer, so a session that
+  is fine emits nothing.
+- Swift:
+  - `Shared.uploadStates` (key `uploadState`). The writer removes the old
+    keys at start.
+  - `CommitFailureOut.stopped`.
+  - `DomainSession.stopUploads`.
+  - XPC `stopUploads`.
+  - App: `UploadProblem` failing/slow/stopped with the four texts, and
+    the buttons.
+  - Hook `--stop-uploads <path>`.
+- README "Upload problems" rewritten. `tools/t191.sh` b/c rewritten:
+  IPv6 blocked too, no mDNSResponder HUP.
+
+**Gate on 23914b40.**
+- `make test`: ok. `go test -race ./session`: ok (764 s).
+- `vm-test-swift --fixture`: ext 232 (1 skipped), app 105, 0 failures.
+- `vm-ui-smoke`: PASS.
+- `vm-upload191` (new, `tools/vm/upload191-check.sh`): PASS. Covered:
+  - a hard error with the repo read-only;
+  - "Failed. Re-trying every 30 minutes..." in the window;
+  - the retry at +4 min, then `nextRetryIn=30m0s`;
+  - the stop hook → `upload.state stopped` and "Not uploading";
+  - no attempt in 75 s after an edit while stopped;
+  - "Try again now" → committed, `ok`, banner gone;
+  - network off/on while stopped → stop cleared and committed with
+    `trigger=network`.
+- `vm-e2e`: PASS. `vm-package-roundtrip`: PASS (on rerun, see below).
+- `vm-merge126`: FAIL only on the known 194 actionaudit miscount (rebase
+  logged 3, diff 2), the same as main.
+- Gate harness gotcha (not this branch):
+  - Running `vm-test-swift` while the deployed KopiaWriter is running
+    breaks the writer for the next tests. The app tests start
+    `~/Deploy/tests/KopiaBrowser.app`, BTM re-associates the writer
+    agent with it, and from then on Providers get "Peer Forbidden" from
+    the running writer. The Provider then mounts read-only and fails
+    with "opening bbolt: timeout".
+  - Fix: `make vm-deploy` (stops the writer), then let a Provider start
+    the new one before package-roundtrip. Its pre-check fails with "isn't
+    running" until then.
+- Not covered on the guest: the **slow** state. A filesystem repo can't
+  be made to stall. Go tests cover it (`TestStalledAttemptFailsAndRetries`,
+  `TestStopEndsSlowAttemptAndHoldsEdits`, `TestProgressingAttemptNotCut`).
+  The host check `tools/t191.sh b` / `c` covers it after deploy.
