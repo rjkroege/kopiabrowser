@@ -309,7 +309,7 @@ cmd_a() {
   say "waiting for the debounce to notice (event snapshot.waiting)..."
   wait_for $m snapshot.waiting 90 || say "no snapshot.waiting within 90 s"
   local left=60
-  while (( left > 0 )); do printf '\rt191: stay offline %2d s ' $left; sleep 5; (( left -= 5 )); done; print
+  while (( left > 0 )); do printf '\rt191: stay offline %2d s ' $left; sleep 5; left=$(( left - 5 )); done; print
   say ">>> turn Wi-Fi back on now"
   wait_net on
   say "online. The app notes should clear; the commit is due ~60 s after the network came back."
