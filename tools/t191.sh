@@ -199,36 +199,43 @@ cmd_watch_show() {
 # tarpit_start / tarpit_stop: a root listener on 127.0.0.1:443 and
 # [::1]:443 that accepts connections and never writes (binding 443 on
 # loopback needs root).
-TARPIT='import select, socket
+TARPIT='import os, select, socket, sys
 ls = []
 for fam, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
     s = socket.socket(fam); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((addr, 443)); s.listen(512); ls.append(s)
+open(sys.argv[1], "w").write(str(os.getpid()))
 held = []
 while True:
     r, _, _ = select.select(ls, [], [])
     for s in r:
         held.append(s.accept()[0])'
 
-tarpit_running() { [[ -f $DIR/tarpit.pid ]] && sudo kill -0 "$(<$DIR/tarpit.pid)" 2>/dev/null }
+tarpit_pid() { [[ -s $DIR/tarpit.pid ]] && print -r -- "$(<$DIR/tarpit.pid)" }
 
 tarpit_start() {
-  tarpit_running && return 0
-  sudo -v || return 1
-  sudo /usr/bin/python3 -I -c "$TARPIT" > "$DIR/tarpit.log" 2>&1 &
-  print $! > "$DIR/tarpit.pid"
-  sleep 1
-  # $! is sudo; its python child holds the ports.
-  if ! nc -z -G 2 127.0.0.1 443 2>/dev/null; then
-    say "tarpit did not start: $(<$DIR/tarpit.log)"; tarpit_stop; return 1
+  [[ -n $(tarpit_pid) ]] && nc -z -G 2 127.0.0.1 443 2>/dev/null && return 0
+  rm -f "$DIR/tarpit.pid"
+  # sudo -b backgrounds it without the shell's job control (a plain
+  # "sudo ... &" never came up, 2026-12-16); the listener writes its own pid
+  # once both ports are bound.
+  sudo -b /usr/bin/python3 -I -c "$TARPIT" "$DIR/tarpit.pid" > "$DIR/tarpit.log" 2>&1 || {
+    say "tarpit: sudo failed"; return 1 }
+  local i
+  for i in {1..15}; do
+    [[ -s $DIR/tarpit.pid ]] && nc -z -G 2 127.0.0.1 443 2>/dev/null && break
+    sleep 1
+  done
+  if [[ ! -s $DIR/tarpit.pid ]]; then
+    say "tarpit did not start within 15 s: $(<$DIR/tarpit.log)"; return 1
   fi
-  say "tarpit listening on 127.0.0.1:443 and [::1]:443 (pid $(<$DIR/tarpit.pid))"
+  say "tarpit listening on 127.0.0.1:443 and [::1]:443 (pid $(tarpit_pid))"
 }
 
 tarpit_stop() {
-  [[ -f $DIR/tarpit.pid ]] || return 0
-  sudo pkill -P "$(<$DIR/tarpit.pid)" 2>/dev/null || true
-  sudo kill "$(<$DIR/tarpit.pid)" 2>/dev/null || true
+  local pid=$(tarpit_pid)
+  [[ -n $pid ]] || return 0
+  sudo kill "$pid" 2>/dev/null || true
   rm -f "$DIR/tarpit.pid"
   say "tarpit stopped"
 }
