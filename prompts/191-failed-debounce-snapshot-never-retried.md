@@ -296,3 +296,30 @@ note). Not merged, host not redeployed.
   and `TestRetryNotHeldByStalledRebase`. The last hangs without the fix.
 
 C not run yet.
+
+### 2026-12-16: host build 3810 (c12cd50a), t191 b and c PASS
+
+- **B, first run.** The app was right: slow at 10:20:01, 200 s into
+  the attempt. That is the fresh writer's default threshold,
+  20 × 10 s; you said "limits are fine". The script missed the event:
+  it matched only the Provider's `"state":"slow"`, and with the Provider
+  idle only the writer's `state=slow` line existed. Fixed in 4f2db21b.
+- **B PASS.**
+  - Edit at 10:31:51. The commit started at 10:33:51 rather than at
+    10:32:21, because a rebase holding the slot was cut at its 2-min
+    threshold (73a73ad7 working).
+  - Slow at 10:35:51 (+2 min). Cut at 10:39:51 ("upload made no
+    progress", +6 min). Failing.
+  - A rebase took the slot after the failure and was cut at 10:41:51.
+    The retry started on time at 10:43:51.
+  - The retry failed fast ("connection refused") because the tarpit
+    had died with EMFILE. Fixed in the script. Next retry in 30 min.
+- **C PASS.**
+  - Stop at 10:46:19 gave `state=stopped`, and nothing was tried for
+    60 s.
+  - After the unblock, "Try again now" at 10:49:15 briefly published
+    `failing`, then committed at 10:49:17 with `ok`.
+  - The brief `failing`: `clearStop` publishes the remaining failure
+    before the manual attempt runs. It is cosmetic, about 2 s of
+    "Failed. Re-trying..." between "Not uploading" and the commit.
+- D not run.
