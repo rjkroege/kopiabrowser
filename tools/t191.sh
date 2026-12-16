@@ -199,7 +199,11 @@ cmd_watch_show() {
 # tarpit_start / tarpit_stop: a root listener on 127.0.0.1:443 and
 # [::1]:443 that accepts connections and never writes (binding 443 on
 # loopback needs root).
-TARPIT='import os, select, socket, sys
+TARPIT='import os, resource, select, socket, sys
+# kopia retries open many connections: hold at most 2000, dropping the
+# oldest (a dropped one gets a reset, i.e. a fast failure, so keep the cap
+# well above what one attempt opens). EMFILE killed it at 256 (2026-12-16).
+resource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096))
 ls = []
 for fam, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
     s = socket.socket(fam); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -209,7 +213,9 @@ held = []
 while True:
     r, _, _ = select.select(ls, [], [])
     for s in r:
-        held.append(s.accept()[0])'
+        held.append(s.accept()[0])
+        if len(held) > 2000:
+            held.pop(0).close()'
 
 tarpit_pid() { [[ -s $DIR/tarpit.pid ]] && print -r -- "$(<$DIR/tarpit.pid)" }
 
