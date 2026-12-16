@@ -257,3 +257,42 @@ note). Not merged, host not redeployed.
   be made to stall. Go tests cover it (`TestStalledAttemptFailsAndRetries`,
   `TestStopEndsSlowAttemptAndHoldsEdits`, `TestProgressingAttemptNotCut`).
   The host check `tools/t191.sh b` / `c` covers it after deploy.
+
+### 2026-12-16: host build 3805 (a96bd695), t191 a and b
+
+**A: PASS** (second run).
+- Edit at 08:43:29, offline 08:43:33. At 08:43:59: `snapshot.waiting
+  reason=offline`. The app showed the no-network banner.
+- Online at 08:45:57. At 08:47:02: `snapshot.started trigger=network`.
+  At 08:47:03: committed.
+- The first run's early exit was the script: its countdown's `(( left
+  -= 5 ))` returns 1 at 0, and under `err_return` the stage ended (fixed
+  in c11cf626).
+- The recorder's `networkUnavailable` column stayed unset while
+  offline. It reads the plist file, which cfprefsd hadn't flushed. The
+  banner is the check.
+
+**B, first run.**
+- The block (`0.0.0.0` / `::`) made connections fail at once, so kopia
+  gave up in about 52 s. That's a hard error: failing, a retry at +4 min,
+  then 30 min. It never got slow.
+- `block` now points the host at a root listener on loopback:443 that
+  accepts and never answers (c7e6ae28, 983a0e7c).
+
+**B, second run.** Slow and cut work; the retry came late.
+- Edit at 09:04:20. Attempt at 09:04:50. Slow at 09:06:50 (2 min).
+- Cut at 09:10:50: "no repository storage call completed for 6m0s …
+  upload made no progress". Then failing, retry in 4 min.
+- The retry started only at 09:18:37, after the script had given up and
+  removed the block. The commit's `snapshot.started` had set off a
+  working-set enumeration whose `rebaseToLatest` was waiting for the
+  slot. It got the slot at 09:10:50 and sat in `repo.Refresh` against the
+  blocked host until the block came off.
+- Fix (73a73ad7): `watchRead` cuts a rebase's or poll's storage calls
+  after the stall threshold with no completed call. A retry is at most
+  about 2 min late now. Moving those reads out of the slot is filed as
+  195. t191 b waits 8 min for the retry.
+- Tests: `TestStalledRebaseAndPollAreCut`, `TestReadWatchKeepsCallersCancel`,
+  and `TestRetryNotHeldByStalledRebase`. The last hangs without the fix.
+
+C not run yet.
