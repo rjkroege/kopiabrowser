@@ -5,24 +5,54 @@ status: open
 priority: medium
 type: chore
 created: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-16
 tags: [repository, github, tangled, hosting, release]
 related: [055, 112]
 ---
 
-## Restart notes (2026-12-07)
+## Restart notes (2026-12-16): do this next
 
-**State.** Nothing started. Filed at the user's request ("relocate the
-project (back to?) github").
+**State.** Nothing started. Last session closed 191 (merged main
+c03a0948) and filed 196; main is at a60fc072, clean, nothing pushed.
+Host runs Release build 3810; nothing about this issue touches the app,
+the host deploy, or the VM.
 
-**Read first:** this file; `README.md` (its "file bugs in the Tangled
-webapp" line); `gokopiafp/go.mod` (module path and the kopia `replace`);
-055 (where the Tangled plan came from, for kopiadeclutter).
+**Read first:** this file to the end; `README.md` line 25 ("Or file bugs
+in the Tangled webapp."); `gokopiafp/go.mod` (module path and the kopia
+`replace`); 055 (where the Tangled plan came from).
 
-**Decide before doing anything outward-facing (the user's calls):**
-visibility (private or public), whether Tangled stays as a second
-remote, and what to do with the inherited kopia history (below). Pushing
-publishes; ask first.
+**Facts re-checked 2026-12-16** (they supersede the counts below):
+- `origin` = Tangled, last pushed 2026-09-23. Local main is **487
+  commits ahead** of `origin/main`; 3,816 commits on main; 33.3 MiB
+  packed; no tags.
+- `origin/readme-improvements` is **not merged**: 3 commits ahead of
+  main. Look at it before deciding (merge, push as a branch, or drop).
+- Local branches not merged into main (one commit each unless noted):
+  `099-measure-cold-warm-walk-and-random-read-performance` (18),
+  `106-picker-discovers-new-sources-without-restart`,
+  `107-track-working-set-size-of-mounted-subtree`,
+  `108-analyze-removing-rebase-single-writer-mutable-top`,
+  `release-sign-dmg-with-app-cert`, `swift-format-all`. Decide which
+  to push; `fix-191-progress` is merged and can be deleted.
+- One worktree only (the main checkout); `~/tools/kopiabrowser-126` is
+  gone.
+- `gh` is logged in as `rjkroege` (https, keyring).
+  `rjkroege/kopiabrowser` doesn't exist yet.
+- No secret scanner installed (`gitleaks`, `trufflehog` absent). If the
+  repository is to be public, install one (for example with pixi, see
+  the pixi skill) and scan the whole history before the first push.
+
+**Ask the user first (outward-facing; pushing publishes):**
+1. Private or public.
+2. Keep Tangled as a second remote, or retire it.
+3. Full history (kopia's included), or not. Recommended: keep it,
+   plain repository (not a fork: `rjkroege/kopia` already is one).
+4. Which branches to push (see the list above), and what to do with
+   `readme-improvements`.
+
+Then follow "Task" below: scan if public, `gh repo create`, add the
+remote, push, repoint `origin` (rename Tangled to `tangled` if kept),
+fix README line 25, and record the result here as an Update section.
 
 ## Where it is now (checked 2026-12-07)
 
