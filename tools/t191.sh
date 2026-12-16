@@ -31,7 +31,8 @@ Guided stages (each starts the recording if it isn't running, tells you
 when to switch Wi-Fi or click, waits, and prints PASS/FAIL):
   a FILE    edit FILE, you go offline ~1 min, back online; expects the
             commit to wait, then go through ~60 s after the network returns
-  b FILE    block the upload host (IPv4 and IPv6), edit FILE, watch ~20
+  b FILE    send the upload host to a local listener that never answers
+            (IPv4 and IPv6), edit FILE, watch ~20
             min: expect upload.state slow ~2.5 min after the edit, then
             the attempt ended as failed ("upload made no progress") about
             6 min in, upload.state failing, and the retry 4 min later
@@ -70,7 +71,9 @@ State:
   flags                the app flags only (networkUnavailable, uploadState)
 
 B — a commit that makes no progress while the network is up (~15 min):
-  block                add "0.0.0.0 $ENDPOINT" and ":: $ENDPOINT" to
+  block                start a listener on 127.0.0.1 and ::1 port 443 that
+                       accepts and never answers (sudo), and add
+                       "127.0.0.1 $ENDPOINT" and "::1 $ENDPOINT" to
                        /etc/hosts (sudo), flush the DS cache (mDNSResponder
                        is not restarted), and check the writer holds no open
                        connection to the endpoint (a keep-alive would bypass
@@ -193,12 +196,53 @@ cmd_watch_show() {
   tail -8 "$DIR/flags-current.txt" 2>/dev/null || true
 }
 
+# tarpit_start / tarpit_stop: a root listener on 127.0.0.1:443 and
+# [::1]:443 that accepts connections and never writes (binding 443 on
+# loopback needs root).
+TARPIT='import select, socket
+ls = []
+for fam, addr in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+    s = socket.socket(fam); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((addr, 443)); s.listen(512); ls.append(s)
+held = []
+while True:
+    r, _, _ = select.select(ls, [], [])
+    for s in r:
+        held.append(s.accept()[0])'
+
+tarpit_running() { [[ -f $DIR/tarpit.pid ]] && sudo kill -0 "$(<$DIR/tarpit.pid)" 2>/dev/null }
+
+tarpit_start() {
+  tarpit_running && return 0
+  sudo -v || return 1
+  sudo /usr/bin/python3 -I -c "$TARPIT" > "$DIR/tarpit.log" 2>&1 &
+  print $! > "$DIR/tarpit.pid"
+  sleep 1
+  # $! is sudo; its python child holds the ports.
+  if ! nc -z -G 2 127.0.0.1 443 2>/dev/null; then
+    say "tarpit did not start: $(<$DIR/tarpit.log)"; tarpit_stop; return 1
+  fi
+  say "tarpit listening on 127.0.0.1:443 and [::1]:443 (pid $(<$DIR/tarpit.pid))"
+}
+
+tarpit_stop() {
+  [[ -f $DIR/tarpit.pid ]] || return 0
+  sudo pkill -P "$(<$DIR/tarpit.pid)" 2>/dev/null || true
+  sudo kill "$(<$DIR/tarpit.pid)" 2>/dev/null || true
+  rm -f "$DIR/tarpit.pid"
+  say "tarpit stopped"
+}
+
 cmd_block() {
   grep -qF "$MARK" /etc/hosts && { say "already blocked"; return 0 }
   local ips=($(resolved))
   (( ${#ips} )) && print -l $ips > "$DIR/ips" 2>/dev/null || true
   say "blocking $ENDPOINT (was ${ips[*]:-unresolved})"
-  print "0.0.0.0 $ENDPOINT $MARK\n:: $ENDPOINT $MARK" | sudo tee -a /etc/hosts > /dev/null
+  # 0.0.0.0 / :: are refused at once, so kopia gave up in ~50 s and the
+  # attempt never stalled (2026-12-16). A listener that accepts and never
+  # answers makes every request hang until its TLS handshake timeout.
+  tarpit_start || return 1
+  print "127.0.0.1 $ENDPOINT $MARK\n::1 $ENDPOINT $MARK" | sudo tee -a /etc/hosts > /dev/null
   flush_dns
   say "now resolves to: $(resolved | tr '\n' ' ')"
   local w=$(writer_pid) ip open=0
@@ -222,6 +266,7 @@ cmd_unblock() {
   grep -vF "$MARK" /etc/hosts > "$tmp"
   sudo cp "$tmp" /etc/hosts; rm -f "$tmp"
   flush_dns
+  tarpit_stop
   say "unblocked; $ENDPOINT resolves to: $(resolved | tr '\n' ' ')"
 }
 
