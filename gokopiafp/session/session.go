@@ -1090,6 +1090,7 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	s.stateDir, s.openKey = a.StateDir, openKey
 	s.net = &m.net
 	s.pace = &m.pace
+	s.baseUploadState()
 	s.emit = func(kind string, fields map[string]any) {
 		f := make(map[string]any, len(fields)+1)
 		for k, v := range fields {

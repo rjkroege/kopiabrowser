@@ -42,7 +42,7 @@ now_guest() { guest 'date "+%Y-%m-%d %H:%M:%S"'; }
 # events SINCE: the writer's event lines since SINCE (guest time).
 events() {
   guest "/usr/bin/log show --info --start '$1' --style compact --predicate '$PRED'" 2>/dev/null |
-    grep -E 'event (snapshot|upload)\.|network: available' | cut -c1-330
+    grep -E 'event (snapshot|upload)\.|network: available'
 }
 
 # wait_event SINCE REGEX SECONDS: until a writer event line matches REGEX.

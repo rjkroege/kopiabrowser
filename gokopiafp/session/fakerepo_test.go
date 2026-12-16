@@ -628,6 +628,7 @@ func openOnFake(t *testing.T, m *Manager, fake *fakeRepo, source string) uint64 
 
 	s := &Session{repo: fake, st: st, rec: rec, source: source}
 	s.emit = m.emit
+	s.baseUploadState() // as repo.open does (prompts/191)
 	s.snapCtx, s.snapCancel = context.WithCancel(context.Background())
 	s.deb = newDebouncer(time.Hour, time.Hour, s.doSnapshot) // manual: snapshot only when the timeline says
 

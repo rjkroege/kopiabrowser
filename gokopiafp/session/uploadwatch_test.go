@@ -295,3 +295,25 @@ func TestStopDisarmsRetry(t *testing.T) {
 		t.Errorf("commitFailure = %+v, want stopped with the failure kept", f)
 	}
 }
+
+// The app holds what repo.open answered: a healthy session's success emits
+// no upload.state; one opened failing emits ok when it succeeds.
+func TestUploadStateBaselineIsTheOpenAnswer(t *testing.T) {
+	m := NewManager()
+	s, _, _, events := retrySession(t, m, 0)
+
+	s.commitSucceeded()
+
+	if got := uploadStates(drain(events)); len(got) != 0 {
+		t.Errorf("healthy session's success emitted upload.state %v, want none", got)
+	}
+
+	s.setCommitFailure(&commitFailure{Since: time.Now().UTC(), Attempts: 1, Error: "x"})
+	s.baseUploadState() // a reopen: repo.open answered the failure
+
+	s.commitSucceeded()
+
+	if got := uploadStates(drain(events)); strings.Join(got, ",") != "ok" {
+		t.Errorf("success after opening failing emitted %v, want [ok]", got)
+	}
+}

@@ -301,6 +301,22 @@ func (s *Session) uploadState() (state string, since time.Time, errText string) 
 	return uploadOK, time.Time{}, ""
 }
 
+func (s *Session) uploadStateKey() string {
+	state, since, errText := s.uploadState()
+
+	return state + "|" + since.String() + "|" + errText
+}
+
+// baseUploadState records the state repo.open answers (commitFailing) as
+// the one the app already has, so only a change from it is emitted.
+func (s *Session) baseUploadState() {
+	key := s.uploadStateKey()
+
+	s.muUpload.Lock()
+	s.lastUploadState = key
+	s.muUpload.Unlock()
+}
+
 // publishUploadState emits upload.state when the session's state changed.
 // Read-only sessions never commit and stay quiet.
 func (s *Session) publishUploadState() {
@@ -308,8 +324,7 @@ func (s *Session) publishUploadState() {
 		return
 	}
 
-	state, since, errText := s.uploadState()
-	key := state + "|" + since.String() + "|" + errText
+	key := s.uploadStateKey()
 
 	s.muUpload.Lock()
 	same := key == s.lastUploadState
@@ -320,6 +335,7 @@ func (s *Session) publishUploadState() {
 		return
 	}
 
+	state, since, errText := s.uploadState()
 	fields := map[string]any{"state": state}
 	if !since.IsZero() {
 		fields["since"] = since.UTC().Format(time.RFC3339)
