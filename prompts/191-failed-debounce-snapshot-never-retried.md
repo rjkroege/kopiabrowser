@@ -1,7 +1,7 @@
 ---
 id: 191
 title: "A debounce snapshot that fails is never retried: the edit stays only on this Mac until some other edit, Snapshot Now or a writer restart"
-status: open
+status: done
 priority: high
 type: bug
 created: 2026-12-02
@@ -323,3 +323,10 @@ C not run yet.
     before the manual attempt runs. It is cosmetic, about 2 s of
     "Failed. Re-trying..." between "Not uploading" and the commit.
 - D not run.
+- **D PASS** (same build). On `juggler.pdf`, which had never been
+  downloaded: offline, the read failed in 0.60 s; back online, it read
+  in 0.70 s.
+
+All four host stages pass on build 3810. Merged to main; follow-ups are
+195 (rebase/poll reads outside the commit slot) and the cosmetic
+`failing` blip after "Try again now".
