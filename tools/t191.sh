@@ -33,7 +33,7 @@ when to switch Wi-Fi or click, waits, and prints PASS/FAIL):
             commit to wait, then go through ~60 s after the network returns
   b FILE    send the upload host to a local listener that never answers
             (IPv4 and IPv6), edit FILE, watch ~20
-            min: expect upload.state slow ~2.5 min after the edit, then
+            min: expect upload.state slow 2-3.5 min after the commit starts, then
             the attempt ended as failed ("upload made no progress") about
             6 min in, upload.state failing, and the retry 4 min later
   c         after b, still blocked: you click "Stop trying for now?"
@@ -317,10 +317,11 @@ new_events() {
 }
 
 # has_event FROM KIND [TEXT]: event KIND (e.g. snapshot.completed,
-# upload.state) after line FROM, in either form, whose line has TEXT.
+# upload.state) after line FROM, in either form, whose line matches the
+# regex TEXT (the writer logs state=X, the Provider "state":"X").
 has_event() {
   local k=${2//./\\.}
-  new_events $1 | grep -E "\"kind\":\"$k\"|^[0-9:]+ $k " | grep -qF -- "${3:-}"
+  new_events $1 | grep -E "\"kind\":\"$k\"|^[0-9:]+ $k " | grep -qE -- "${3:-}"
 }
 
 online() { [[ -n $(route -n get default 2>/dev/null | awk '/gateway:/{print $2}') ]] }
@@ -383,8 +384,8 @@ cmd_b() {
   sleep 5
   local m=$(mark) t0=$EPOCHSECONDS
   cmd_edit "$1"
-  say "expect upload.state slow ~2.5 min after the edit (the app: 'In-progress upload now very slow...')"
-  if ! wait_for $m upload.state 600 '"slow"'; then
+  say "expect upload.state slow 2-3.5 min after the commit starts (the app: 'In-progress upload now very slow...')"
+  if ! wait_for $m upload.state 600 '("state":"|state=)slow'; then
     has_event $m snapshot.completed && say "B FAIL: the commit went through despite the block" ||
       say "B FAIL: no upload.state slow within 10 min"
     cmd_unblock; return 1
@@ -396,7 +397,7 @@ cmd_b() {
   say "failed at +$(( EPOCHSECONDS - t0 )) s"
   new_events $m | grep -q 'upload made no progress' && say "  (ended by the progress watch)" ||
     say "  NOTE: it failed on its own, not through the progress watch"
-  wait_for $m upload.state 30 '"failing"' &&
+  wait_for $m upload.state 30 '("state":"|state=)failing' &&
     say "the app should say 'Failed. Re-trying every 30 minutes...'" || say "NOTE: no upload.state failing"
   say "waiting for the retry (4 min after the failure; up to 2 min later if a rebase holds the slot)..."
   local before=$(new_events $m | grep -c 'snapshot.started' || true)
@@ -419,7 +420,7 @@ cmd_c() {
   grep -qF "$MARK" /etc/hosts || die "C follows B: the upload host must still be blocked"
   local m=$(mark)
   say ">>> in the app, click 'Stop trying for now?' on the domain's row"
-  wait_for $m upload.state 600 '"stopped"' || { say "C FAIL: no upload.state stopped within 10 min"; cmd_unblock; return 1 }
+  wait_for $m upload.state 600 '("state":"|state=)stopped' || { say "C FAIL: no upload.state stopped within 10 min"; cmd_unblock; return 1 }
   say "stopped: the row should say 'Not uploading' with 'Try again now'. Checking nothing is tried for 60 s..."
   local m2=$(mark); sleep 60
   has_event $m2 snapshot.started && say "C FAIL: a commit started while stopped" || say "nothing tried while stopped"
