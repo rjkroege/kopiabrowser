@@ -398,17 +398,17 @@ cmd_b() {
     say "  NOTE: it failed on its own, not through the progress watch"
   wait_for $m upload.state 30 '"failing"' &&
     say "the app should say 'Failed. Re-trying every 30 minutes...'" || say "NOTE: no upload.state failing"
-  say "waiting for the retry (4 min after the failure)..."
+  say "waiting for the retry (4 min after the failure; up to 2 min later if a rebase holds the slot)..."
   local before=$(new_events $m | grep -c 'snapshot.started' || true)
   local t1=$EPOCHSECONDS
-  while (( EPOCHSECONDS - t1 < 330 )); do
+  while (( EPOCHSECONDS - t1 < 480 )); do
     (( $(new_events $m | grep -c 'snapshot.started' || true) > before )) && break
     sleep 5
   done
   if (( $(new_events $m | grep -c 'snapshot.started' || true) > before )); then
     say "B PASS: retry started $(( EPOCHSECONDS - t1 )) s after the failure. Next: 'c' (still blocked)."
   else
-    say "B FAIL: no retry within 5.5 min of the failure"; cmd_unblock; return 1
+    say "B FAIL: no retry within 8 min of the failure"; cmd_unblock; return 1
   fi
 }
 

@@ -321,3 +321,83 @@ func (s *Session) clearSlow() {
 	s.slow = false
 	s.muUpload.Unlock()
 }
+
+// errReadStalled: a rebase's or poll's storage reads were ended because no
+// storage call completed for the stall threshold.
+var errReadStalled = errors.New("repository reads made no progress")
+
+// watchRead bounds the storage reads of a rebase or poll (prompts/191).
+// They hold the commit slot, so a stall there held up the commit's retries
+// and the user's "Try again now" (host, 2026-12-16: a rebase sat in
+// repo.Refresh for 8 min). No completed storage call for the stall
+// threshold cancels the returned context; nothing is shown to the user, and
+// the next rebase or poll tries again. end returns errReadStalled in place
+// of the cancellation it caused. prompts/195 moves these reads out of the
+// slot instead.
+func (s *Session) watchRead(parent context.Context, what string) (context.Context, func(error) error) {
+	cfg := s.watchConfig()
+	pace := s.uploadPace()
+	w := &readWatch{last: time.Now()}
+
+	ctx, cancel := context.WithCancelCause(gokopiafp.WithStorageObserver(parent, w))
+	done := make(chan struct{})
+
+	go func() {
+		t := time.NewTicker(cfg.tick)
+		defer t.Stop()
+
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				limit := cfg.threshold(pace)
+				if idle := w.idle(); idle >= limit {
+					log.Printf("[%s] %s: no repository progress for %v; giving up until the next one", tag, what, idle.Round(time.Second))
+					cancel(errors.Wrapf(errReadStalled, "%s: no repository storage call completed for %v (limit %v)",
+						what, idle.Round(time.Second), limit.Round(time.Second)))
+
+					return
+				}
+			}
+		}
+	}()
+
+	return ctx, func(err error) error {
+		close(done)
+
+		cause := context.Cause(ctx)
+		cancel(nil)
+
+		if err != nil && parent.Err() == nil && errors.Is(cause, errReadStalled) {
+			return cause
+		}
+
+		return err
+	}
+}
+
+// readWatch is a rebase's or poll's gokopiafp.StorageObserver: any
+// completed call is progress. Writes don't feed the upload pace.
+type readWatch struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+var _ gokopiafp.StorageObserver = (*readWatch)(nil)
+
+func (w *readWatch) Wrote(int64) { w.progress() }
+func (w *readWatch) Answered()   { w.progress() }
+
+func (w *readWatch) progress() {
+	w.mu.Lock()
+	w.last = time.Now()
+	w.mu.Unlock()
+}
+
+func (w *readWatch) idle() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return time.Since(w.last)
+}

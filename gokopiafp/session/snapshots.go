@@ -141,8 +141,11 @@ func (s *Session) poll(ctx context.Context) (PollResult, error) {
 	}
 	defer s.deb.release()
 
-	infos, err := s.repo.ListSnapshotManifests(ctx, s.source)
-	if err != nil {
+	// prompts/191: a stalled listing must not hold the slot for long.
+	wctx, endWatch := s.watchRead(ctx, "poll")
+
+	infos, err := s.repo.ListSnapshotManifests(wctx, s.source)
+	if err = endWatch(err); err != nil {
 		return PollResult{}, err
 	}
 
@@ -242,6 +245,15 @@ func (s *Session) rebaseToLatest(ctx context.Context) error {
 	}
 	defer s.deb.release()
 
+	// prompts/191: the rebase's storage calls hold the slot; a stall there
+	// held up a commit's retry for 8 min. Cut it at the stall threshold.
+	ctx, endWatch := s.watchRead(ctx, "rebase")
+
+	return endWatch(s.rebaseLocked(ctx))
+}
+
+// rebaseLocked is rebaseToLatest's work, with the actor slot held.
+func (s *Session) rebaseLocked(ctx context.Context) error {
 	if err := s.repo.Refresh(ctx); err != nil {
 		return err
 	}
