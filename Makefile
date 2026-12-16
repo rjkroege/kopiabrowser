@@ -47,7 +47,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 # `make app`/`make libkopiafp` keep full symbols for lldb.
 GOEXTRA     ?=
 
-.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-ui-picker-check vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e vm-merge126 vm-feedloss-check vm-partial-range
+.PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-ui-picker-check vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e vm-merge126 vm-feedloss-check vm-partial-range vm-upload191
 .PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
@@ -277,6 +277,9 @@ vm-partial-range:
 # prompts/162: W2/W3 detectors fire on a forced Provider death; ARGS='quiet', 'w2', 'w3'.
 vm-feedloss-check:
 	./tools/vm/feedloss-check.sh $(ARGS)
+# prompts/191: failing commit, 4-min retry, stop / try again, network back; ARGS='fail' or 'network'.
+vm-upload191:
+	./tools/vm/upload191-check.sh $(ARGS)
 vm-run:
 	./tools/vm/vm.sh run $(CMD)
 vm-kopia:

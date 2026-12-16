@@ -627,10 +627,13 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 		return errResponse(CodeOpFailed, "snapshot.create: %v", err)
 	}
 
-	// prompts/191: a manual attempt restarts the retry sequence; the
-	// debouncer follows up its outcome on release.
+	// prompts/191: a manual attempt restarts the retry sequence, and ends
+	// the user's stop ("Try again now"); the debouncer follows up its
+	// outcome on release.
 	outcome := fireOutcome{ran: true}
 	defer func() { s.deb.releaseWith(outcome) }()
+
+	s.clearStop("manual commit (" + a.Trigger + ")")
 
 	affected := s.dirtyItemIDs()
 
@@ -641,6 +644,7 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 		// Their own events and flags report them (075 E2, 142); the
 		// caller gets backing-gone. No retry.
 		outcome = fireOutcome{ran: true, failed: true}
+		s.publishUploadState()
 	case err != nil:
 		outcome = s.commitFailed(ctx, a.Trigger, err)
 	default:
@@ -679,6 +683,20 @@ func (s *Session) opSnapshotCreate(ctx context.Context, m *Manager, args json.Ra
 		},
 		"counters": res.Counters,
 	})
+}
+
+// opSnapshotStop is the app's "Stop trying for now?" (prompts/191): the
+// running attempt, if any, ends; nothing commits on its own until a manual
+// commit or the network coming back. It doesn't take the actor's slot: the
+// attempt it ends holds it.
+func (s *Session) opSnapshotStop() []byte {
+	if s.readOnly {
+		return errResponse(CodeReadOnly, "domain is read-only")
+	}
+
+	s.stopUploads()
+
+	return okResponse(map[string]any{"dirty": s.st.DirtyCount()})
 }
 
 // ---------------------------------------------------------------- item ops

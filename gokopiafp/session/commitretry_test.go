@@ -1,8 +1,8 @@
 package session
 
-// prompts/191: a failed debounce commit is retried with a short backoff,
-// the session gives up after the last retry, and commits and reads follow
-// the network state net.state reports.
+// prompts/191: a failed commit is retried (4 min, then every 30 min; short
+// timings here) until it succeeds or the user stops uploads; commits and
+// reads follow the network state net.state reports.
 
 import (
 	"context"
@@ -192,8 +192,8 @@ func TestFailedCommitRetriesWithoutNewEdit(t *testing.T) {
 		t.Fatalf("snapshot.failed events = %d, want 2", len(failed))
 	}
 
-	if failed[0]["attempts"] != float64(1) || failed[0]["nextRetryIn"] != "30ms" || failed[0]["gaveUp"] != false {
-		t.Errorf("first snapshot.failed = %v, want attempts=1 nextRetryIn=30ms gaveUp=false", failed[0])
+	if failed[0]["attempts"] != float64(1) || failed[0]["nextRetryIn"] != "30ms" {
+		t.Errorf("first snapshot.failed = %v, want attempts=1 nextRetryIn=30ms", failed[0])
 	}
 
 	if failed[1]["attempts"] != float64(2) {
@@ -201,58 +201,41 @@ func TestFailedCommitRetriesWithoutNewEdit(t *testing.T) {
 	}
 }
 
-// After the last retry fails the session stops trying and repo.open's
-// answer reports it. Snapshot Now (the app's button) makes one more attempt
-// and starts the sequence again.
-func TestFailedCommitGivesUpThenSnapshotNowRestarts(t *testing.T) {
+// uploadStates is the sequence of upload.state states emitted.
+func uploadStates(evs []string) []string {
+	var out []string
+	for _, e := range eventsOfKind(evs, "upload.state") {
+		out = append(out, e["state"].(string))
+	}
+
+	return out
+}
+
+// A failing commit is retried with no end: the first delay, then the last
+// one repeated. The app hears failing once, then ok after the success.
+func TestFailedCommitRetriesWithNoEnd(t *testing.T) {
 	m := NewManager()
-	s, h, flaky, events := retrySession(t, m, 1000)
+	s, h, flaky, events := retrySession(t, m, 1000, 30*time.Millisecond, 50*time.Millisecond)
 
 	editFile(t, m, h, "probe.txt")
 
-	waitFor(t, "four attempts", 3*time.Second, func() bool { return len(flaky.calls()) == 4 })
-	time.Sleep(200 * time.Millisecond) // well past any further backoff
+	waitFor(t, "six attempts", 3*time.Second, func() bool { return len(flaky.calls()) >= 6 })
 
-	if got := flaky.calls(); strings.Join(got, ",") != "debounce,retry,retry,retry" {
-		t.Fatalf("commit triggers = %v, want the debounce and three retries, then nothing", got)
+	failed := eventsOfKind(drain(events), "snapshot.failed")
+	if len(failed) < 5 || failed[0]["nextRetryIn"] != "30ms" || failed[1]["nextRetryIn"] != "50ms" || failed[4]["nextRetryIn"] != "50ms" {
+		t.Fatalf("snapshot.failed = %v, want nextRetryIn 30ms, then 50ms on and on", failed)
 	}
 
 	f := failureMeta(t, s)
-	if !f.GaveUp || f.Attempts != 4 || f.Since.IsZero() || !strings.Contains(f.Error, "no such host") {
-		t.Errorf("commitFailure = %+v, want gaveUp after 4 attempts with the error", f)
+	if f.Attempts < 5 || f.Since.IsZero() || !strings.Contains(f.Error, "no such host") || f.Stopped {
+		t.Errorf("commitFailure = %+v, want the running sequence with the error", f)
 	}
 
-	if s.commitFailing() == nil {
-		t.Error("commitFailing() = nil after giving up")
-	}
+	flaky.setFails(0)
+	waitFor(t, "the edit committed", 3*time.Second, func() bool { return filesClean(s) && s.st.GetMeta(metaCommitFailure) == "" })
 
-	failed := eventsOfKind(drain(events), "snapshot.failed")
-	if last := failed[len(failed)-1]; last["gaveUp"] != true || last["nextRetryIn"] != nil {
-		t.Errorf("last snapshot.failed = %v, want gaveUp=true and no nextRetryIn", last)
-	}
-
-	since := f.Since
-
-	// The button: one attempt, which fails, and the sequence restarts.
-	flaky.setFails(5) // the manual attempt fails, the retry after it succeeds
-	callExpectError(t, m, map[string]any{"op": "snapshot.create", "handle": h}, CodeOpFailed)
-
-	if f := failureMeta(t, s); f.GaveUp || f.Attempts != 1 || !f.Since.Equal(since) {
-		t.Errorf("after a failed Snapshot Now: %+v, want attempts=1, not given up, since unchanged", f)
-	}
-
-	if s.commitFailing() != nil {
-		t.Error("commitFailing() set while retrying again")
-	}
-
-	waitFor(t, "the retry after Snapshot Now", 3*time.Second, func() bool { return filesClean(s) && s.st.GetMeta(metaCommitFailure) == "" })
-
-	if got := flaky.calls(); len(got) != 6 || got[4] != "manual" || got[5] != "retry" {
-		t.Errorf("commit triggers = %v, want ... manual, retry", got)
-	}
-
-	if v := s.st.GetMeta(metaCommitFailure); v != "" {
-		t.Errorf("commitFailure after a success = %q, want cleared", v)
+	if got := uploadStates(drain(events)); len(got) == 0 || got[len(got)-1] != uploadOK {
+		t.Errorf("upload.state after the success = %v, want it to end ok", got)
 	}
 }
 
@@ -283,7 +266,7 @@ func TestEditDuringBackoffRestartsSequence(t *testing.T) {
 // retryable reads the same DirtyCountExcludingStuck as hasUncommittedEdits.)
 func TestCommitFailedNotRetried(t *testing.T) {
 	m := NewManager()
-	s, h, _, _ := retrySession(t, m, 0)
+	s, h, _, events := retrySession(t, m, 0)
 
 	ctx := context.Background()
 
@@ -314,6 +297,12 @@ func TestCommitFailedNotRetried(t *testing.T) {
 
 	if v := s.st.GetMeta(metaCommitFailure); v != "" {
 		t.Errorf("commitFailure = %q after non-retryable failures, want none", v)
+	}
+
+	for _, st := range uploadStates(drain(events)) {
+		if st != uploadOK {
+			t.Errorf("upload.state %q after non-retryable failures, want none but ok", st)
+		}
 	}
 
 	if o := s.commitFailed(ctx, "debounce", errors.New("transient")); o.retryIn != s.retry[0] {
@@ -367,13 +356,35 @@ func TestOfflineWaitsThenNetworkBackCommits(t *testing.T) {
 	})
 }
 
-// A commit that gave up is tried again when the network comes back.
-func TestNetworkBackRestartsAfterGivingUp(t *testing.T) {
+// The user's stop holds new edits; macOS reporting the network back ends
+// it and commits after the settle delay.
+func TestNetworkBackClearsStop(t *testing.T) {
 	m := NewManager()
-	s, h, flaky, _ := retrySession(t, m, 4)
+	s, h, flaky, events := retrySession(t, m, 1, time.Hour)
 
 	editFile(t, m, h, "probe.txt")
-	waitFor(t, "giving up", 3*time.Second, func() bool { return failureMeta(t, s).GaveUp })
+	waitFor(t, "the failure", 3*time.Second, func() bool { return failureMeta(t, s).Attempts == 1 })
+
+	call(t, m, map[string]any{"op": "snapshot.stop", "handle": h})
+
+	editFile(t, m, h, "later.txt")
+	time.Sleep(150 * time.Millisecond)
+
+	if got := flaky.calls(); len(got) != 1 {
+		t.Fatalf("commit triggers while stopped = %v, want only the first attempt", got)
+	}
+
+	if got := uploadStates(drain(events)); len(got) == 0 || got[len(got)-1] != uploadStopped {
+		t.Errorf("upload.state = %v, want it to end stopped", got)
+	}
+
+	// A change that isn't offline → online leaves the stop.
+	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": true, "expensive": true}})
+	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": true}})
+
+	if !s.uploadsStopped() {
+		t.Fatal("a network change with no outage ended the stop")
+	}
 
 	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": false}})
 	call(t, m, map[string]any{"op": "net.state", "args": map[string]any{"available": true}})
@@ -515,8 +526,8 @@ func TestOfflineReadsFailFast(t *testing.T) {
 	}
 }
 
-// repo.open's answer carries the failing sequence once it gave up, both
-// for an adopted session and for a fresh open of its store.
+// repo.open's answer carries the failing sequence and the stop, both for
+// an adopted session and for a fresh open of its store.
 func TestOpenAnswerCarriesCommitFailing(t *testing.T) {
 	m := NewManager()
 	stateDir := t.TempDir()
@@ -551,16 +562,16 @@ func TestOpenAnswerCarriesCommitFailing(t *testing.T) {
 	data, _ := json.Marshal(f)
 	s.st.SetMeta(metaCommitFailure, string(data))
 
-	if a := open(); a.CommitFailing != nil {
-		t.Errorf("still retrying: commitFailing = %+v, want null", a.CommitFailing)
+	if a := open(); a.CommitFailing == nil || a.CommitFailing.Attempts != 2 || a.CommitFailing.Stopped {
+		t.Errorf("retrying: commitFailing = %+v, want %+v", a.CommitFailing, f)
 	}
 
-	f.GaveUp, f.Attempts = true, 4
+	f.Stopped = true
 	data, _ = json.Marshal(f)
 	s.st.SetMeta(metaCommitFailure, string(data))
 
-	if a := open(); a.CommitFailing == nil || !a.CommitFailing.GaveUp || !a.CommitFailing.Since.Equal(f.Since) {
-		t.Errorf("gave up: commitFailing = %+v, want %+v", a.CommitFailing, f)
+	if a := open(); a.CommitFailing == nil || !a.CommitFailing.Stopped || !a.CommitFailing.Since.Equal(f.Since) {
+		t.Errorf("stopped: commitFailing = %+v, want %+v", a.CommitFailing, f)
 	}
 
 	call(t, m, map[string]any{"op": "repo.close", "handle": h})
@@ -568,7 +579,12 @@ func TestOpenAnswerCarriesCommitFailing(t *testing.T) {
 	fresh := open()
 	t.Cleanup(func() { call(t, m, map[string]any{"op": "repo.close", "handle": fresh.Handle}) })
 
-	if fresh.Handle == h || fresh.CommitFailing == nil {
-		t.Errorf("fresh open of a store that gave up: %+v, want a new handle with commitFailing", fresh)
+	if fresh.Handle == h || fresh.CommitFailing == nil || !fresh.CommitFailing.Stopped {
+		t.Errorf("fresh open of a stopped store: %+v, want a new handle with the stop", fresh)
+	}
+
+	// The stop outlives the reopen: the session doesn't commit on its own.
+	if sf, _ := m.session(fresh.Handle); !sf.uploadsStopped() {
+		t.Error("the stop did not outlive the reopen")
 	}
 }

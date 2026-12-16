@@ -300,7 +300,7 @@ public class Extension: NSObject, NSFileProviderReplicatedExtension, NSFileProvi
 
         switch kind {
         case "snapshot.failed":
-            extLog.error("SNAPSHOT FAILED: attempts=\(String(describing: obj["attempts"] ?? "-"), privacy: .public) gaveUp=\(String(describing: obj["gaveUp"] ?? "-"), privacy: .public) nextRetryIn=\(obj["nextRetryIn"] as? String ?? "-", privacy: .public): \(obj["error"] as? String ?? "", privacy: .public)")
+            extLog.error("SNAPSHOT FAILED: attempts=\(String(describing: obj["attempts"] ?? "-"), privacy: .public) nextRetryIn=\(obj["nextRetryIn"] as? String ?? "-", privacy: .public): \(obj["error"] as? String ?? "", privacy: .public)")
         case "snapshot.started", "snapshot.completed":
             // started: dirty items now report `uploading` → Finder spins them.
             // completed: items go clean → the pending/upload badge clears (P2).

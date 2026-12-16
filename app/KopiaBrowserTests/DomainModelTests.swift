@@ -860,28 +860,29 @@ final class BackingCheckTests: XCTestCase {
         XCTAssertEqual(out, [:])
     }
 
-    /// prompts/191: a failing-commits warning shows only for a live
-    /// read-write domain; with no network every domain gets the offline
-    /// note, and only a read-write one waiting for it has unsaved edits.
+    /// prompts/191: the upload banners show only for a live read-write
+    /// domain, with the button that fits the state.
     func testUploadProblemsCommitFailingOnlyForReadWrite191() {
         let since = Date(timeIntervalSince1970: 1_796_722_595)
-        let failing = ["live": Shared.CommitFailing(since: since, error: "no such host"),
-                       "liveRO": Shared.CommitFailing(since: since, error: "stale"),
-                       "pinned": Shared.CommitFailing(since: since, error: "stale")]
+        let states = ["live": Shared.UploadState(kind: .failing, since: since, error: "no such host"),
+                      "liveRO": Shared.UploadState(kind: .failing, since: since, error: "stale"),
+                      "pinned": Shared.UploadState(kind: .stopped, since: since)]
 
-        let up = BackingCheck.uploadProblems(domains: [live, liveRO, liveRW, pinned], commitFailing: failing,
-                                             waitingOffline: [], networkUnavailable: false)
-        XCTAssertEqual(up, ["live": .commitFailing(since: since, error: "no such host")])
+        let up = BackingCheck.uploadProblems(domains: [live, liveRO, liveRW, pinned], states: states)
+        XCTAssertEqual(up, ["live": .failing(since: since, error: "no such host")])
 
-        let down = BackingCheck.uploadProblems(domains: [live, liveRO, liveRW, pinned], commitFailing: failing,
-                                               waitingOffline: ["live", "liveRO"], networkUnavailable: true)
-        XCTAssertEqual(down, ["live": .offline(unsavedEdits: true), "liveRO": .offline(unsavedEdits: false),
-                              "liveRW": .offline(unsavedEdits: false), "pinned": .offline(unsavedEdits: false)])
+        let slow = BackingCheck.uploadProblems(domains: [live], states: ["live": .init(kind: .slow, since: since)])
+        XCTAssertEqual(slow, ["live": .slow(since: since)])
+        let stopped = BackingCheck.uploadProblems(domains: [live], states: ["live": .init(kind: .stopped, since: since)])
+        XCTAssertEqual(stopped, ["live": .stopped])
 
-        XCTAssertTrue(UploadProblem.failingMessage(since: since, error: "no such host")
-            .hasPrefix("Changes not saved to the repository since "))
-        XCTAssertTrue(UploadProblem.failingMessage(since: nil, error: "e")
-            == "Changes not saved to the repository: e")
+        XCTAssertEqual(UploadProblem.failing(since: since, error: "e").message, "Failed. Re-trying every 30 minutes...")
+        XCTAssertEqual(UploadProblem.failing(since: nil, error: "e").detail, "e")
+        XCTAssertEqual(UploadProblem.slow(since: since).message, "In-progress upload now very slow...")
+        XCTAssertEqual(UploadProblem.stopped.message, "Not uploading")
+        XCTAssertEqual(UploadProblem.failing(since: since, error: "e").buttonTitle, "Stop trying for now?")
+        XCTAssertEqual(UploadProblem.slow(since: nil).buttonTitle, "Stop trying for now?")
+        XCTAssertEqual(UploadProblem.stopped.buttonTitle, "Try again now")
     }
 
     func testSourcesNeedingSnapshots() {

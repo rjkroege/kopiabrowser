@@ -194,7 +194,7 @@ func logEvent(_ obj: [String: Any]?, handle: UInt64?) {
     let source = obj["source"] as? String ?? "?"
     let h = handle ?? 0
     switch kind {
-    case "snapshot.completed", "snapshot.waiting", "source.restored":
+    case "snapshot.completed", "snapshot.waiting", "source.restored", "upload.state":
         wlog.info("event \(kind, privacy: .public) handle=\(h) source=\(source, privacy: .public): \(eventDetail(obj), privacy: .public)")
     case "snapshot.failed", "conflict.detected", "commit.blocked", "source.missing", "rename.parked.unresolved":
         wlog.error("event \(kind, privacy: .public) handle=\(h) source=\(source, privacy: .public): \(eventDetail(obj), privacy: .public)")
@@ -449,6 +449,7 @@ sweep.resume()
 // commit is tried after a minute; on an expensive or constrained path
 // (cellular, Personal Hotspot, Low Data Mode) commits wait longer and the
 // read-ahead is off. The app reads Shared.networkUnavailable.
+Shared.removeLegacyUploadKeys()
 let networkQueue = DispatchQueue(label: "org.liqui.kopiabrowser.writer.network")
 var lastNetState: (available: Bool, expensive: Bool, constrained: Bool)?
 let pathMonitor = NWPathMonitor()

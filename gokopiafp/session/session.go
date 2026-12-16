@@ -145,10 +145,22 @@ type Session struct {
 	net            *netState
 	retry          []time.Duration
 	waitingOffline atomic.Bool
-	// stallLimit and stallGap override defaultStallLimit and
-	// defaultStallGap (commitwatch.go) in tests; 0 keeps the default.
-	stallLimit time.Duration
-	stallGap   time.Duration
+	// The progress watch of commit attempts (uploadwatch.go): the
+	// Manager's average gap between blob writes (nil: ownPace), and the
+	// knobs (nil: defaultWatchConfig; tests shrink them).
+	pace     *uploadPace
+	ownPace  *uploadPace
+	paceOnce sync.Once
+	watchCfg *watchConfig
+	// muUpload guards the running attempt's cancel (snapshot.stop ends it),
+	// its slow stretch, and the last upload.state emitted.
+	muUpload        sync.Mutex
+	attemptCancel   context.CancelCauseFunc
+	slow            bool
+	slowSince       time.Time
+	lastUploadState string
+	// muFailure orders the read-modify-writes of metaCommitFailure.
+	muFailure sync.Mutex
 
 	// prefetch is the prompts/018-prefetch-cache.md sparse-region read cache
 	// (content.ensure). It is entirely separate from st: a read-cache bug
@@ -534,6 +546,9 @@ type Manager struct {
 	// net is the network state the KopiaWriter reports (net.state,
 	// prompts/191); every session points at it.
 	net netState
+	// pace is the running average of the time between completed blob
+	// writes of commits (uploadwatch.go); every session points at it.
+	pace uploadPace
 
 	// The idle-close reaper (lifecycle.go), started by the first repo.detach.
 	reaperOnce sync.Once
@@ -759,6 +774,8 @@ func (m *Manager) Call(requestJSON []byte) []byte {
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotLatest(ctx, req.Args) })
 	case "snapshot.create":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotCreate(ctx, m, req.Args) })
+	case "snapshot.stop":
+		return m.withSession(req.Handle, func(s *Session) []byte { return s.opSnapshotStop() })
 	case "item.get":
 		return m.withSession(req.Handle, func(s *Session) []byte { return s.opItemGet(ctx, req.Args) })
 	case "content.ensure":
@@ -1072,6 +1089,8 @@ func (m *Manager) opRepoOpen(ctx context.Context, args json.RawMessage) []byte {
 	s := &Session{repo: r, st: st, rec: rec, source: a.Source, readOnly: a.ReadOnly, pinnedManifest: a.ManifestID, subpath: a.Subpath, prefetch: pf}
 	s.stateDir, s.openKey = a.StateDir, openKey
 	s.net = &m.net
+	s.pace = &m.pace
+	s.baseUploadState()
 	s.emit = func(kind string, fields map[string]any) {
 		f := make(map[string]any, len(fields)+1)
 		for k, v := range fields {

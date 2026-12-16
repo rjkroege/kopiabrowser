@@ -106,13 +106,10 @@ struct SnapshotPickerView: View {
     /// flags every few seconds (the writer and Providers set them).
     @State private var uploadProblems: [String: UploadProblem] = [:]
     @State private var networkUnavailable = false
-    /// Domains whose try-again (Snapshot Now) is running, and the outcome
-    /// of the last one per domain.
-    @State private var retryingUploads: Set<String> = []
-    /// A failed try-again's note stays while its retries run: until the
-    /// domain saves (Shared.lastSaved) or the warning comes back.
-    @State private var retryOutcome: [String: String] = [:]
-    @State private var retryOutcomeAt: [String: Date] = [:]
+    /// Domains whose button (stop, or try again) is running, and the error
+    /// of the last one that failed, per domain.
+    @State private var uploadActions: Set<String> = []
+    @State private var uploadActionError: [String: String] = [:]
     private static let uploadPoll = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     /// prompts/075: domains whose backing content is gone, by domain ID.
@@ -209,7 +206,7 @@ struct SnapshotPickerView: View {
 
             List {
                 if networkUnavailable {
-                    Label(UploadProblem.offlineReadsMessage, systemImage: "wifi.slash")
+                    Label(UploadProblem.offlineMessage, systemImage: "wifi.slash")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 2)
@@ -396,97 +393,81 @@ struct SnapshotPickerView: View {
         .padding(.vertical, 2)
     }
 
-    /// prompts/191: re-reads the upload flags the KopiaWriter and Providers
+    /// prompts/191: re-reads the upload states the KopiaWriter and Providers
     /// keep in the App Group.
     private func refreshUploadProblems() {
         let offline = Shared.networkUnavailable
-        let problems = BackingCheck.uploadProblems(domains: model.domains,
-                                                   commitFailing: Shared.commitFailingDomains,
-                                                   waitingOffline: Shared.waitingOfflineDomainIDs,
-                                                   networkUnavailable: offline)
+        let problems = BackingCheck.uploadProblems(domains: model.domains, states: Shared.uploadStates)
         if offline != networkUnavailable { networkUnavailable = offline }
         if problems != uploadProblems { uploadProblems = problems }
-        for (id, at) in retryOutcomeAt {
-            let saved = Shared.lastSaved(id).map { $0 > at } ?? false
-            var gaveUpAgain = false
-            if case .commitFailing = problems[id], Date().timeIntervalSince(at) > 60 { gaveUpAgain = true }
-            if saved || gaveUpAgain {
-                retryOutcome[id] = nil
-                retryOutcomeAt[id] = nil
-            }
-        }
+        for id in uploadActionError.keys where problems[id] == nil { uploadActionError[id] = nil }
     }
 
-    /// prompts/191: a domain's upload note, under its row. Non-blocking: the
-    /// mount keeps working, and edits stay on this Mac meanwhile.
+    /// prompts/191: a domain's upload banner, under its row, with its
+    /// button. Non-blocking: the mount keeps working, and edits stay on this
+    /// Mac meanwhile.
     @ViewBuilder
     private func uploadNote(_ config: DomainConfig?) -> some View {
         if let config, let problem = uploadProblems[config.id] {
-            switch problem {
-            case .offline(let unsaved) where unsaved:
-                Label(UploadProblem.offlineEditsMessage, systemImage: "wifi.slash")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 28)
-            case .commitFailing(let since, let error):
-                HStack(alignment: .top) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(UploadProblem.failingMessage(since: since, error: error))
-                            .font(.caption)
+            HStack(alignment: .top) {
+                Image(systemName: problem == .stopped ? "pause.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(problem == .stopped ? Color.secondary : Color.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(problem.message).font(.caption)
+                    if let detail = problem.detail {
+                        Text(detail)
+                            .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
-                        if let outcome = retryOutcome[config.id] {
-                            Text(outcome).font(.caption).foregroundStyle(.secondary)
-                        }
                     }
-                    Spacer()
-                    if retryingUploads.contains(config.id) {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button(UploadProblem.retryButtonTitle) { retryUpload(config) }
-                            .buttonStyle(.bordered)
-                            .help("Try to save this mount's changes to the repository now. If it fails, KopiaBrowser retries after 1, 2 and 5 minutes.")
+                    if let error = uploadActionError[config.id] {
+                        Text(error).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.leading, 28)
-                .padding(.vertical, 2)
-            default:
-                EmptyView()
+                Spacer()
+                if uploadActions.contains(config.id) {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button(problem.buttonTitle) { uploadAction(config, tryAgain: problem == .stopped) }
+                        .buttonStyle(.bordered)
+                        .help(problem == .stopped
+                              ? "Save this mount's changes to the repository now. If it fails, KopiaBrowser retries after 4 minutes, then every 30 minutes."
+                              : "Stop uploading this mount's changes. They stay on this Mac until you try again or the network comes back.")
+                }
             }
-        } else if let config, let outcome = retryOutcome[config.id] {
-            // The try-again failed and the retries restarted: Go cleared
-            // the warning until they give up again.
-            Label(outcome, systemImage: "arrow.clockwise")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 28)
+            .padding(.leading, 28)
+            .padding(.vertical, 2)
         }
     }
 
-    /// prompts/191: the warning's button. One more attempt through the
-    /// domain's own Provider (the Snapshot Now path, which runs the commit
-    /// in the KopiaWriter); a failure starts the 1/2/5-minute retries again.
-    private func retryUpload(_ config: DomainConfig) {
-        retryingUploads.insert(config.id)
-        retryOutcome[config.id] = nil
+    /// prompts/191: the banner's button, in the domain's own Provider (which
+    /// runs it in the KopiaWriter). Try again is Snapshot Now: one attempt,
+    /// and if it fails the retries start again. Stop ends a running attempt
+    /// and stops the retries.
+    private func uploadAction(_ config: DomainConfig, tryAgain: Bool) {
+        uploadActions.insert(config.id)
+        uploadActionError[config.id] = nil
         let domain = NSFileProviderDomain(identifier: NSFileProviderDomainIdentifier(rawValue: config.id),
                                           displayName: config.displayName)
-        appLog.info("upload retry: Snapshot Now on \(config.displayName, privacy: .public)")
+        let what = tryAgain ? "try again" : "stop"
+        appLog.info("upload \(what, privacy: .public) on \(config.displayName, privacy: .public)")
 
         Task.detached {
-            let result = Result { try PutBackXPC.snapshotNow(on: domain) }
+            let result = Result {
+                if tryAgain {
+                    _ = try PutBackXPC.snapshotNow(on: domain)
+                } else {
+                    try PutBackXPC.stopUploads(on: domain)
+                }
+            }
             await MainActor.run {
-                retryingUploads.remove(config.id)
-                switch result {
-                case .success(let manifest):
-                    appLog.info("upload retry on \(config.displayName, privacy: .public): saved \(manifest, privacy: .public)")
-                    retryOutcome[config.id] = nil
-                case .failure(let error):
-                    appLog.error("upload retry on \(config.displayName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                    retryOutcome[config.id] = "Still failing: \(error.localizedDescription). Trying again in 1, 2 and 5 minutes."
-                    retryOutcomeAt[config.id] = Date()
+                uploadActions.remove(config.id)
+                if case .failure(let error) = result {
+                    appLog.error("upload \(what, privacy: .public) on \(config.displayName, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                    // A failed try again shows as the failing banner (Go
+                    // reports it); say why here too.
+                    uploadActionError[config.id] = "\(tryAgain ? "Try again" : "Stop") failed: \(error.localizedDescription)"
                 }
                 refreshUploadProblems()
             }

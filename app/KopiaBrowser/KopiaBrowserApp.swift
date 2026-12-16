@@ -267,6 +267,15 @@ struct KopiaBrowserApp: App {
                 try PutBackXPC.snapshotNow(on: domain)
             }
         }
+        // prompts/191: the upload banner's "Stop trying for now?" for the
+        // domain holding <path> ("Try again now" is --snapshot-now).
+        //   open -n KopiaBrowser.app --args --stop-uploads <path>
+        if let i = args.firstIndex(of: "--stop-uploads"), i + 1 < args.count {
+            ActionHook.run("stop-uploads", path: args[i + 1]) { _, domain in
+                try PutBackXPC.stopUploads(on: domain)
+                return "stopped"
+            }
+        }
         // prompts/179: the Evict custom action on <path> (a folder evicts
         // everything evictable under it), for the guest's evict-during-
         // download check.
