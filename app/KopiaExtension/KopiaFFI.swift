@@ -408,12 +408,28 @@ public struct RepoOpenResult: Decodable {
     public let commitFailing: CommitFailureOut?
 }
 
-/// prompts/191: Go's commitFailure (session/commitretry.go). Times are
-/// Go's RFC 3339 strings.
+/// prompts/191: Go's commitFailure (session/commitretry.go): a failing
+/// commit sequence (attempts > 0) and/or the user's stop. Times are Go's
+/// RFC 3339 strings.
 public struct CommitFailureOut: Decodable, Equatable {
     public let since: String
     public let attempts: Int
-    public let error: String
+    public let error: String?
+    public let stopped: Bool?
+
+    public init(since: String, attempts: Int, error: String? = nil, stopped: Bool? = nil) {
+        self.since = since
+        self.attempts = attempts
+        self.error = error
+        self.stopped = stopped
+    }
+
+    /// The upload state it means for the app (Shared.UploadState.Kind's
+    /// raw value), or nil.
+    public var uploadState: String? {
+        if stopped == true { return "stopped" }
+        return attempts > 0 ? "failing" : nil
+    }
 }
 
 /// Working-set changes lost at a non-graceful exit (prompts/162). fromRebase

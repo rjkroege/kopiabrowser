@@ -61,26 +61,49 @@ enum BackingProblem: Equatable {
     }
 }
 
-/// prompts/191: why a mounted domain's edits aren't reaching the repository.
-/// Not a backing problem: the domain stays in its row, with a note (and,
-/// for a failure, a button to try again).
+/// prompts/191: why a mounted read-write domain's edits aren't reaching
+/// the repository, shown on its row with a button.
 enum UploadProblem: Equatable {
-    /// The KopiaWriter reports no network. `unsavedEdits`: this read-write
-    /// domain has edits waiting for it.
-    case offline(unsavedEdits: Bool)
-    /// A read-write domain's commits failed with the network up until Go
-    /// gave up retrying.
-    case commitFailing(since: Date?, error: String)
+    /// A commit failed; Go retries 4 minutes later, then every 30 minutes.
+    case failing(since: Date?, error: String)
+    /// The running commit has made no progress for a while.
+    case slow(since: Date?)
+    /// The user stopped uploads.
+    case stopped
 
-    static let offlineEditsMessage = "No network. Changes are saved on this Mac and KopiaBrowser will upload them when the network is back."
-    static let offlineReadsMessage = "No network. Files not yet downloaded can't be opened until the network is back."
-    static let retryButtonTitle = "Network should be fixed, please try again"
+    /// The banner for no network, shown once for the whole app.
+    static let offlineMessage = "No network connection available. Not uploading changes to the cloud."
+    static let failingMessage = "Failed. Re-trying every 30 minutes..."
+    static let slowMessage = "In-progress upload now very slow..."
+    static let stoppedMessage = "Not uploading"
+    static let stopButtonTitle = "Stop trying for now?"
+    static let tryAgainButtonTitle = "Try again now"
 
-    /// The warning for `.commitFailing`: "Changes not saved to the
-    /// repository since HH:MM: <error>".
-    static func failingMessage(since: Date?, error: String) -> String {
-        let when = since.map { " since \(timeFormatter.string(from: $0))" } ?? ""
-        return "Changes not saved to the repository\(when): \(error)"
+    var message: String {
+        switch self {
+        case .failing: Self.failingMessage
+        case .slow: Self.slowMessage
+        case .stopped: Self.stoppedMessage
+        }
+    }
+
+    /// The row's button: stop, except once stopped.
+    var buttonTitle: String {
+        self == .stopped ? Self.tryAgainButtonTitle : Self.stopButtonTitle
+    }
+
+    /// The detail under the banner: since when, and the last error.
+    var detail: String? {
+        switch self {
+        case .failing(let since, let error):
+            let when = since.map { "Since \(Self.timeFormatter.string(from: $0))" }
+            let parts = [when, error.isEmpty ? nil : error].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: ": ")
+        case .slow(let since):
+            return since.map { "No progress since \(Self.timeFormatter.string(from: $0))" }
+        case .stopped:
+            return "Changes are kept on this Mac."
+        }
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -92,25 +115,19 @@ enum UploadProblem: Equatable {
 }
 
 enum BackingCheck {
-    /// prompts/191: the upload note for each domain, by domain ID.
-    ///
-    /// - With no network every domain gets `.offline`; only a read-write
-    ///   one can have unsaved edits.
-    /// - Otherwise a live read-write domain in `commitFailing` (Go gave up
-    ///   retrying) gets `.commitFailing`. A read-only or pinned domain never
-    ///   commits, so a stale entry for one is ignored.
+    /// prompts/191: the upload problem of each live read-write domain, by
+    /// domain ID, from the App Group's upload states. A read-only or pinned
+    /// domain never commits, so a stale entry for one is ignored.
     static func uploadProblems(domains: [DomainConfig],
-                               commitFailing: [String: Shared.CommitFailing],
-                               waitingOffline: Set<String>,
-                               networkUnavailable: Bool) -> [String: UploadProblem] {
+                               states: [String: Shared.UploadState]) -> [String: UploadProblem] {
         var out: [String: UploadProblem] = [:]
 
-        for cfg in domains {
-            let readWrite = !cfg.readOnly && cfg.pinnedManifestID == nil
-            if networkUnavailable {
-                out[cfg.id] = .offline(unsavedEdits: readWrite && waitingOffline.contains(cfg.id))
-            } else if readWrite, let f = commitFailing[cfg.id] {
-                out[cfg.id] = .commitFailing(since: f.since, error: f.error)
+        for cfg in domains where !cfg.readOnly && cfg.pinnedManifestID == nil {
+            guard let st = states[cfg.id] else { continue }
+            switch st.kind {
+            case .failing: out[cfg.id] = .failing(since: st.since, error: st.error)
+            case .slow: out[cfg.id] = .slow(since: st.since)
+            case .stopped: out[cfg.id] = .stopped
             }
         }
 

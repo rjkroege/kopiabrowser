@@ -240,69 +240,66 @@ final class ExtensionTests: XCTestCase {
         XCTAssertFalse(Shared.commitsBlockedDomainIDs.contains(id), "open of a healthy domain left commitsBlocked set")
     }
 
-    /// prompts/191: Go's commit events set and clear the app's upload flags,
-    /// and repo.open's commitFailing does too; a healthy open clears it.
+    /// prompts/191: Go's upload.state events set and clear the app's upload
+    /// state, and repo.open's commitFailing does too; other events don't.
     func testUploadEventsSetAppFlags191() throws {
         let id = "test-191-\(UUID().uuidString)"
         defer { Shared.clearUploadState(for: id) }
 
-        // A retry is coming: no warning yet.
-        Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.failed", "attempts": 1, "gaveUp": false,
+        Shared.applyUploadEvent(domainID: id, ["kind": "upload.state", "state": "failing",
                                                "since": "2026-12-08T09:36:35Z", "error": "no such host"])
-        XCTAssertNil(Shared.commitFailingDomains[id])
-
-        // Gave up: warning, with Go's time.
-        Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.failed", "attempts": 4, "gaveUp": true,
-                                               "since": "2026-12-08T09:36:35Z", "error": "no such host"])
-        let f = try XCTUnwrap(Shared.commitFailingDomains[id])
+        let f = try XCTUnwrap(Shared.uploadStates[id])
+        XCTAssertEqual(f.kind, .failing)
         XCTAssertEqual(f.error, "no such host")
         XCTAssertEqual(f.since, Date(timeIntervalSince1970: 1_796_722_595))
 
-        // An error with its own recovery (no gaveUp) leaves it alone.
+        // Other events leave it alone.
         Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.failed", "error": "commits blocked"])
-        XCTAssertNotNil(Shared.commitFailingDomains[id])
-
-        Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.waiting", "reason": "offline"])
-        XCTAssertTrue(Shared.waitingOfflineDomainIDs.contains(id))
-
-        XCTAssertNil(Shared.lastSaved(id))
-        let beforeSave = Date()
         Shared.applyUploadEvent(domainID: id, ["kind": "snapshot.completed"])
-        XCTAssertNil(Shared.commitFailingDomains[id])
-        XCTAssertFalse(Shared.waitingOfflineDomainIDs.contains(id))
-        let saved = try XCTUnwrap(Shared.lastSaved(id), "snapshot.completed recorded no lastSaved")
-        XCTAssertGreaterThanOrEqual(saved, beforeSave)
-        Shared.clearUploadState(for: id)
-        XCTAssertNil(Shared.lastSaved(id))
+        XCTAssertEqual(Shared.uploadStates[id]?.kind, .failing)
+
+        Shared.applyUploadEvent(domainID: id, ["kind": "upload.state", "state": "slow", "since": "2026-12-08T09:40:00Z"])
+        XCTAssertEqual(Shared.uploadStates[id]?.kind, .slow)
+        Shared.applyUploadEvent(domainID: id, ["kind": "upload.state", "state": "stopped", "since": "2026-12-08T09:36:35Z"])
+        XCTAssertEqual(Shared.uploadStates[id]?.kind, .stopped)
+        Shared.applyUploadEvent(domainID: id, ["kind": "upload.state", "state": "ok"])
+        XCTAssertNil(Shared.uploadStates[id])
 
         // repo.open's answer: fractional seconds, as Go's JSON writes them.
-        let answer = try JSONDecoder().decode(CommitFailureOut.self, from: Data(
-            #"{"since":"2026-12-08T09:36:35.421698Z","lastAt":"2026-12-08T09:44:35Z","attempts":4,"error":"x","gaveUp":true}"#.utf8))
-        DomainSession.applyCommitFailing(domainID: id, answer)
-        XCTAssertNotNil(Shared.commitFailingDomains[id]?.since)
-        DomainSession.applyCommitFailing(domainID: id, nil)
-        XCTAssertNil(Shared.commitFailingDomains[id])
+        let failing = try JSONDecoder().decode(CommitFailureOut.self, from: Data(
+            #"{"since":"2026-12-08T09:36:35.421698Z","lastAt":"2026-12-08T09:44:35Z","attempts":4,"error":"x"}"#.utf8))
+        DomainSession.applyCommitFailing(domainID: id, failing)
+        XCTAssertEqual(Shared.uploadStates[id]?.kind, .failing)
+        XCTAssertNotNil(Shared.uploadStates[id]?.since)
 
-        // The network coming back forgets which domains waited for it.
-        Shared.setWaitingOffline(id, true)
-        Shared.networkUnavailable = true
-        Shared.networkUnavailable = false
-        XCTAssertFalse(Shared.waitingOfflineDomainIDs.contains(id))
+        let stopped = try JSONDecoder().decode(CommitFailureOut.self, from: Data(
+            #"{"since":"2026-12-08T09:36:35Z","attempts":0,"stopped":true}"#.utf8))
+        DomainSession.applyCommitFailing(domainID: id, stopped)
+        XCTAssertEqual(Shared.uploadStates[id]?.kind, .stopped)
+
+        DomainSession.applyCommitFailing(domainID: id, nil)
+        XCTAssertNil(Shared.uploadStates[id])
+
+        // A slow commit runs in the writer: an open answering nothing
+        // leaves it for the writer to end.
+        Shared.setUploadState(id, state: "slow", since: "2026-12-08T09:40:00Z")
+        DomainSession.applyCommitFailing(domainID: id, nil)
+        XCTAssertEqual(Shared.uploadStates[id]?.kind, .slow)
     }
 
     /// prompts/191 through the real open: a healthy domain's open clears a
-    /// failing-commits warning left from before.
+    /// failing state left from before.
     func testOpenClearsStaleCommitFailing191() throws {
         let domain = try TestDomainHarness.makeDomain()
         defer { TestDomainHarness.teardown(domain) }
         let id = domain.identifier.rawValue
         defer { Shared.clearUploadState(for: id) }
 
-        Shared.setCommitFailing(id, since: "2026-12-08T09:36:35Z", error: "x")
+        Shared.setUploadState(id, state: "failing", since: "2026-12-08T09:36:35Z", error: "x")
 
         let s = try DomainSession.open(domain: domain)
         defer { s.close() }
-        XCTAssertNil(Shared.commitFailingDomains[id], "open of a healthy domain left commitFailing set")
+        XCTAssertNil(Shared.uploadStates[id], "open of a healthy domain left the failing state set")
     }
 
     // MARK: item(for:)

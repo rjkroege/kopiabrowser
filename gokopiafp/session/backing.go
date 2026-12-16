@@ -269,8 +269,9 @@ func (s *Session) createSnapshotChecked(ctx context.Context, trigger string, hel
 
 	var res gokopiafp.SnapshotResult
 
-	// Storage that does nothing but fail ends the attempt (commitwatch.go).
-	wctx, endWatch := s.watchStorage(ctx)
+	// An attempt that makes no progress is reported slow, then ended
+	// (uploadwatch.go); so is one the user stops.
+	wctx, endWatch := s.watchUpload(ctx)
 
 	err := s.readRetryingMissingBlob(wctx, "snapshot", trigger, func() error {
 		var cerr error

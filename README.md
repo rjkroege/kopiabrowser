@@ -136,14 +136,21 @@ Mode). Until then Finder shows the file as not uploaded, and that is all Finder
 ever shows: it doesn't say when an upload is waiting for the network or has
 failed. KopiaBrowser shows that in its own window instead:
 
-- With no network, it says that changes are kept on this Mac and will upload
-  when the network is back. They upload about a minute after it returns.
-  Files not yet downloaded can't be opened meanwhile; Finder shows an error
-  for them at once instead of waiting.
-- If an upload fails while the network looks fine, KopiaBrowser tries again
-  1, 2 and 5 minutes later. If those three retries fail too, it stops trying
-  and shows a warning with a button to try again. A new edit in that mount,
-  or the network coming back, also starts the retries again.
+- With no network, it shows "No network connection available. Not uploading
+  changes to the cloud." Changes stay on this Mac and upload about a minute
+  after the network returns. Files not yet downloaded can't be opened
+  meanwhile; Finder shows an error for them at once instead of waiting.
+- If an upload fails while the network looks fine, the mount's row says
+  "Failed. Re-trying every 30 minutes...": KopiaBrowser tries again 4 minutes
+  later, then every 30 minutes until it works.
+- If an upload is running but nothing has reached the repository for a while
+  (a couple of minutes or more, depending on how fast uploads usually go),
+  the row says "In-progress upload now very slow...". If it stays stuck for
+  three times that long, the attempt counts as failed and is retried as
+  above.
+- Both of those have a "Stop trying for now?" button. After it, the row says
+  "Not uploading": new edits stay on this Mac too, until you press "Try again
+  now" or the Mac reports that the network came back after an outage.
 
 Details are in [prompts/191](prompts/191-failed-debounce-snapshot-never-retried.md).
 

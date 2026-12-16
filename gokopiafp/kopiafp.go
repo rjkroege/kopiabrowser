@@ -90,6 +90,10 @@ func OpenRepositoryFromConfig(ctx context.Context, lc *repo.LocalConfig, passwor
 		return nil, errors.Wrap(err, "opening repository (cache)")
 	}
 
+	// A commit attempt watches the storage calls that complete
+	// (observed.go, prompts/191).
+	lc = observed(lc)
+
 	read, err := repo.OpenWithLocalConfig(ctx, lc, password, &repo.Options{})
 	if err != nil {
 		return nil, errors.Wrap(err, "opening repository (read)")

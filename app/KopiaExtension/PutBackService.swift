@@ -62,6 +62,10 @@ import Foundation
     /// hook. Reply is (manifest ID) XOR (errorCode, errorMessage).
     func snapshotNow(reply: @escaping (String?, String?, String?) -> Void)
 
+    /// prompts/191: the app's "Stop trying for now?". Reply is (the number
+    /// of unsaved items) XOR (errorCode, errorMessage).
+    func stopUploads(reply: @escaping (String?, String?, String?) -> Void)
+
     /// prompts/179: the "Evict" (EvictHierarchy) custom action, from the
     /// app's `--evict-hierarchy <path>` hook. Reply is ("done") XOR
     /// (errorCode, errorMessage).
@@ -181,6 +185,26 @@ final class PutBackReceiver: NSObject, PutBackReceiving {
                 let id = try ext.session().snapshotNow()
                 NSFileProviderManager(for: ext.domain)?.signalEnumerator(for: .workingSet) { _ in }
                 reply(id, nil, nil)
+            } catch let ffi as KopiaFFI.FFIError {
+                reply(nil, ffi.code, ffi.message)
+            } catch {
+                reply(nil, "internal", error.localizedDescription)
+            }
+        }
+    }
+
+    func stopUploads(reply: @escaping (String?, String?, String?) -> Void) {
+        guard let ext else {
+            reply(nil, "internal", "extension instance deallocated")
+            return
+        }
+
+        extLog.info("XPC stopUploads")
+
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let dirty = try ext.session().stopUploads()
+                reply(String(dirty), nil, nil)
             } catch let ffi as KopiaFFI.FFIError {
                 reply(nil, ffi.code, ffi.message)
             } catch {
@@ -389,6 +413,20 @@ public enum PutBackXPC {
                     complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
                 } else {
                     complete(.success(id ?? ""))
+                }
+            }
+        }
+    }
+
+    /// prompts/191: "Stop trying for now?" in `domain`'s own process.
+    public static func stopUploads(on domain: NSFileProviderDomain, timeout: TimeInterval = 30) throws {
+        _ = try withReceiver(on: domain, timeout: timeout,
+                             unreachableMessage: "Stop uploads on \(domain.displayName) never completed") { (proxy, complete: @escaping (Result<Void, Error>) -> Void) in
+            proxy.stopUploads { _, code, message in
+                if let code {
+                    complete(.failure(KopiaFFI.FFIError(code: code, message: message ?? "")))
+                } else {
+                    complete(.success(()))
                 }
             }
         }

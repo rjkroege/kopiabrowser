@@ -149,15 +149,18 @@ final class DomainSession {
         }
     }
 
-    /// prompts/191: sets the app's failing-commits warning from repo.open's
-    /// answer. Go reports it only once it gave up retrying; null clears it.
-    /// The events that set it may have gone to no Provider.
+    /// prompts/191: sets the app's upload state from repo.open's answer:
+    /// failing or stopped, and null clears either. A slow commit is left as
+    /// it is: it is running in the writer, which reports its end. The events
+    /// that set the state may have gone to no Provider.
     static func applyCommitFailing(domainID: String, _ failing: CommitFailureOut?) {
-        let was = Shared.commitFailingDomains[domainID] != nil
-        if was != (failing != nil) {
-            extLog.info("repo.open: commits failing \(failing != nil) for \(domainID, privacy: .public)")
+        let current = Shared.uploadStates[domainID]
+        let state = failing?.uploadState
+        if state == nil, current?.kind == .slow { return }
+        if current?.kind.rawValue != state {
+            extLog.info("repo.open: upload state \(state ?? "ok", privacy: .public) for \(domainID, privacy: .public)")
         }
-        Shared.setCommitFailing(domainID, since: failing?.since, error: failing?.error ?? "")
+        Shared.setUploadState(domainID, state: state, since: failing?.since, error: failing?.error)
     }
 
     static func open(domain: NSFileProviderDomain) throws -> DomainSession {
@@ -445,6 +448,17 @@ final class DomainSession {
         let r: SnapshotResult = try KopiaFFI.call(
             op: "snapshot.create", handle: handle, via: transport, args: ["trigger": "manual"])
         return r.manifest.id
+    }
+
+    struct StopResult: Decodable { let dirty: Int }
+
+    /// prompts/191: the app's "Stop trying for now?": Go ends a running
+    /// commit and commits nothing on its own until a manual commit or the
+    /// network coming back. Returns the number of items left unsaved.
+    @discardableResult
+    func stopUploads() throws -> Int {
+        let r: StopResult = try KopiaFFI.call(op: "snapshot.stop", handle: handle, via: transport, args: [String: String]())
+        return r.dirty
     }
 
     struct WorkingSetAnchor: Decodable { let anchor: String }

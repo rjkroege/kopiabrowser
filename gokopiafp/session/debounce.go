@@ -30,9 +30,12 @@ package session
 // The network state (net.state, from the KopiaWriter's NWPathMonitor)
 // reaches run() too: offline, a fire doesn't try (doSnapshot); when the
 // network comes back, a stalled commit fires after networkSettle; on an
-// expensive network the quiet period and max latency are longer.
+// expensive network the quiet period and max latency are longer. While the
+// user has stopped uploads (snapshot.stop), doSnapshot tries nothing and
+// stopRetries disarms a pending retry.
 
 import (
+	"log"
 	"time"
 
 	"github.com/pkg/errors"
@@ -77,13 +80,14 @@ type fireOutcome struct {
 	// failed: the commit failed, so edits are left uncommitted.
 	failed bool
 	// retryIn > 0: try again after this long (backoff). 0 with failed
-	// means no automatic retry: the session gave up (until an edit, the
-	// network coming back, or a manual Snapshot Now) or the error has its
-	// own recovery.
+	// means no automatic retry: the error has its own recovery.
 	retryIn time.Duration
 	// offline: nothing was tried because the network is down; the edits
 	// wait for it.
 	offline bool
+	// stopped: the user stopped uploads; the edits wait for a manual
+	// commit or the network coming back.
+	stopped bool
 }
 
 // netUpdate is a network state change passed to run().
@@ -123,6 +127,7 @@ type debouncer struct {
 	closeCh    chan struct{}
 	fireDone   chan fireOutcome
 	netCh      chan netUpdate
+	stopCh     chan struct{}
 	done       chan struct{} // closed by run() right before it returns
 
 	// grantCh/releaseCh implement acquire/release (see package comment
@@ -162,6 +167,7 @@ func newDebouncerConfig(cfg debounceConfig, fire func(string) fireOutcome) *debo
 		closeCh:    make(chan struct{}),
 		fireDone:   make(chan fireOutcome),
 		netCh:      make(chan netUpdate),
+		stopCh:     make(chan struct{}),
 		done:       make(chan struct{}),
 		grantCh:    make(chan chan struct{}),
 		releaseCh:  make(chan fireOutcome),
@@ -206,6 +212,14 @@ func (d *debouncer) run() {
 
 		case n := <-d.netCh:
 			d.setNet(n)
+
+		case <-d.stopCh:
+			// The user stopped uploads: no retry; the network coming back
+			// tries again (stalled).
+			d.stalled = true
+			if d.timerTrigger == triggerRetry || d.timerTrigger == triggerNetwork {
+				d.stopTimer()
+			}
 
 		case <-timerC:
 			d.timerC = nil
@@ -277,10 +291,10 @@ func (d *debouncer) afterSlotFreed() {
 // afterOutcome follows up a commit attempt (prompts/191): it arms the
 // backoff retry a failure asked for, unless an edit arrived meanwhile, whose
 // own debounce then runs and restarts the sequence. Anything else (a
-// success, giving up, waiting for the network) cancels a pending retry.
-// Called only from run().
+// success, an error with its own recovery, waiting for the network, the
+// user's stop) cancels a pending retry. Called only from run().
 func (d *debouncer) afterOutcome(o fireOutcome) {
-	d.stalled = o.failed || o.offline
+	d.stalled = o.failed || o.offline || o.stopped
 
 	if d.closing || !d.firstDirty.IsZero() {
 		return // a new edit's debounce is armed: it wins
@@ -393,6 +407,20 @@ func (d *debouncer) setNetwork(online, slow bool) {
 	}
 }
 
+// stopRetries disarms a pending retry: the user stopped uploads
+// (snapshot.stop). It never blocks past the actor's exit. No-op on a nil
+// receiver.
+func (d *debouncer) stopRetries() {
+	if d == nil {
+		return
+	}
+
+	select {
+	case d.stopCh <- struct{}{}:
+	case <-d.done:
+	}
+}
+
 // flushAndClose stops the timer, waits for any in-flight snapshot, and takes a
 // final synchronous snapshot if mutations are still pending (design Q7
 // snapshot-on-shutdown). After this the debouncer ignores further schedules.
@@ -461,6 +489,15 @@ func (s *Session) doSnapshot(trigger string) fireOutcome {
 	// prompts/075 E2: no commit can succeed; don't retry on every flush.
 	if s.commitsBlocked() {
 		return fireOutcome{}
+	}
+
+	// prompts/191: the user stopped uploads. Nothing commits on its own,
+	// not even the shutdown flush; the edits stay on this Mac until a
+	// manual commit or the network coming back.
+	if s.uploadsStopped() {
+		log.Printf("[%s] snapshot (trigger %s) skipped: uploads are stopped; %d unsaved items stay on this Mac", tag, trigger, s.st.DirtyCount())
+
+		return fireOutcome{ran: true, stopped: true}
 	}
 
 	// prompts/191: no network, no try. The edits stay dirty and wait;
