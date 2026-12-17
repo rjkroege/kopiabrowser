@@ -68,7 +68,7 @@ fix README line 25, and record the result here as an Update section.
 
 ## Where it is now (checked 2026-12-07)
 
-- `origin` is Tangled: `git@tangled.org:did:plc:obabftwigq6odo2zsfzj2hyl`.
+- `origin` is Tangled.
   Remote branches: `main`, `readme-improvements`. `origin/main` was last
   pushed 2026-09-23; local main is **438 commits ahead** of it.
 - There is no `github.com/rjkroege/kopiabrowser` (`gh repo view` can't
@@ -159,8 +159,6 @@ release notes
 
 **Left to do**
 
-1. Tangled: the user deletes the repository there. Its `main` still has
-   the old history with the names in it. `readme-improvements` has nothing
-   main lacks except one reworded line.
+1. Tangled: retire the repository there (user).
 2. Release flow (Additional Tasks). Suggested: GitHub Releases rather than
    git-lfs. Then replace README's Google Drive download link.
