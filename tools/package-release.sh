@@ -13,7 +13,6 @@
 # DRY_RUN=1 prints the signing/notarization commands instead of running them.
 set -eu
 APP=$1; DMG=$2; SIGN=$3; NOTARIZE=$4; PROFILE=$5
-IDENTITY="Developer ID Application"
 DRY=${DRY_RUN:-0}
 
 run() { if [ "$DRY" = 1 ]; then echo "+ $*"; else "$@"; fi; }
@@ -34,6 +33,20 @@ if [ "$SIGN" = devid ] && [ "$NOTARIZE" = 1 ]; then
 	notarize "$zip"
 	run xcrun stapler staple "$APP"
 	rm -f "$zip"
+fi
+
+# The certificate that signed the app, by SHA-1. Its name isn't enough: a
+# keychain can hold two Developer ID certificates with the same name, and
+# codesign refuses to choose between them.
+app_identity() {
+	certs=$(mktemp -d)
+	codesign -d --extract-certificates="$certs/cert" "$APP" 2>/dev/null || true
+	[ ! -f "$certs/cert0" ] || openssl x509 -inform der -in "$certs/cert0" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g'
+	rm -f "$certs"/cert*; rmdir "$certs"
+}
+if [ "$SIGN" = devid ]; then
+	IDENTITY=$(app_identity)
+	[ -n "$IDENTITY" ] || { echo "package-release: can't read the certificate that signed $APP" >&2; exit 1; }
 fi
 
 stage=$(mktemp -d)
