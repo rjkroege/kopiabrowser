@@ -1,11 +1,11 @@
 ---
 id: 192
 title: "Move the repository's home to GitHub (github.com/rjkroege/kopiabrowser)"
-status: open
+status: in-progress
 priority: medium
 type: chore
 created: 2026-12-07
-updated: 2026-12-16
+updated: 2026-12-17
 tags: [repository, github, tangled, hosting, release]
 related: [055, 112]
 ---
@@ -133,3 +133,34 @@ fix README line 25, and record the result here as an Update section.
 - create a "release flow" tool that uses git-lfs to push the notarized version with
 release notes
 
+
+## Update 2026-12-17: moved to GitHub
+
+- `https://github.com/rjkroege/kopiabrowser` exists: public, a plain
+  repository, only `main` pushed. It is now `origin`.
+- **History rewritten before the push.** Names of people and some private
+  folder names were replaced in every commit from 2026-08-12 on
+  (`git filter-repo`, files and messages). Commit IDs from there on
+  changed; earlier ones, including kopia's, didn't. The graph, dates and
+  commit count are the same, so bisecting works.
+- **Old history:** the private archive
+  `~/tools/kopiabrowser-private.git`. It also holds the unmerged branches
+  and one stash. `rewrite-commit-map.txt` in it maps old IDs to new.
+  **Never push from it.** To reuse a branch from it, move the changes over
+  as a patch, so the old history doesn't come along.
+- Commit IDs quoted in the issue files were updated. Builds and `.dmg`
+  files made before today still carry old revisions: look them up in the
+  map.
+- gitleaks over the whole history: 30 hits, none a live secret (29 in
+  kopia contributors' commits, one false alarm in issue 127).
+- Checked: `make test` passes; the affected Go tests give the same results
+  at all six commits that changed the rewritten test files. Swift wasn't
+  rebuilt, because nothing under `app/` changed.
+
+**Left to do**
+
+1. Tangled: the user deletes the repository there. Its `main` still has
+   the old history with the names in it. `readme-improvements` has nothing
+   main lacks except one reworded line.
+2. Release flow (Additional Tasks). Suggested: GitHub Releases rather than
+   git-lfs. Then replace README's Google Drive download link.
