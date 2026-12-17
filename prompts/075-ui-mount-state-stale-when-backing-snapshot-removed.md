@@ -11,7 +11,7 @@ tags: [ui, domainconfig, rebase, pinned-manifest, staleness]
 
 ## Status (2026-11-09): done
 
-Merged to main as ae55d1de (2026-11-05). Closed with Remaining 3 (picker keeps
+Merged to main as 3d0429b4 (2026-11-05). Closed with Remaining 3 (picker keeps
 a deleted snapshot's row), 4 (deleted subpath not classified as gone) and 7
 (second mount of one source refused) still open; see "Remaining" and the VM
 check below. Filed as 142.
@@ -180,7 +180,7 @@ live domain is r/w? or a r/o mount?
     FileProvider registration. As the issue says, this is a separate gap and
     did not fix it.
   - 091 (done) and 092 (backlog; subpath fix, commit guard and Unmount UI
-    landed in `7f9c95b2`): the domain UI is now
+    landed in `1592c656`): the domain UI is now
     `SnapshotPickerView`, built from `repo.sources` plus `model.domains`. A
     live domain whose source has no snapshots left still gets a row, because
     it comes from `model.domains`, but nothing marks it as stale. **A pinned
@@ -278,7 +278,7 @@ kopia repo instead of the production repo. possibly this already exists.
       domain would then look up its source in the test repo. Do not run it.
     - In a Release build it does nothing: `RepositoryPolicy` refuses
       `filesystem`, so the save never happens. The live deploy is Release
-      (`dist/export`, rev `f876e222`).
+      (`dist/export`, rev `a99bc5c5`).
     - The test twin service `org.liqui.kopiabrowser.repository.test` exists
       but is selected only when `Shared.isRunningTests` (XCTest loaded). The
       extension (`DomainSession.swift:89`) and the app both resolve the
@@ -478,7 +478,7 @@ Cases (✅ as designed; ⚠️ found a problem):
   `TestMissingContentWithSourcePresentStaysRetryable`,
   `TestMissingContentWithFailedListingStaysRetryable`,
   `TestCommitMissingBlobRefreshesAndRetries`. **Re-checked live** on the
-  same domain (build 9461b8ca-dirty): an edit's debounce commit failed once
+  same domain (build 739a40a3-dirty): an edit's debounce commit failed once
   at 03:09:09, was logged as `commits blocked` with 2 unsaved items, the
   Swift side logged `COMMITS BLOCKED` and wrote the App Group key, and no
   commit was tried afterwards (the failure count stayed at 127). The picker
@@ -501,7 +501,7 @@ Cases (✅ as designed; ⚠️ found a problem):
   froze (no UI elements visible to Accessibility; `sample` showed the main
   thread blocked in the Go FFI) until the repo was readable again.
   `DomainModel` is `@MainActor`, and `listSources`/`listSnapshots` called the
-  FFI synchronously on it (since 747fab89); 075's re-list on every activation
+  FFI synchronously on it (since 90f140f9); 075's re-list on every activation
   made it hit far more often. **Fixed:** both are `nonisolated` (they run on
   the global executor). Re-checked: the window stays responsive and shows
   "Loading sources…" with the previous results. Against an unreadable

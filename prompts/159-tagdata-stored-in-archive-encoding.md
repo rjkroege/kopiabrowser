@@ -86,7 +86,7 @@ _(group D of prompts/164, 2026-11-10)_
   `ExtensionTests.testModifyItemStoresArchivedTagDataAsFinderXattr`
   (modifyItem with the archive → stored xattr and answered tagData are
   `["Red\n6"]`). `make vm-test-swift ARGS=--fixture` with only the tests
-  (7c9daa53): `ext: Executed 200 tests, with 1 test skipped and 11
+  (6e093588): `ext: Executed 200 tests, with 1 test skipped and 11
   failures`, all in the three archive tests (e.g. `stored tag xattr:
   YnBsaXN0MDDUAQIDBAUGBwpYJHZlcnNpb25ZJGFyY2hpdmVyVCR0bw==`, the archive).
   With the fix: `ext: Executed 200 tests, with 1 test skipped and 0

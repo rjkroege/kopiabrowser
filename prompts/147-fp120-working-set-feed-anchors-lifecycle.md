@@ -81,7 +81,7 @@ Do 120 sub-prompts E and L, re-framed by the writer move:
 ### Findings
 
 Worked 2026-11-09 on branch `worktree-agent-afb47c05d47e4e9d5` (from
-`120-fp-consistency` d250c64f). Commit hashes are on that branch.
+`120-fp-consistency` 32e5df17). Commit hashes are on that branch.
 
 Header text this rests on (macOS 27.2 SDK):
 - `NSFileProviderReplicatedExtension.h`, working set enumerator: "the system
@@ -104,7 +104,7 @@ Header text this rests on (macOS 27.2 SDK):
   sync anchor nil."
 
 **1. Loss windows: confirmed, one Go test each** (`session/feed_loss_test.go`,
-b62d687a). Each asserts the gap as it is today (marked ≠ delivered) and logs
+0e4a0a79). Each asserts the gap as it is today (marked ≠ delivered) and logs
 the lost IDs. A fix flips the assertion.
 
 | Window | Test | What is lost |
@@ -147,12 +147,12 @@ Notes on the windows:
   records, and the next push re-reports them. Self-healing; no test.
 
 **2. 121 item 3 (anchor goes backwards): confirmed and fixed.**
-- Go half (9e2391c5): `bumpChangeAnchor` queued `changeGen` for the async
+- Go half (be8f44c9): `bumpChangeAnchor` queued `changeGen` for the async
   drain and returned it, so a crash before the drain reopened at an older
   anchor. It now flushes first. `TestWorkingSetAnchorIsDurableBeforeItIsReturned`
   failed on every run before ("anchor 1 handed out, 0 after a crash") and
   passes after.
-- Swift half (44d03433): `currentSyncAnchor` no longer falls back to `"0"`.
+- Swift half (fe00e728): `currentSyncAnchor` no longer falls back to `"0"`.
   It answers the highest anchor this process handed out for the domain
   (`WorkingSetAnchorWatermark`, recorded on every `currentSyncAnchor` and
   `finishEnumeratingChanges`), else nil, and runs off the caller's thread
@@ -165,7 +165,7 @@ Notes on the windows:
   process never handed out an anchor (a fresh process on a broken domain).
 
 **3. 121 item 4 (container signals): resolved, signalling deleted**
-(70489009).
+(2c248dfc).
 - What made 044's live check pass: the working-set feed itself. 044's live
   log shows `workingSet.changes: +3 -0` before `signaling 3 touched
   container(s)`: the new file plus its two changed ancestors, each a
@@ -259,14 +259,14 @@ only needs the changes after the last *requested* anchor.
 stage 1 is good.
 
 **6. L (cold start): confirmed consistent for quiescent state**
-(`session/lifecycle_coldstart_test.go`, 445ca657; the batching test is in the same commit). `item.get` for root,
+(`session/lifecycle_coldstart_test.go`, b29c333f; the batching test is in the same commit). `item.get` for root,
 its children and a committed file, plus `workingset.anchor`, are identical
 across a Provider restart that adopts the writer session, a writer restart
 (fresh Manager), a r/o in-appex `invalidate` (repo.close) and a r/o in-appex
 crash. Anchor not behind in all four. The one exception is by design of the
 test: items dirty at the close are committed by the close-time flush (W1b).
 
-**VM run** (2026-11-09, guest macOS 27.2, build 445ca657 plus this doc
+**VM run** (2026-11-09, guest macOS 27.2, build b29c333f plus this doc
 edit, `make vm-health` healthy):
 - `make vm-test-swift ARGS=--fixture`: KopiaExtensionTests 174 tests, 0
   failures, 1 skipped (`SharedConstantsTests`, no source tree on the guest).

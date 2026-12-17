@@ -54,7 +54,7 @@ would drop domains nobody removed, still does. The append path is
 unchanged. Three new tests in `SharedConstantsTests`, and the call-site
 audit test now also matches `saveAfterRemoving(`.
 
-Gate (§10) on fix-133 (7f66883d): make test; vm-build, deploy, health;
+Gate (§10) on fix-133 (2845ceae): make test; vm-build, deploy, health;
 vm-test-swift: ext 217 tests and app 91, 0 failures; vm-e2e;
 vm-package-roundtrip; vm-fixture; vm-ui-smoke. All pass. Not deployed to
 the host; it ships with the next deploy.

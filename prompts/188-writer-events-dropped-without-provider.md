@@ -13,9 +13,9 @@ related: [183, 156, 075, 124, 160]
 ## Restart notes (2026-11-29)
 
 **State.** Nothing started on 188, and there is no branch. main is at
-e91101c0 (187 closed), not pushed. The host runs Release 7c5abc77 (build
+b7872c01 (187 closed), not pushed. The host runs Release 680d200d (build
 3742) with bins, debugexercise and vmimages mounted. The guest runs
-67294c69 (fix-187; same code as main), fixture fresh, healthy. Start with
+ff031416 (fix-187; same code as main), fixture fresh, healthy. Start with
 `git checkout -b fix-188 main`, then `make vm-deploy && make vm-health`.
 
 **Read first:** this whole file, including any Update sections at the
@@ -108,7 +108,7 @@ them.
 
 ## Seen (host, 2026-11-24, during the 183 live check)
 
-Two slices of `rjkroege@adaskin:/a` mounted r/w, host Release c1bbbbfa
+Two slices of `rjkroege@adaskin:/a` mounted r/w, host Release 2db2b9f9
 (build 3692). A commit ran in KopiaWriter right after fileproviderd had
 invalidated the Provider (`repo.detach`). The snapshot is in the
 repository (`/usr/local/bin/kopia snapshot list 'rjkroege@adaskin:/a'`),
@@ -206,7 +206,7 @@ When the Provider log is quiet about a commit, ask the repository:
 
 ## Update 2026-11-29: fixed (options 1 + 4, the user's choice)
 
-Branch fix-188, commit 1f67ff11.
+Branch fix-188, commit 6ffbcdc6.
 
 - **Go:** repo.open's answer, adopted (`Manager.adopt`) and fresh, carries
   `subpathMissing` (`metaSubpathMissingIn != ""`, not `metaBackingMissing`,
@@ -241,7 +241,7 @@ Both now reach the flags on the next open.
   and `testOpenClearsStaleBackingFlags188` (a real open clears stale
   flags).
 
-**Gate, on guest build 1f67ff11:** all passed.
+**Gate, on guest build 6ffbcdc6:** all passed.
 - `make test`
 - `vm-test-swift --fixture`: ext 227 tests, app 104, 0 failures
 - `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e` (accept and

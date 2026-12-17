@@ -149,10 +149,10 @@ domain creation) rather than assuming a "clean" domain reads 0.
 
 The floor causes recorded here before are fixed (updated 2026-11-12):
 - `.snapshots` permanent `itemNotFound` (~60 `⧗parentCreation`-blocked
-  entries): `.snapshots` removed by `prompts/054` (8c00479d).
+  entries): `.snapshots` removed by `prompts/054` (b6d154e7).
 - `<id>/.metadata_never_index` `update-item` itemNotFound, one per `.git`
-  directory: `opItemModify` now answers the sentinel (085, eb79ba28; loop
-  fix 119, e14ac0a9); sentinel only under a live `.git` (164 decision 20).
+  directory: `opItemModify` now answers the sentinel (085, 9fd042e5; loop
+  fix 119, 02994556); sentinel only under a live `.git` (164 decision 20).
   See `prompts/058`.
 So a lasting `🛑` entry on either of those is a regression, not the floor.
 

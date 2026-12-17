@@ -12,8 +12,8 @@ related: [138, 139, 074, 156, 188]
 
 ## Restart notes (2026-11-29)
 
-**State.** Nothing started, no branch. main is at 965d8fb1 (188 merged),
-not pushed. The host runs Release 7c5abc77 (build 3742). That build doesn't
+**State.** Nothing started, no branch. main is at 2be36366 (188 merged),
+not pushed. The host runs Release 680d200d (build 3742). That build doesn't
 have 188, so the Go log is off and the writer logs no events. On
 2026-11-29 the host's writer was stopped with SIGTERM. It exited in under
 1 s and launchd restarted it as PID 46522.
@@ -235,7 +235,7 @@ short:
 
 - 2026-12-08, agent on branch `fix-190` (worktree
   `.claude/worktrees/agent-a141712b89651b9ce`), branched from main
-  f378300f. Open questions: no answer in the file beyond "yes", so the
+  4ca76f74. Open questions: no answer in the file beyond "yes", so the
   defaults hold (A does not cover the app's temp files; no option 4).
 - **A done** (commit "190 A: …"): `WriterClient.stagingEntry(of:)` +
   `sweepStaging(skip:)` (WriterClient.swift); writer `InFlight` set fed
@@ -281,9 +281,9 @@ short:
   except session, which hit the default 10 min timeout (running
   TestOpSnapshotListAndLatest, not a hang); `go test -race -timeout 40m
   ./session/` ok in 1242 s. Next: VM, when the orchestrator grants it.
-- 2026-12-08 VM run (fa794b15, rebase onto main f378300f was a no-op).
+- 2026-12-08 VM run (ed44934e, rebase onto main 4ca76f74 was a no-op).
   vm-health before: unhealthy only because the guest's /tmp test repo was
-  gone (post-reboot); vm-fixture fixed it, then healthy on fa794b15.
+  gone (post-reboot); vm-fixture fixed it, then healthy on ed44934e.
   No Swift compile errors (no new warnings in changed code).
   §10: vm-test-swift --fixture PASS (ext 230 tests, 1 skipped, 0 failures;
   app 104, 0 failures; the 3 new tests passed), vm-ui-smoke PASS,
@@ -309,7 +309,7 @@ short:
   the setting on the first try; it must be passed to vm-deploy too
   (comment added in tools/vm/build.sh).
 
-## Update 2026-12-10: verified on the host (Release build 3789, main 10484773) — done
+## Update 2026-12-10: verified on the host (Release build 3789, main 672b0cfe) — done
 
 Watched the writer and extension logs plus KopiaWriter's CPU, network,
 `writer-outgoing` and `lsof +L1` every few seconds, on the

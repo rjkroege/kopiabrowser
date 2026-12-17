@@ -11,7 +11,7 @@ tags: [fileprovider, consistency, invariants, enumeration, working-set, sync-anc
 
 ## Restart notes (2026-11-09)
 
-**Branch:** `120-fp-consistency`, cut from main at 296f3389 (145 merged,
+**Branch:** `120-fp-consistency`, cut from main at 75edaeea (145 merged,
 not pushed). Nothing on it yet but these notes.
 
 **State:** not started. Nothing of the Task below has been done. "Findings"
@@ -69,7 +69,7 @@ exists. Between 11-03 and now the issue only had doc edits.
 Commit or push only when asked. Never `find`/`ls` on a mount. Never open
 fileproviderd's database files directly; use `fpdb.Clone`.
 
-## Drift check (2026-11-09, HEAD a621272a)
+## Drift check (2026-11-09, HEAD 4ef2220b)
 
 The inventory below was re-checked against the code. Rows that changed are
 marked **(drift 11-09)** in place. Summary:
@@ -91,7 +91,7 @@ marked **(drift 11-09)** in place. Summary:
   (`main.swift`:68-79). On reopen the appex only signals the working set
   when `capsResync` is set (`Extension.swift`:301), so the clean transition
   can wait until fileproviderd asks on its own.
-- **Fixed since 11-03:** 121 item 6 (version churn, fixed by 050 `76ad85de`:
+- **Fixed since 11-03:** 121 item 6 (version churn, fixed by 050 `d3c8685c`:
   `rec.CommittedContentVersion()`, `ops.go`:148-153); item 9 (r/o mutations,
   fixed by 135); size-0 partial fetch (fixed by 136).
 - **Can't happen:** 121 item 7. A record only goes dirty through reconcile,
@@ -196,7 +196,7 @@ Specific cross-references:
 `NSFileProviderDomain.h`, `NSFileProviderModifyItemOptions.h`. Quote the
 header, not memory, when a sub-prompt depends on a contract detail.
 
-**Code surveyed** (2026-11-03, `main` at eb054638):
+**Code surveyed** (2026-11-03, `main` at 045389ce):
 `app/KopiaExtension/Extension.swift`, `Enumerator.swift`, `Item.swift`,
 `DomainSession.swift`, `KopiaFFI.swift` (`FFIItem`), `app/Provider/Info.plist`,
 `gokopiafp/session/ops.go` (`opItemGet`, `opDirEnumerate`, `itemFromRecord`,
@@ -887,7 +887,7 @@ entitlement is available to this team (L3UL39T9CD).
 _(one line per confirmed or refuted candidate, with a link to its issue or test)_
 
 - 121 item 6 / candidate 4 (contentVersion churn on commit): **fixed** by
-  050 (`76ad85de`, `commit_refetch_test.go`). Limits: only bytes this
+  050 (`d3c8685c`, `commit_refetch_test.go`). Limits: only bytes this
   session uploaded, only while the Base ObjectID is unchanged.
 - 121 item 7 (dirty symlink with Base, no target): **refuted**. Unreachable
   state: only `UpdateContent` dirties a Based record and it rejects non-files
@@ -900,11 +900,11 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
 - `FP_snapshot` dir-version staleness and `.DS_Store` missing `FS_snapshot`
   row (145 fpstate): open, owned by [[149-fp120-fetch-fidelity]] /
   [[147-fp120-working-set-feed-anchors-lifecycle]].
-- **146 merged (50c316de), sub-prompt A:**
-  - 121 item 8 (UnderGit): **confirmed and fixed** (b2083d92,
+- **146 merged (af4d6d03), sub-prompt A:**
+  - 121 item 8 (UnderGit): **confirmed and fixed** (0ac66f0a,
     `TestConsistencyRecordStatesEnumerateMatchesItemGet`).
   - 121 item 12 (`makeItem` r/o fallback): **confirmed and fixed**
-    (fca0588b, `testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`,
+    (5bb70a4e, `testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`,
     red then green on the VM).
   - I1 holds for all three builders (`session/consistency_test.go`; Swift
     `testEnumeratedItemsMatchItemForOnFreshAndReopenedStore`).
@@ -913,9 +913,9 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
     [[152-item-get-on-closing-session-answers-not-found]]. The sentinel
     answers for any parent (decision D1, open).
   - Symlink target read failure answers with no target (decision D2, open).
-- **148 merged (eb901be8), sub-prompts H/I/J:**
+- **148 merged (37ce0af4), sub-prompts H/I/J:**
   - 121 item 1 / candidate 1 (unknown-item delete): **confirmed and fixed**
-    (4998f974, `store.ErrUnknownItem` → success "duplicate";
+    (04588f89, `store.ErrUnknownItem` → success "duplicate";
     `TestDeleteUnknownItemReportsSuccess`, Swift
     `testDeleteUnknownItemReportsSuccess`).
   - 121 item 10 (recursive delete): **confirmed and fixed**. The header
@@ -933,8 +933,8 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
     `.mayAlreadyExist` matching, `.deletionConflicted` (new ID),
     baseVersion (LWW for modify; maybe `.deletionRejected` for stale
     deletes).
-- **150 merged (9e1b506b), sub-prompts B/C/D/K:**
-  - B3: **confirmed and fixed** (d7f06648). `dir.enumerate` of a document,
+- **150 merged (0f7b298f), sub-prompts B/C/D/K:**
+  - B3: **confirmed and fixed** (10af524a). `dir.enumerate` of a document,
     package or package-inner directory lists nothing; before, a file was
     invalid-request → `.serverUnreachable`, and a package listed its
     descendants (I2).
@@ -952,7 +952,7 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
   - K: all four actions consistent store-side (`session/actions_test.go`).
   - Decision, low: the trash enumerator vs the header's
     `NSFeatureUnsupportedError`.
-- **147 merged (cf242dcd), sub-prompts E/L:**
+- **147 merged (335a6a01), sub-prompts E/L:**
   - 121 item 3 (anchor fallback "0"): **confirmed and fixed**. The anchor is
     flushed before it is returned (`TestWorkingSetAnchorIsDurableBeforeItIsReturned`,
     red 3/3 before); Swift answers the highest anchor handed out, else nil.
@@ -1010,7 +1010,7 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
   - Everything else agreed on every leg. `dump`: no stream reset, 0
     errors.
   - **Host debugexercise run (2026-11-10, user's go-ahead, Release
-    000f948e):** `fp120-20261110-170923`, output in
+    2f7df14a):** `fp120-20261110-170923`, output in
     `build/fp120/fp120-20261110-170923/`. fpaudit: **316 agree, 7
     known-limit, 7 MISMATCH**, the same as the guest dry run and with the
     same causes: swapA/swapB size, pending and error (158; i54 throttled
@@ -1031,7 +1031,7 @@ _(one line per confirmed or refuted candidate, with a link to its issue or test)
       `faacc5af36b63e17a67064de029bb093`, `1d5f723bc7eb8627f12f9ecd1ac3114d`,
       `bb6a50d72bf85c3f7cce007030cb1edb`, `af746d6b842920f856fa5f460a06733c`
       (a debounced commit), `1dbf85afdba117d1247ded07e2624348`.
-- **§10 gate on the merged branch (673f28b4 build, 2026-11-09):**
+- **§10 gate on the merged branch (2e0fa74b build, 2026-11-09):**
   `make test` PASS; vm-deploy and vm-health healthy; `vm-test-swift
   ARGS=--fixture` PASS (ext 190 tests with 1 skipped and 0 failures, app 91
   with 0 failures); `vm-package-roundtrip` PASS; `vm-e2e` PASS (accept,

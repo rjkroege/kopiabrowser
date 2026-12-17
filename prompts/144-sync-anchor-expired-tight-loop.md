@@ -56,12 +56,12 @@ been fileproviderd's own anchor reset rather than ours.
 
 ## Update 2026-11-12
 
-- Task 3 half done: fpstate flags the FP_item_jobs type 5 / bit 21 rows (65fc5145, `fpdb/backlog.go` `anchorExpiredCondition`, `AnchorExpired`); no enumerateChanges-rate detector yet.
-- Task 1 partly done: the "don't answer .syncAnchorExpired without a backoff" comment is at `DirectoryEnumerator.enumerateChanges` (7baaac4e), not yet at `WorkingSetEnumerator.enumerateChanges` or `Extension.mapError`. 147/150/160/162 all say never to answer it.
+- Task 3 half done: fpstate flags the FP_item_jobs type 5 / bit 21 rows (44c072e4, `fpdb/backlog.go` `anchorExpiredCondition`, `AnchorExpired`); no enumerateChanges-rate detector yet.
+- Task 1 partly done: the "don't answer .syncAnchorExpired without a backoff" comment is at `DirectoryEnumerator.enumerateChanges` (315fda3f), not yet at `WorkingSetEnumerator.enumerateChanges` or `Extension.mapError`. 147/150/160/162 all say never to answer it.
 - Guest re-run 2026-11-11 (runbook.md, 164 decision 18): ~2,700 empty `workingSet.enumerateItems` answers in 50 s under `anchorExpiredUntil`; all 24 items survived and fpstate was clean. The loop is still there but caused no damage. Task 2 is still open.
 
 ## Done 2026-11-15
 
-- Task 1 done. The "never answer `.syncAnchorExpired` without a backoff" comment is now in all three places: `DirectoryEnumerator.enumerateChanges` (7baaac4e), `WorkingSetEnumerator.enumerateChanges` (next to the Debug fault, the only `syncAnchorExpired` in our code), and `Extension.mapError`. Comments only, so this merged without the VM gate (same rule as 134).
+- Task 1 done. The "never answer `.syncAnchorExpired` without a backoff" comment is now in all three places: `DirectoryEnumerator.enumerateChanges` (315fda3f), `WorkingSetEnumerator.enumerateChanges` (next to the Debug fault, the only `syncAnchorExpired` in our code), and `Extension.mapError`. Comments only, so this merged without the VM gate (same rule as 134).
 - Task 2 declined: the rate-limited answer. No code path returns `syncAnchorExpired`, and the 2026-11-11 guest re-run showed the loop does no damage. If a future path needs an anchor Go can't serve, take up task 2 then. It needs the Verify section above on the guest, plus the full runbook §10 gate.
-- Task 3b declined: the `enumerateChanges`-rate detector. fpstate already flags the FP_item_jobs type 5 / bit 21 signature (65fc5145), which is enough to spot the loop.
+- Task 3b declined: the `enumerateChanges`-rate detector. fpstate already flags the FP_item_jobs type 5 / bit 21 signature (44c072e4), which is enough to spot the loop.

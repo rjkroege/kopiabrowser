@@ -75,8 +75,8 @@ afterwards, from the numbers, and goes in a separate issue.
 ## Findings
 
 Group H of [[164-fp120-decisions-and-followup-fixes]] (decision 4), branch
-`worktree-agent-a0ad7a0c55f003dd3` from main 54573725, commits 1b444c8f, 96511241,
-82746d22 and 9b274156.
+`worktree-agent-a0ad7a0c55f003dd3` from main a6fce596, commits eaad8218, 3fdea79d,
+25b3efa7 and 3d2c84c7.
 
 **Detectors (Task 1).**
 - W2: Swift passes the `from` anchor to `workingset.changes`. The header
@@ -120,12 +120,12 @@ After the fix, all of these pass:
 
 The full `make test` timed out at 10 min in `session` under host load, with
 no FAIL lines. Swift (`make vm-test-swift ARGS=--fixture`, build
-82746d22): ext 206 tests, 1 skipped, 0 failures; app 91, 0 failures. The new
+25b3efa7): ext 206 tests, 1 skipped, 0 failures; app 91, 0 failures. The new
 tests `testFeedLogLineFormats` and
 `testWorkingSetChangesReportsGapOnReAskFromOldAnchor` pass.
 
 **Guest check (Task 3): done, 2026-11-10, guest macOS 27.2, build
-9b274156 (`make vm-health` healthy).** `make vm-feedloss-check` (quiet, w2,
+3d2c84c7 (`make vm-health` healthy).** `make vm-feedloss-check` (quiet, w2,
 w3) passed. feedloss over the run:
 
 ```
@@ -155,7 +155,7 @@ other: 0 gap(s) ahead, 1 enumerateChanges failure(s), 2 forced fault exit(s)
   rebase.
 - `-golog` counts cover the whole log file, not the window, so they include
   earlier runs.
-- **vm-e2e** (accept, write-accept) on 9b274156: PASS. feedloss over its
+- **vm-e2e** (accept, write-accept) on 3d2c84c7: PASS. feedloss over its
   window: 0 W2, 0 W3, 0 unfinished, 2 replies (1 rebase). No false hit.
   `make vm-fixture` afterwards; healthy.
 - 161's known W3 (one reply over 20,000 IDs crashing the Provider) should
@@ -219,7 +219,7 @@ go-ahead.**
 - None.
 
 **Host deploy for the host day (2026-11-11 07:55 local).**
-- **Build:** main c28b6ef0 as Release (`make release`), Developer ID,
+- **Build:** main c707c79f as Release (`make release`), Developer ID,
   notarized and stapled; `spctl` says accepted. This includes 166 and 169.
 - **dmg:** signing failed again on the duplicate Developer ID
   certificates. The app itself is fine.
@@ -250,7 +250,7 @@ heavier-use period before deciding.
 
 **Data so far (host, Release, no rebases):**
 - 2026-11-11 08:00–16:31: W2 0 of 47 non-empty replies (430 IDs).
-- 2026-11-15 05:47–07:23 (887b5a25): W2 0 of 20 non-empty replies (2,350 IDs). 20 finished, 0 unfinished, 0 gaps, 0 crash losses.
+- 2026-11-15 05:47–07:23 (3e1d7c6b): W2 0 of 20 non-empty replies (2,350 IDs). 20 finished, 0 unfinished, 0 gaps, 0 crash losses.
 - W3: no host data, because nothing has rebased.
 
 **Decision (user, 2026-11-15):** W2 is adequately measured for now: 0 hits in every sample. 162 stays open for W3. The user will report when a period of heavy rebase activity happens (another client committing to a mounted source). We then run the analysis below straight away, before the log rotates.

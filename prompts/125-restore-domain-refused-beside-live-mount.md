@@ -44,7 +44,7 @@ against the r/w one while something works in it.
 window lists KopiaTest (r/w on), LiveRO (read-only), DocsRO (subpath,
 read-only). No edits made, so the fixture is intact.
 
-**Earlier live run (`103ec63f9de6-dirty`):** beside
+**Earlier live run (`c9ed31d6037d-dirty`):** beside
 the r/w full-source `KopiaTest`, all of these registered and mounted: two
 pinned (different manifests), a live r/o full-source, a live r/o `docs`.
 A r/w `docs` subpath was still refused (not added). After editing
@@ -102,7 +102,7 @@ and the whole source overlaps everything. It ignores `pinnedManifestID`
 and `readOnly`. So any second domain of a source is refused unless both
 are non-overlapping subpaths.
 
-Since `7f9c95b2` (2026-09-19, landing 091 subpath mounts).
+Since `1592c656` (2026-09-19, landing 091 subpath mounts).
 
 ## Why the rule shouldn't apply
 

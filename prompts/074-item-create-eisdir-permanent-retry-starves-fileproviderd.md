@@ -15,7 +15,7 @@ tags: [fileprovider, storm, item-create, eisdir, wharf, reconciliation, package]
 materializing a package is "fetch whole directory", and package support
 should reuse the existing read/write paths instead of repeating them. They
 did not. package.go had its own copy of dir.enumerate's base-child
-registration and of item.create's per-type create. Commit c683ea4f moves
+registration and of item.create's per-type create. Commit 7f9d1859 moves
 both into `ops.go` (`registerBaseChildren`, `createEntry`), used by
 dir.enumerate, item.create and the package code alike. package.go now holds
 only what is package specific: the recursion, all-or-nothing create,
@@ -45,22 +45,22 @@ everything else.
   - The vendored kopia restores mode, mtime and symlinks. xattrs, flags and
     birth time come with the fork, once 112 is rebased onto this branch.
     Only the private package-mark xattr filter is left in 113.
-  - Redeployed: `make release` from febae577, notarized and stapled in
+  - Redeployed: `make release` from c3f26518, notarized and stapled in
     `dist/export`. The `.dmg` signing failed again on the duplicate
     Developer ID identity. pluginkit chose the ArchiveIntermediates copy
     this time. It was unregistered, and `dist/export` is the only registered
     copy. `make test-swift`: only the known 114 failure. Go tests and
     `-race` on `.` and `./session/` pass.
-- Tests on c683ea4f: `go test -count=1 ./...` passes, and so does
+- Tests on 7f9d1859: `go test -count=1 ./...` passes, and so does
   `go test -race -count=1 ./session/` after `tools/rmrepo.sh &&
   tools/mkrepo.sh`. Without that rebuild it fails
   `TestPollDetectsManifestChanges` (5 manifests, want 3), because the Swift
   tests add snapshots to the shared fixture. `make test-swift`: one
   failure, `EnumeratorTests.testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`
   (`workingSet.changes: +0 -0` for 10 new directories). It fails the same
-  way on `main` (13b8354c) and on c9fe55d7, so it is not caused by 074. It
+  way on `main` (fcbd615c) and on 687d418d, so it is not caused by 074. It
   needs its own issue.
-- Built with `make release` from c683ea4f (with this doc edit
+- Built with `make release` from 7f9d1859 (with this doc edit
   uncommitted, hence `-dirty`). The app in `dist/export` is notarized and
   stapled. Only the `.dmg` signing failed, on the duplicate Developer ID
   identity. pluginkit chose `dist/KopiaBrowser.xcarchive/.../Provider.appex`
@@ -76,7 +76,7 @@ everything else.
    `DomainSessionTests` in 7.7 s;
 4. the root cause was Swift misclassifying the item, not a mistyped record.
 
-Merged to main 2026-10-30 (b209b02c) and verified live (below). Follow-ups
+Merged to main 2026-10-30 (10c19745) and verified live (below). Follow-ups
 live elsewhere:
 - package marks surviving a remount: prompts/110, done by 112;
 - EvictHierarchy skipping packages, the `.git/objects` eviction gap and the
@@ -84,7 +84,7 @@ live elsewhere:
 - the old test folders in `_drafts` on `making`: the user's cleanup (keep
   any `* 2.nib` until checked).
 
-**Live check, 2026-10-30, release febae577 (= main b209b02c), domain `making`.**
+**Live check, 2026-10-30, release c3f26518 (= main 10c19745), domain `making`.**
 The user cloned supragenius-hybrid into `_drafts/supragenius-hybrid-74c`
 and made a reference clone in `/tmp/supragenius-hybrid-74c`.
 - Creates: all three `.nib`s arrived as `pkg` and were created ✅, with no
@@ -118,9 +118,9 @@ and made a reference clone in `/tmp/supragenius-hybrid-74c`.
   `log stream` / `log show` need `--info` to see it.
 
 **Where 074 stands (2026-10-28).**
-- Deployed and live-tested 2026-10-15, release `b4dc84d2` from
-  `dist/export`. This branch holds 03cd53a8 (packages stored whole),
-  64e62ff5 (packages evictable through `.downloadLazily`) and b4dc84d2
+- Deployed and live-tested 2026-10-15, release `b5e1c0e8` from
+  `dist/export`. This branch holds b0487e47 (packages stored whole),
+  3676e534 (packages evictable through `.downloadLazily`) and b5e1c0e8
   (issue 109). A clone into `_drafts/supragenius-hybrid-74b` had 84
   creates ✅. The 3 `.nib`s were stored whole (packageType set, 9 files at
   the right sizes, in a snapshot), with no itemKindMismatch and no
@@ -132,7 +132,7 @@ and made a reference clone in `/tmp/supragenius-hybrid-74c`.
   `gokopiafp/session/package_test.go`.
 - **Still open:**
   1. `package.materialize` has never run live. The first eviction was a
-     no-op (packages were `.inherited`, fixed in 64e62ff5). Then an unmount
+     no-op (packages were `.inherited`, fixed in 3676e534). Then an unmount
      and remount made a new domain whose store had no package marks
      (prompts/110), so the `.nib`s came back as plain directories.
   2. Criterion 3: nobody has timed a fresh domain registration as a

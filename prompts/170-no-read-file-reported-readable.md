@@ -33,7 +33,7 @@ these is in design.md Q5 "Limits".
 
 ## Done 2026-11-16
 
-**Task 1, guest (macOS 27.2, branch build 61b4eb92, KopiaTest fixture).** Test file `t170.txt`:
+**Task 1, guest (macOS 27.2, branch build 3a5e0e07, KopiaTest fixture).** Test file `t170.txt`:
 - After `chmod 200` and a commit, the item is answered without `.userReadable`.
 - Evict (`evictUbiquitousItem` via JXA) → `compressed,dataless`.
 - `cat` → "Permission denied", which is right for a write-only file. The file stays dataless.

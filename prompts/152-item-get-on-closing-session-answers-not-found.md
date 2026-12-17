@@ -64,7 +64,7 @@ A request that is already running when its session closes must never answer
 ## Findings
 
 Worked 2026-11-10 (group E of [[164-fp120-decisions-and-followup-fixes]]),
-branch `worktree-agent-aa7d09e1328f68177` from main 2862742f (after group A).
+branch `worktree-agent-aa7d09e1328f68177` from main a177d75a (after group A).
 Done as proposed.
 
 **What changed.**
@@ -119,7 +119,7 @@ Done as proposed.
 answered OK on a store closed mid-request.) After: all PASS; `make test`
 PASS (session 308 s); `go test -race ./session/ ./store/` PASS (session 917 s, no race reports).
 
-**Guest (build b4e9b2c4 = this branch):** `vm-test-swift ARGS=--fixture`
+**Guest (build bbed65f7 = this branch):** `vm-test-swift ARGS=--fixture`
 ext 192 tests, 1 skipped, 0 failures; app 91, 0 failures. `vm-e2e` PASS
 (accept, write-accept). `actionaudit` on the writer log over a fresh
 create/modify/rename/delete window (15:54:41–15:55:25 PST, manifest
@@ -149,10 +149,10 @@ flight at the close instant; the Go tests cover it).
 
 ## Update 2026-11-12
 
-- Unchanged in code since the merge (d40759fd). No later commit touches `inflight`/`lookupLive`/`ErrClosed`. It is in the host Release c28b6ef0, deployed 2026-11-11 (dd4e66ec), so a host check is now possible.
+- Unchanged in code since the merge (67fafc3e). No later commit touches `inflight`/`lookupLive`/`ErrClosed`. It is in the host Release c707c79f, deployed 2026-11-11 (89cb1086), so a host check is now possible.
 - Live check left (user): after normal use plus one domain unmount or remove on the host, grep the writer log for `answering op-failed, not not-found` / `still has requests running`, and confirm no local copy vanished. Then mark it done.
 
-## Live check 2026-11-15 (host, Release 887b5a25): done
+## Live check 2026-11-15 (host, Release 3e1d7c6b): done
 
 The user did some ops and then unmounted debugexercise (06:47:04). Unified log, 05:40–06:50:
 

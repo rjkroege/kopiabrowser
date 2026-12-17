@@ -10,7 +10,7 @@ tags: [package, writer, snapshot, data-integrity]
 related: [181, 182, 139, 074]
 ---
 
-## Seen live (host, 2026-11-27, Release 1d18df45)
+## Seen live (host, 2026-11-27, Release fc8237e7)
 
 The user started `virtual-machines/Debian 11 (Xfce).utm` from the r/w
 "software" domain. fileproviderd sent `modifyItem i18 fields=1
@@ -22,7 +22,7 @@ every attempt failed after ~15 ms:
 
 (181 part 1's clone path tried to strip the quarantine xattr off a cloned
 member; the sandboxed writer may not. Fixed separately on
-`fix-181-quarantine`, 2e5233a2: the strip is best-effort.)
+`fix-181-quarantine`, 0c1e2b2f: the strip is best-effort.)
 
 Two metadata-only modifies of the same package (`fields=8` last-used
 date, `fields=128` mtime) had succeeded just before and scheduled the
@@ -77,7 +77,7 @@ commit, and check the snapshot has every member at the right size.
 Snapshots before 4b6e8cd6 still have the bundle as of its previous
 commit.
 
-## Update 2026-11-27: fix (branch fix-189, 85065c76)
+## Update 2026-11-27: fix (branch fix-189, ef15043c)
 
 Both options were needed, because a snapshot could also catch a replace
 that *succeeds*. The overlay lists each directory's children lazily while
@@ -108,7 +108,7 @@ Mutation checks: without the RLock the second test's snapshot recorded
 the staging directory inside the package; with the old clear-first order
 the first test's failed import left the package empty.
 
-## Update 2026-11-28: gate and actionaudit pass on 95176a37
+## Update 2026-11-28: gate and actionaudit pass on 356f0e14
 
 §10 gate PASS: `go test -race -timeout 30m ./session/ ./store/` (about
 12 min, over Go's 10-minute default timeout), `make test`,
@@ -128,7 +128,7 @@ by the replace (second upload): the usual diff blind spots. Snapshot
 
 ## Closed 2026-11-28
 
-Merged into main as 27b48d0d and deployed in host Release ffec32b4 (build
+Merged into main as 1cb5f2a5 and deployed in host Release c3f9a4a6 (build
 3726) with 181 part 2. On the host's Debian run on 3726 both package
 modifies succeeded, and no snapshot ran while the package was held. Closed with
 181.

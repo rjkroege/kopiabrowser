@@ -89,7 +89,7 @@ Answer two separate questions, which 149's G2 proposal ran together:
 
 ### Findings
 
-Branch `worktree-agent-a84469511ada28a9a` (from main 47db0afc), 2026-11-10.
+Branch `worktree-agent-a84469511ada28a9a` (from main 4db25ece), 2026-11-10.
 Work group I of prompts/164: decisions 9, 10, 11 and 15.
 
 #### Question 1: what `.strictVersioning` means for us
@@ -129,8 +129,8 @@ handling. The user decided to honour the flag (164 decision 9).
   is `[0, size)`, including `[0,0)` for an empty file. The header says
   the flag "is ignored if the provided range doesn't cover the entire
   file".
-- Tests (`ExtensionTests.swift`, commit ce44af15, written before the fix
-  in 0ac67752):
+- Tests (`ExtensionTests.swift`, commit 824ea932, written before the fix
+  in 2d9af11b):
   `testFetchPartialContentsStrictVersioningRefusesAnotherVersion`,
   `testFetchContentsServesTheCurrentVersionWhateverWasRequested`,
   `testFetchPartialContentsKnownSparseRangesOnlyForTheWholeFile`.
@@ -238,7 +238,7 @@ protocol without the underscore.
 
 Guest goldenmac, macOS 27.2, 2026-11-10.
 
-- **Red, on ce44af15 (tests only):** ext had 203 tests, 1 skipped, 7
+- **Red, on 824ea932 (tests only):** ext had 203 tests, 1 skipped, 7
   failures, all in the two new tests:
   - `testFetchPartialContentsStrictVersioningRefusesAnotherVersion`:
     `stale strict fetch: nil` (no error; the url and item were served),
@@ -249,7 +249,7 @@ Guest goldenmac, macOS 27.2, 2026-11-10.
 
   The decision-10 pin test passed, as expected: the behaviour was
   already right. app had 91 tests, 0 failures.
-- **Green, on bdf91e61 (fix):** `vm-deploy` deployed bdf91e613ad2;
+- **Green, on 32c659f9 (fix):** `vm-deploy` deployed 32c659f9f32a;
   `vm-health` was healthy. In `vm-test-swift ARGS=--fixture`, ext had 203
   tests, 1 skipped, 0 failures; app had 91 tests, 0 failures. `vm-fixture`
   ran after.

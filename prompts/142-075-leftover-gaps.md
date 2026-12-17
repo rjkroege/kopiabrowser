@@ -12,7 +12,7 @@ related: [075, 091, 054, 097]
 
 ## Context
 
-075 (merged ae55d1de, closed 2026-11-09) detects domains whose kopia
+075 (merged 3d0429b4, closed 2026-11-09) detects domains whose kopia
 content is gone and shows them in the picker's Unavailable section
 (`app/KopiaBrowser/BackingCheck.swift`, `CodeBackingGone` in
 `gokopiafp/session/session.go`). Its "Remaining" list and VM check
@@ -82,7 +82,7 @@ and a commit is scheduled for the held edits. Swift: the extension keeps
 snapshot"; Remove runs the Loss Check for a r/w one).
 
 **Part 3, two mounts of one source.** The overlap rule already exempted
-pinned and r/o domains (125, 355ba778; `testCanMountTwoPinnedOfOneSource`).
+pinned and r/o domains (125, 1186942d; `testCanMountTwoPinnedOfOneSource`).
 The live check found what still blocked it: fileproviderd refuses a domain
 whose display name is already in use, and the picker names a pin by its
 snapshot's time to the minute. `addDomain` now suffixes a taken name
@@ -107,7 +107,7 @@ Swift: `testSubpathRemoved`, `testAddTwoPinsWithTheSameNameRegistersBoth`,
   after it, `KopiaBrowser-Pin142` and `KopiaBrowser-Pin142-2` both mount and
   each serves its own snapshot.
 
-Gate (§10) on fix-142 (7ece75b2): make test; vm-build, deploy, health;
+Gate (§10) on fix-142 (586557f9): make test; vm-build, deploy, health;
 vm-test-swift: ext 221 and app 94, 0 failures; vm-e2e;
 vm-package-roundtrip; vm-fixture; vm-ui-smoke. All pass. Not deployed to
 the host. Closed 2026-11-13.

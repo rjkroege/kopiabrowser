@@ -389,7 +389,7 @@ the dependence on `kb.parent`, which declutter doesn't set.
 ## Update 2026-12-07: stages 1 and 2 implemented (branch fix-126)
 
 Commits on `fix-126` (worktree `~/tools/kopiabrowser-126`), not merged:
-`60adb95a` stage 1, `46da5427` stage 2, plus the design, the live check
+`6f3845e0` stage 1, `95bbd712` stage 2, plus the design, the live check
 script and actionaudit commits around them.
 
 **Stage 1.** `rebaseBeforeCommit` (`gokopiafp/commitrebase.go`) runs
@@ -417,7 +417,7 @@ then lacks the other client's changes). Changed on purpose:
 `TestSubpathSiblingCommitIsNotConflict`, the fixtures' external clients
 (`restoreTop`), and the 143 test (folder dates).
 
-**Gate (on the branch's build, guest revision ff1915b1):** `make test`
+**Gate (on the branch's build, guest revision bcfa1b5c):** `make test`
 (all Go packages) pass; `go test -race` of gokopiafp, store and session pass on stage 2;
 `vm-test-swift ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`,
 `vm-e2e` (accept, write-accept) pass; `vm-merge126` (two-writer,
@@ -439,7 +439,7 @@ tombstones) is not started.
 
 ## Update 2026-12-07: stage 3 (branch fix-126-s3)
 
-Stages 1-2 merged to main as `dc92295a` (not pushed).
+Stages 1-2 merged to main as `bde64cee` (not pushed).
 
 **The poll rebase already uses the same rules.** Stage 1 put decisions 1-4
 into `Rebase`, which both the poll (`session.rebaseToLatest`) and the
@@ -447,7 +447,7 @@ commit (`RebaseOntoLatest`, newly exported) call. `merge3` is the same
 rules over kopia trees, for the overtaken commit only, where no store
 holds O. Nothing else to move.
 
-**047's lineage tombstones are gone** (`dfea98ed`). `CommitSnapshot`
+**047's lineage tombstones are gone** (`e8d13cb7`). `CommitSnapshot`
 drops a tombstone once a commit captures it, instead of tagging it with
 the manifest; `rebaseDir` no longer walks `kb.parent` (the
 `lineageChecker` is deleted). Why that is safe now:
@@ -483,15 +483,15 @@ file is back after a poll, no conflict, actionaudit clean). Before stage
 3 that file would stay hidden as a conflict (predicted from the code, not
 run on the old build).
 
-**Gate (guest revision dfea98ed, stage 3):** all Go packages pass;
+**Gate (guest revision e8d13cb7, stage 3):** all Go packages pass;
 `-race` of gokopiafp, store and session pass; `vm-test-swift
 ARGS=--fixture`, `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e`,
 `vm-merge126` (two-writer, folder-date, readd; actionaudit clean) pass.
 
 ## Update 2026-12-07: merged and deployed to the host
 
-Stage 3 merged into main as `b4f63936` (not pushed). Host Release
-`b4f63936` (build 3766) built with nothing mounted: notarization
+Stage 3 merged into main as `156515d4` (not pushed). Host Release
+`156515d4` (build 3766) built with nothing mounted: notarization
 Accepted and stapled, `spctl` accepts the app; the DMG step failed on the
 known ambiguous Developer ID (harmless). ArchiveIntermediates records
 unregistered (0 for KopiaBrowser), pluginkit points at `dist/export`. The

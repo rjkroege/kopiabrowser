@@ -10,7 +10,7 @@ tags: [package, xattr, fileprovider, kopia, snapshot, fidelity]
 ---
 
 > **Done 2026-10-31 by prompts/112** (live check on `making`, release
-> 43ccc667). After an unmount and remount, a fresh store faulted the `.nib`s
+> 80626758). After an unmount and remount, a fresh store faulted the `.nib`s
 > in as packages again: `fetchContents` went through `package.materialize`
 > (`bytes=0`) and the contents and a custom xattr came back. The mark is the
 > private xattr `org.liqui.kopiabrowser.packageType` on the package
@@ -33,7 +33,7 @@ stored in kopia and restored when the item is downloaded.
 ## Context: how package marks work today
 
 Background is in prompts/074 (fixed on branch
-`074-package-create-stores-contents`, commits 03cd53a8 and 64e62ff5).
+`074-package-create-stores-contents`, commits b0487e47 and 3676e534).
 
 - fileproviderd decides which directories are packages, not us. When it
   decides a bundle is a package it sends ONE `createItem` (or `modifyItem`)

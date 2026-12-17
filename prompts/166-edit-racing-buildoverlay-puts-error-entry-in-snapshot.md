@@ -154,7 +154,7 @@ across N link() calls proves too slow.
 
 ## Result (2026-11-11)
 
-Fixed on branch `fix-166-169` (a5c5e289):
+Fixed on branch `fix-166-169` (a8ace022):
 
 - `Store.LinkContent` re-reads the record and hard-links its current delta
   file into staging while holding `s.mu`, which `UpdateContent`'s

@@ -12,7 +12,7 @@ related: [124, 121, 129]
 
 ## Restart notes (2026-11-07)
 
-- Branch `135-rw-capabilities-after-ro`, from `main` at `29741090`.
+- Branch `135-rw-capabilities-after-ro`, from `main` at `28ca736b`.
   Merged to main 2026-11-08.
 - Done: implemented (`5688b217`), Swift tests and the VM acceptance pass.
   Results under "VM results".
@@ -241,9 +241,9 @@ size the re-report batch by `suggestedBatchSize`.
 
 - **Go** (host): `go test ./session/... ./store/...` pass, including
   `TestCapsResyncBatchSizeArg`.
-- **Swift** (`make vm-test-swift ARGS=--fixture`, build `cb4051c2`): ext
+- **Swift** (`make vm-test-swift ARGS=--fixture`, build `584a1f71`): ext
   170 (1 skipped), app 91, 0 failures. No decrypt-blob failures this time.
-- Deployed `ca6a3b5b` for (i), then `2bc8744a` (the `--writer-register`
+- Deployed `f3b90a89` for (i), then `61deb81c` (the `--writer-register`
   signal) for (ii); `make vm-fixture` after the first deploy.
 - `suggestedBatchSize` on this guest's working-set observer is **200**
   (`workingSet.changes: … batch 200`).
@@ -278,7 +278,7 @@ size the re-report batch by `suggestedBatchSize`.
     `modifyItem done … README.txt` (04:31:17.52). Snapshot 04:31:22 has
     t3-ro.txt (17 B) and README.txt (72 B). A new write after
     (`after-t3-ro.txt`) committed at 04:32:31. `uchg` gone.
-  - Before the signal existed (build `ca6a3b5b`, 04:25:40): register
+  - Before the signal existed (build `f3b90a89`, 04:25:40): register
     without reload, then 78 s of nothing. No Provider ran, nothing moved.
     That is how the idle-exit finding was made.
 - **(ii) with the Provider kept busy** (a reader `cat`ting fixture files

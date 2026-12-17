@@ -19,7 +19,7 @@ result (0 MISMATCH) holds on the real machine.
 
 The only host run was 164's Z run on `debugexercise` (2026-11-10), before
 the 164 fixes; it found the MISMATCHes fixed since (158, 159, decision 22).
-Every later fp120 run was on the guest. Host Release c28b6ef0 (deployed
+Every later fp120 run was on the guest. Host Release c707c79f (deployed
 2026-11-11) has all fixes.
 
 ## Task
@@ -32,11 +32,11 @@ Every later fp120 run was on the guest. Host Release c28b6ef0 (deployed
 
 ## Update 2026-11-16: deferred until the next host redeploy
 
-User decision: run this after the making import drains and the host is redeployed with current main (the host still runs Release 887b5a25, without 154/167/168/170). Then remount a scratch r/w domain (e.g. debugexercise) and run Task 1 there. Not now: making had about 135k items queued, and every mounted domain is a slice of the shared `/a` source, so the scenario's snapshots would land in that lineage.
+User decision: run this after the making import drains and the host is redeployed with current main (the host still runs Release 3e1d7c6b, without 154/167/168/170). Then remount a scratch r/w domain (e.g. debugexercise) and run Task 1 there. Not now: making had about 135k items queued, and every mounted domain is a slice of the shared `/a` source, so the scenario's snapshots would land in that lineage.
 
 ## Host run 2026-11-23
 
-Host Release 314a4b83 (build 3681). The scenario ran in debugexercise, a
+Host Release 7b42d94e (build 3681). The scenario ran in debugexercise, a
 r/w slice of `/a`; it was the only mounted domain.
 
 ```sh

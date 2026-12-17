@@ -363,16 +363,16 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
 
 - **Step 0 (2026-11-10).** `actionaudit` on the guest KopiaTest, over a
   fresh fp120 scenario run (`fp120-20261110T223623Z`, guest build
-  749cda48): 4 uploads diffed, 0 UNEXPLAINED, 0 MISMATCH. The 16 MISSING
+  d859ca92): 4 uploads diffed, 0 UNEXPLAINED, 0 MISMATCH. The 16 MISSING
   are all in the first upload (`44815baf`) and are the descendants of the
   new scenario directory: `SnapshotDiff` doesn't recurse into a freshly
   added subtree (`snapshotdiff.go`), and `kopia ls -r 44815baf` shows all
   16. fpaudit: the same 7 MISMATCH as before (158, 159, xattr Q5).
-  Merged `120-fp-consistency` into main as **d9926a51** (`--no-ff`, not
+  Merged `120-fp-consistency` into main as **5528308f** (`--no-ff`, not
   pushed). The six old agent worktrees and their branches were merged and
   clean, and are removed.
-- **Base: main 97063e95** (d9926a51 plus this progress note).
-- **Group A (156+160)** merged **a2e8704d** (branch commit 4e42f450). Guest gate
+- **Base: main 0f947fcf** (5528308f plus this progress note).
+- **Group A (156+160)** merged **1f14d489** (branch commit 182db3b7). Guest gate
   on the branch tree: vm-test-swift (ext 192/1 skipped/0 fail, app 91/0),
   ui-smoke, package-roundtrip, vm-e2e PASS; actionaudit 0/0/0. Live: invalidate
   sends `repo.detach`, next Provider adopts with `pendingChanges=true`; pending
@@ -380,7 +380,7 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   taken: "nothing pending" for the 30-min idle close = no uncommitted edits and
   no upload; unreported working-set changes don't block it (160 saves them).
   Note for E: a request racing `repo.closeDomain` still gets `bad-handle`.
-- **Group C (153+158)** merged **4d537cd7** (branch 0d3ab43b, b8bdb555).
+- **Group C (153+158)** merged **791c01fd** (branch afa17c08, 25ae8c86).
   Guest: vm-test-swift ext 193/1/0, app 91/0; fp120: swap rows gone, 2
   MISMATCH left (159 tag, xattr Q5), nothing pending; actionaudit 0
   unexplained/0 mismatch, 16 known MISSING + 1 → new bug **166**. `make test`
@@ -389,11 +389,11 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   152); a parked item whose rename never comes goes into that same commit.
 - **New bug 165** (found by group B, pre-existing): commit after a rebase
   onto another client's snapshot fails "object not found" (upload handle not
-  refreshed for a whole-kTLD domain). Fix on group B's branch (0b48623d).
+  refreshed for a whole-kTLD domain). Fix on group B's branch (30abb45d).
 - **New bug 166** (found by group C): a content edit racing BuildOverlay's
   freeze puts an error entry in that snapshot. Backlog; not in a group yet.
-- **Group B (155, 157 + 12, 165)** merged **b152c20d** (branch d6713ec4,
-  7d911fd0, a2955bf0, 0b48623d, 48074c04). Conflict in
+- **Group B (155, 157 + 12, 165)** merged **dcdda992** (branch 0f3efbc1,
+  85a1bd53, 3777c289, 30abb45d, 426b920b). Conflict in
   `enumerate_property_test.go` (C's parking vs B's uncommitted moves):
   resolved; the merged property test passes with `KFP_PROP_SEEDS=300`.
   Guest: vm-test-swift ext 190/1/0, app 91/0; vm-e2e PASS; move+rebase
@@ -402,20 +402,20 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   from the test's own `rsync` rewriting mtimes (rebase counts metadata-only
   updates, the diff doesn't). Decision 12 needed no behaviour change (pinned
   by tests). `make test` PASS.
-- **Group E (152)** merged **d40759fd** (branch b4e9b2c4, 33640385). Conflict
+- **Group E (152)** merged **67fafc3e** (branch bbed65f7, 9b5b075d). Conflict
   in `store.go`: C moved `Rename` into `store/rename.go`; E's "closed is not
   missing" lookup ported into `checkMoveLocked` for the item and the new
   parent. `make test` PASS. Guest: vm-test-swift ext 192/1/0, app 91/0;
   vm-e2e PASS; actionaudit 0/0/0. 152 left at `review`: its live check needs
   the user. New bugs **167** (bad-handle → .notAuthenticated, stale handle)
   and **168** (adopt races `repo.closeDomain`).
-- **Group D (159)** merged (branch 7c9daa53, bee95d14), Swift only. Guest:
+- **Group D (159)** merged (branch 6e093588, 087cd083), Swift only. Guest:
   vm-test-swift ext 200/1/0 (11 failures before the fix), app 91/0; fp120
   `tagged.txt` agrees, 1 MISMATCH left (xattr.txt, decision 22);
   `kopia restore` + `mdls` shows the tag. Old snapshots keep the archived
   form (can't be rewritten; 159 Findings).
-- **Group G (161, decision 2)** merged **3142e79f** (branch 76a69cdc,
-  bf637adb). Base-build experiment: a recursive delete of 20,100 files sent
+- **Group G (161, decision 2)** merged **d4756c7d** (branch 9f48452c,
+  b8b0cd93). Base-build experiment: a recursive delete of 20,100 files sent
   one reply of -20100 (101 calls of 200, one finish) and the Provider aborted
   in `__FILEPROVIDER_OBSERVER_TOO_MANY_ITEMS__` (limit 20,000 per finish);
   the removals were lost (W3). Paged build: 20,101 creates in 101 pages, the
@@ -423,8 +423,8 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   app 91/0; package-roundtrip, vm-e2e PASS; **vm-ui-smoke not run (guest
   screen locked)**. Open point for the user: each page runs `rebaseToLatest`
   first (~0.6 s/page on the guest; minutes on a cloud repo for 100 pages).
-- **Group J1 (decisions 14, 16, 17, 20, 21)** merged **819966b1** (branch
-  dea9d9af, 3aaf2c57, 089a1185, 7baaac4e, 391dcfa0). Conflict in
+- **Group J1 (decisions 14, 16, 17, 20, 21)** merged **f4ad6675** (branch
+  db478a51, 10aa8284, e94f90e9, 315fda3f, d413f760). Conflict in
   `snapshots.go` with G's paged drain: kept G's drain and J1's held-back
   symlink items. Guest: vm-test-swift ext 204/1/0 (16's failing-before run:
   4 failures), app 91/0; vm-e2e PASS; actionaudit 0/0, 3 MISSING
@@ -439,8 +439,8 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
     feed holds that item back and re-marks it (accepted interpretation).
   - Watch in the final gate: one ext test took 1,116 s right after a fixture
     rebuild (3.5 s alone).
-- **Group F (154 + decisions 5–8)** merged (branch 98589295, ccd8014e,
-  1e55dd4a). 154 and 143 at `review` (a real reimport wasn't reproducible
+- **Group F (154 + decisions 5–8)** merged (branch 53c12706, 32e2845e,
+  4c9f7f0d). 154 and 143 at `review` (a real reimport wasn't reproducible
   on the guest). Guest: vm-test-swift red run 9 failures, then ext 204/1/0,
   app 91/0; vm-e2e PASS; `touch -t` sends one `fields=192` modify, not
   repeated, and the date lands in the commit; 0 date-only modifies on
@@ -455,8 +455,8 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   - 7: no change needed; pinned by a test.
   - 8: a stale `baseVersion` delete of a clean plain file answers `refused`
     → `.deletionRejected` with the current item.
-- **Group I (163; decisions 9, 10, 11, 15)** merged (branch ce44af15,
-  0ac67752, bdf91e61, 30048c33), Swift only. Guest: red run 7 failures, then
+- **Group I (163; decisions 9, 10, 11, 15)** merged (branch 824ea932,
+  2d9af11b, 32c659f9, 858b7cef), Swift only. Guest: red run 7 failures, then
   ext 203/1/0, app 91/0.
   - 9: `.strictVersioning` honoured in `fetchPartialContents`.
   - 10: already true; pinned.
@@ -466,10 +466,10 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
     Recommendation: don't use the private API; if wanted, a "Show Versions"
     custom action backed by a `version.list` op (not filed; the user's call).
     Leftover guest binary `~/Deploy/versionprobe` can be deleted.
-- **Main fix e0cf4607**: F's reimport path called `itemFromRecordLive` the
+- **Main fix ef867ac8**: F's reimport path called `itemFromRecordLive` the
   old way (J1 made it return an error); the session package didn't build
   until this. `go vet ./...` and `make test` PASS after.
-- **Group J2 (decisions 18, 22)** merged (branch 0f9df7bb). Guest: fp120
+- **Group J2 (decisions 18, 22)** merged (branch 8769c6ad). Guest: fp120
   `322 agree, 8 known-limit, 0 MISMATCH`, nothing pending, fpaudit exit 0.
   - 18: starting list stays empty; `workingSet.enumerateItems called` at
     `.error`. Forced re-enumeration (2,723 empty answers): dump counts
@@ -490,21 +490,21 @@ _(coordinator: base hash, per-group branch, merge commit, gate results)_
   - Watch in the final gate: one fp120 run had 15 `materialized`
     MISMATCHes (all files dataless, nothing pending); an immediate rerun was
     clean.
-- **Group H (162, decision 4)** merged (branch 1b444c8f, 96511241, 82746d22,
-  9b274156, ff74289f). W2/W3 detectors (`.error` lines, kept by Release),
+- **Group H (162, decision 4)** merged (branch eaad8218, 3fdea79d, 25b3efa7,
+  3d2c84c7, 10e9c3b0). W2/W3 detectors (`.error` lines, kept by Release),
   `cmd/feedloss`, `make vm-feedloss-check` (guest-only; the forced-death
   fault is Debug-only). Guest: the detectors fired on forced deaths (2 W2,
   2 W3, 1 crash loss) and gave 0 hits on quiet/paged runs and over vm-e2e.
   162 at `review`: **the host day is ready but not started** (it needs a
   host Release deploy of main; the user's go-ahead). Procedure in 162.
-- **Main fix 24322756** (found by the final gate): reimport mtime match is
+- **Main fix 40281093** (found by the final gate): reimport mtime match is
   "less than a second apart", not "same truncated second"; the Swift
   reimport test failed when the fixture README's mtime fraction was ≥ .75.
-- **Final gate (runbook §10), main 24322756, 2026-11-11:**
+- **Final gate (runbook §10), main 40281093, 2026-11-11:**
   - `make test`: all 16 packages PASS; `go vet ./...` clean.
-  - vm-deploy, vm-health: healthy, guest revision 24322756.
+  - vm-deploy, vm-health: healthy, guest revision 40281093.
   - `vm-test-swift ARGS=--fixture`: ext 213 tests, 1 skipped, 0 failures;
-    app 91, 0 failures (the first run, on f4d60e52, failed the reimport
+    app 91, 0 failures (the first run, on 258aa162, failed the reimport
     test above).
   - vm-ui-smoke PASS; vm-package-roundtrip PASS; vm-e2e PASS (accept,
     write-accept); vm-fixture done, health healthy.
@@ -539,7 +539,7 @@ by the end of the day. The full proposals are in
 
 - Status → done. All 26 decisions are carried out or closed (19 reversed by
   the user, 13 no, 26 is the user's own task); every group merged; final
-  §10 gate passed on main (see Progress). 166 and 169 merged c28b6ef0.
+  §10 gate passed on main (see Progress). 166 and 169 merged c707c79f.
 - Issue states (frontmatter): 153, 155–161, 163, 143, 165, 166, 169 done;
   152, 154 review (live check); 162 review (host day running); 167, 168
   backlog.

@@ -189,7 +189,7 @@ binary's path/build date rather than assuming the fix took.
   domain) — so it reconnects domains regardless of whether a Debug or
   Release process originally created them. Useful for the Debug→Release
   switch case below.
-- As of `prompts/070`/`071` (commit `d67069d6`, 2026-08-31),
+- As of `prompts/070`/`071` (commit `36148eea`, 2026-08-31),
   `--remove-domain-id` keeps `DomainConfig` in sync — this used to leave a
   stale duplicate entry behind (pre-070 behavior, now fixed); no longer a
   live concern, kept here only so a regression is recognizable if one ever

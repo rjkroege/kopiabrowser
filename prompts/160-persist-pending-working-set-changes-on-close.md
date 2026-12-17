@@ -83,7 +83,7 @@ fileproviderd to ask on its own.
 
 Worked 2026-11-10 with [[156-invalidate-closes-writer-session]] (group A of
 [[164-fp120-decisions-and-followup-fixes]], decision 1), branch
-`worktree-agent-a9cc7623c6af95a39` from main 97063e95.
+`worktree-agent-a9cc7623c6af95a39` from main 0f947fcf.
 
 **What changed.**
 - `Session.close`, after the close-time flush, writes the pending sets as

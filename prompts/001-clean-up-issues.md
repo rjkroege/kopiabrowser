@@ -120,7 +120,7 @@ uniform date; `updated` is 2026-08-12 (this rewrite) throughout.
       hadn't caught).
 - [x] User review of branch `better-prompts` (this is the outstanding gate
       before anything here is committed). **Closed 2026-08-30**: the reorg
-      commit (`50c51385`, "Reorganize prompts/ into one issue file per work
+      commit (`21acc41d`, "Reorganize prompts/ into one issue file per work
       item") has been on `main` since, and every issue branch worked since
       — including this repo's ongoing `NNN-kebab-slug.md` convention split
       further to 069 and beyond — is proof the review/merge gate passed.

@@ -50,7 +50,7 @@ whose leftovers it cleans. Four tests in `WriterStagingSweepTests`
 VM: a file (mtime backdated to 2020) and a package directory planted at
 08:29:53. Writer starts at 08:34 and 08:35 kept both (under 10 min). Restart
 at 08:40:32 removed both ("638 s old") and logged "staging sweep removed
-2 entries". Gate (§10) on 392e16a2: make test; vm-build, deploy, health;
+2 entries". Gate (§10) on 1198faaf: make test; vm-build, deploy, health;
 vm-test-swift: ext 221 and app 91, 0 failures; vm-e2e;
 vm-package-roundtrip; vm-fixture; vm-ui-smoke. All pass. Not deployed to
 the host.

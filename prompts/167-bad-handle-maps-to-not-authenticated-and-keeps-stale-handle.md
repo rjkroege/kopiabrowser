@@ -99,12 +99,12 @@ On `bad-handle` for the cached handle, drop `cachedSession` and answer
 
 ## Done 2026-11-16
 
-Merged to main 0bcdbdf7 (branch fix-167-168, 03adcfce), not pushed. The host is not redeployed.
+Merged to main d9df0129 (branch fix-167-168, 1ff6deb6), not pushed. The host is not redeployed.
 - `KopiaFFI.badHandleHandler` is called on a `bad-handle` answer to a call with a handle, and on `kfp_read` -2 (in-process or through the writer).
 - The Extension registers it and calls `sessionClosedUnderUs(handle:transport:)` on every live Extension. That drops `cachedSession` only when both the handle and the transport match, without `repo.close`. It also logs at `.error` and signals the working set.
 - `mapError`: `bad-handle` → `.serverUnreachable`. `bad-password` and `repo-not-found` stay `.notAuthenticated`.
 - Tests: `testBadHandleMapsToServerUnreachable`, `testBadHandleDropsTheStaleSessionAndTheNextRequestReopens167` (the writer closes the session, the next call is `.serverUnreachable`, and the request after it gets a fresh handle) and `testBadHandleFromAnotherTransportKeepsTheSession167`.
-- Gate on 03adcfce:
+- Gate on 1ff6deb6:
   - `make test` PASS;
   - `make vm-test-swift ARGS=--fixture`: ext 224 tests, 1 skipped, 0 failures; app 94, 0 failures;
   - vm-ui-smoke, vm-package-roundtrip and vm-e2e (accept, write-accept) PASS;

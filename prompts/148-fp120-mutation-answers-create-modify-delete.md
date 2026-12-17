@@ -72,7 +72,7 @@ Prove create, modify and delete answers match the header (unknown-item delete su
 
 _(confirmed: test + commit; refuted: evidence; decision: proposal awaiting the user)_
 
-Test runs (2026-11-09, build 4998f974): `make test` (all Go) green on the
+Test runs (2026-11-09, build 04588f89): `make test` (all Go) green on the
 host; `make vm-test-swift ARGS=--fixture` on the guest: ext 176 tests,
 1 skipped, 0 failures; app 91 tests, 0 failures. The new Swift tests pass,
 and the 143 pin reports its expected failure. The Swift tests weren't run
@@ -80,10 +80,10 @@ before the fix (one VM slot), so their red state is shown only by the Go
 tests.
 
 Headers quoted from MacOSX27.2.sdk, `NSFileProviderReplicatedExtension.h`
-unless named otherwise. Code read at d250c64f.
+unless named otherwise. Code read at 32e5df17.
 
 - **121 item 1 / J step 1 (unknown-item delete retried forever):
-  confirmed and fixed** in 4998f974. Header (`deleteItem`, "Error cases"):
+  confirmed and fixed** in 04588f89. Header (`deleteItem`, "Error cases"):
   "If the deletion targets an item that is unknown from the extension
   because that item may have already been deleted remotely, then the
   extension should report a success." Before: `Store.Delete` returned a
@@ -101,7 +101,7 @@ unless named otherwise. Code read at d250c64f.
   `op-failed`; now expects success), Swift
   `ExtensionTests.testDeleteUnknownItemReportsSuccess`.
 - **121 item 10 / J step 2 (recursive delete not reported): confirmed and
-  fixed** in 4998f974. Header (`deleteItem`): "Unless the
+  fixed** in 04588f89. Header (`deleteItem`): "Unless the
   NSFileProviderDeleteItemRecursive options is passed, the deletion of a
   directory should be non-recursive. If the deletion is recursive the
   provider should take care of reporting the deletion of all the deleted

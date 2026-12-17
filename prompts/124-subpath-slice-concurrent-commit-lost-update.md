@@ -56,7 +56,7 @@ r/w and r/o subdomain.
 ## Restart notes (2026-11-06, first pass)
 
 - Nothing was implemented then. Branch `124-subpath-slice-concurrent-commit-lost-update`,
-  rebased onto `main` at `ae55d1de` (075 merged).
+  rebased onto `main` at `3d0429b4` (075 merged).
 - The user reviewed the 2026-11-05 draft. Their decisions, all folded in
   below:
   - Commits from other repo clients are a rebase problem, out of scope:
@@ -68,7 +68,7 @@ r/w and r/o subdomain.
     are done.
   - Without the writer, everything mounts r/o.
 - The user's comments, verbatim, and the earlier draft are in git
-  history (`fa7c0c83`). Each comment is
+  history (`3225438f`). Each comment is
   answered in place below.
 - Work is split into three actions: **A** testing, **B** one-writer
   prototype, **C** cross-subdomain copies without materializing, which
@@ -846,7 +846,7 @@ constraint.
 
 ## Closed (2026-11-07)
 
-Fixed by KopiaWriter (4b076df5, f07ae4b4), live-verified on the VM and
+Fixed by KopiaWriter (8970163e, ea61ea23), live-verified on the VM and
 installed on the host. The download-speed question (the host re-test with
 the priority fix, and the XPC read path) moves to
 [[128-download-now-much-slower-than-kopia-restore]], which carries any

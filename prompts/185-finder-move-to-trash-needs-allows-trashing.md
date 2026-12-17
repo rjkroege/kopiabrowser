@@ -10,7 +10,7 @@ tags: [fileprovider, trash, finder, capabilities, 172]
 related: [172, 164]
 ---
 
-## Seen live (host, Release 2b98a186, 2026-11-22)
+## Seen live (host, Release 20c1529c, 2026-11-22)
 
 On debugexercise (a r/w slice of `/a`, mounted with the 172 build, so
 `supportsSyncingTrash = false`), Finder offers only the "Delete Immediately"
@@ -46,7 +46,7 @@ Trash only for items that have it. 172's guest check called
 
 ## Closed 2026-11-23
 
-Merged to main 314a4b83 (fast-forward, not pushed) and deployed to the host
+Merged to main 7b42d94e (fast-forward, not pushed) and deployed to the host
 as Release build 3681. debugexercise was mounted fresh from that build.
 
 Live result on the host: Finder now offers Move to Trash (`cmdMoveToTrash:`

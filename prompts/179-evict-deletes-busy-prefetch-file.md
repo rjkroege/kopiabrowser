@@ -10,7 +10,7 @@ tags: [prefetch, evict, fetchContents, download]
 related: [076, 128, 132, 018]
 ---
 
-## Seen live (host, Release 887b5a25, 2026-11-15)
+## Seen live (host, Release 3e1d7c6b, 2026-11-15)
 
 Domain "software" (C67C81C8, a r/w slice of `rjkroege@adaskin:/a`), folder `virtual-machines`:
 

@@ -10,7 +10,7 @@ tags: [app, ui, concurrency, main-thread, picker, 075, 091]
 related: [075, 091, 054]
 ---
 
-## Reported (host, Release c1bbbbfa / build 3692, 2026-11-23)
+## Reported (host, Release 2db2b9f9 / build 3692, 2026-11-23)
 
 The user: "kopiabrowser ui should not block the ui main on fetching a list
 of domains. needs to do that on a separate block". The user then
@@ -77,7 +77,7 @@ Rule: no repository FFI call or synchronous XPC call on the main actor.
 ## Restart notes (2026-11-24)
 
 Nothing started yet: no `fix-186` branch, Step 1 not done, no code
-changed. main is at c3d60c13 (not pushed). The host runs Release c1bbbbfa
+changed. main is at 98558dc7 (not pushed). The host runs Release 2db2b9f9
 (build 3692). 183 passed its live check on the host this morning, so
 nothing else is waiting on the host.
 
@@ -122,12 +122,12 @@ To resume:
 - Live check: `make vm-ui-picker-check` (new). It stalls the test repo by
   making `repo/.shards` a FIFO. `chmod 000` can't be used because kopia
   fails at once with "permission denied", which hides the block. With the
-  stall, the check expands a directory in the picker. On a89543f1 (before
+  stall, the check expands a directory in the picker. On 7fafdffa (before
   the fix) the app showed Accessibility no window while listDir was pending.
   On the fix it answered in 1 s, showed "Loading…", and Cancel closed the
   sheet. The app was still running after the late fetch finished.
-- Gate on a30196c8 (deployed to the guest, healthy): make test, vm-test-swift
+- Gate on 6f44ace0 (deployed to the guest, healthy): make test, vm-test-swift
   --fixture (ext 224 / app 104, 0 failures), vm-ui-smoke,
   vm-ui-picker-check, vm-package-roundtrip, vm-e2e (accept, write-accept),
   vm-fixture: all PASS.
-- Host not redeployed yet: it still runs c1bbbbfa (build 3692).
+- Host not redeployed yet: it still runs 2db2b9f9 (build 3692).

@@ -66,10 +66,10 @@ Prove fetchContents and fetchPartialContents return bytes, item and range that a
 
 ### Findings
 
-Branch `worktree-agent-ad13f3a6593ee0bfd` (from d250c64f), 2026-11-09.
+Branch `worktree-agent-ad13f3a6593ee0bfd` (from 32e5df17), 2026-11-09.
 
 **F1. The item-before-bytes race: confirmed and fixed.**
-- `gokopiafp/session/fetch_fidelity_test.go` (250dab65) drives the op
+- `gokopiafp/session/fetch_fidelity_test.go` (d4a9f93e) drives the op
   sequence the Swift side uses. Three races each hand back bytes that don't
   match the item:
   - an edit between `item.get` and `kfp_read`: the item says `local:1`
@@ -82,7 +82,7 @@ Branch `worktree-agent-ad13f3a6593ee0bfd` (from d250c64f), 2026-11-09.
   In all three, an `item.get` after the read sees a different version. A
   commit in between keeps both the version and the bytes (050), so it costs
   no retry: `TestFetchCommitBetweenItemGetAndReadKeepsVersionAndBytes`.
-- The fix is in Swift (e983ca77). `Extension.fetchConsistently` runs
+- The fix is in Swift (37c19a68). `Extension.fetchConsistently` runs
   item.get, then the read, then item.get again. If the content version,
   size or type moved, it drops the bytes and reads again. After 3 attempts
   it fails with `.serverUnreachable`. A failed read is retried if the item
@@ -90,19 +90,19 @@ Branch `worktree-agent-ad13f3a6593ee0bfd` (from d250c64f), 2026-11-09.
   just went dirty). The fetch returns the item from after the read. This
   costs one extra `item.get` per fetch. The runbook §2 entry documents the
   new log lines.
-- Swift tests (b4a7ac36, red on that commit, green on e983ca77):
+- Swift tests (c83fff64, red on that commit, green on 37c19a68):
   `testFetchContentsReturnsTheItemOfTheBytesWhenEditedMidFetch` and
   `testFetchPartialContentsReturnsTheItemOfTheBytesWhenEditedMidFetch`.
   `fetchHookBeforeRead` is a test-only hook. **VM run (2026-11-09):**
-  - on b4a7ac36 plus the hook's compile fix (b82117dc; cbbe870f on the
+  - on c83fff64 plus the hook's compile fix (b82117dc; a9c55dc4 on the
     branch): 9 failures, all in the three new tests. They returned
     `local:1`/size 1000 with 5000 bytes of `local:2`, `{0,1000}` instead
     of `{0,4096}`, and lengths -3 and -7192 past EOF;
-  - on cbbe870f: ext 175 tests (1 skipped) with 0 failures, app 91 tests
+  - on a9c55dc4: ext 175 tests (1 skipped) with 0 failures, app 91 tests
     with 0 failures.
 
 **F2. Does the package tree match `pkg:<gen>`? No, in two ways.**
-- (a) **Confirmed and fixed (250dab65):** `package.materialize` could run
+- (a) **Confirmed and fixed (d4a9f93e):** `package.materialize` could run
   while a contents modify had cleared the children but not yet imported the
   bundle or bumped the generation. It returned an empty tree as `pkg:1`.
   `Session.muPackage` (an RWMutex) now orders `replacePackageContents`
@@ -113,7 +113,7 @@ Branch `worktree-agent-ad13f3a6593ee0bfd` (from d250c64f), 2026-11-09.
   package's tree keeps `pkg:<gen>`.
 
 **F3 and F4. Residual version churn after 050**
-(`TestCommitResidualVersionChurn`, 48ef30c7, real repository). Over one
+(`TestCommitResidualVersionChurn`, 7da91dad, real repository). Over one
 commit:
 
 | Item | Before | After |
@@ -139,7 +139,7 @@ commit:
 
 **G1. Partial ranges: property tests in `make test`. Two bugs confirmed and
 fixed.**
-- **Wrong bytes on disk (57594947).**
+- **Wrong bytes on disk (35dd173b).**
   `prefetch.TestEnsurePropertyRegionsHoldRealBytes` found that a request
   reaching past both ends of a cached region was extended forward only, yet
   recorded as the whole new region. The shape is a partial fetch deep in a
@@ -148,7 +148,7 @@ fixed.**
   file over ~32 MiB with a partial fetch past 32 MiB. `growthTarget` now
   extends one direction per step, and `grow` loops. The named regression
   test is `TestEnsureWholeFileAfterSeekReadsBothSides`.
-- **Ranges past EOF and misaligned regions (dacfc622).**
+- **Ranges past EOF and misaligned regions (8d443333).**
   `session.TestContentEnsurePartialRangeProperty` runs 400 requests over
   (size 0 to 10 windows, location in the file / at EOF / past EOF, length,
   alignment in {1, 512, 4096, 16384} mixed on the same files). Before the
@@ -162,8 +162,8 @@ fixed.**
   The fix: `content.ensure` takes `alignment`, rounds and clamps the
   request (`alignedRequest`), and trims the region to the alignment
   (`alignedRegion`, `session/partialrange.go`). Swift passes the raw range
-  (e983ca77).
-- **Swift's dirty path (e983ca77).** It used to report a negative length
+  (37c19a68).
+- **Swift's dirty path (37c19a68).** It used to report a negative length
   for a request past EOF. It now mirrors `alignedRequest`. The test is
   `testFetchPartialContentsPastEOFReturnsALegalRange` (Swift: red, then green in the VM).
 - Live context: the host log has **no** `fetchPartialContents` calls in 14

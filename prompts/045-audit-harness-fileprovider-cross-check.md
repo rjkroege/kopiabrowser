@@ -122,7 +122,7 @@ on a copy. Use `/usr/bin/log`.
   between a periodic check and an on-demand one. Optionally assert on
   `+ stream reset:` and reconciliation counts after a rebuild.
 - **The 2026-08-16 addendum built something else:** `gokopiafp/cmd/actionaudit`
-  (`b3336186`), which compares logged mutations (Go `extension-stderr.log`)
+  (`f6ace6f7`), which compares logged mutations (Go `extension-stderr.log`)
   with `SnapshotDiff` between kopia manifests. It also covered the
   Swift-side logging gaps, `PollEvent.Base/Latest`, and `RebaseEvent` on
   every rebase. Its first live run confirmed the 046/047 resurrection
@@ -131,17 +131,17 @@ on a copy. Use `/usr/bin/log`.
   other writers apart. runbook.md §9 made it mandatory for write, upload
   and rebase changes.
 - **Landed since:**
-  - 044 enumerator signalling: `972fd8e3` (2026-08-15), live-verified
+  - 044 enumerator signalling: `83c451bc` (2026-08-15), live-verified
     2026-08-30. The specific bug that motivated this audit is fixed.
-  - 047 single-writer actor and lineage tombstones: `aaaa0d33`. 046 closed
+  - 047 single-writer actor and lineage tombstones: `e8a234ea`. 046 closed
     on top of it.
-  - 034 closed (`0fd3fb50`) after a month-long log audit found zero
+  - 034 closed (`f2858e7f`) after a month-long log audit found zero
     resurrections.
   - 090 attribution logging: done.
   - `backlogserver` (`gokopiafp/cmd/backlogserver/reconcile.go`) reads
     fileproviderd's private sqlite `reconciliation_table` read-only. That
     is 080's technique; see runbook §5.
-  - `linkaudit` (`a98805e4`, 116), another targeted audit tool.
+  - `linkaudit` (`68904164`, 116), another targeted audit tool.
 - **Status of actionaudit:**
   - 077 (about 95K findings after a crash and storm) is superseded by
     [[120-sanity-check-extension-fileproviderd-communication]] (working

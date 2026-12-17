@@ -771,7 +771,7 @@ end-to-end success" entry.)
     entitlements, `main.swift`, `PutBackShareViewController.swift`);
     `project.pbxproj` manually reverted (target, product, build phases,
     dependencies, build configs — every `PutBackShare`-related entry) since
-    the addition itself was already committed (`0f21df0d`), unlike the
+    the addition itself was already committed (`609dcc75`), unlike the
     earlier abandoned `PutBackUI` (FileProviderUI) attempt which was still
     uncommitted and could just be `git checkout`-reverted. Verified clean:
     `xcodebuild -list` shows the original five targets only, `make app`

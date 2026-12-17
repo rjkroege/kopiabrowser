@@ -50,8 +50,8 @@ header-conformant answer, never a retry-forever `.serverUnreachable`.
 
 Group F of [[164-fp120-decisions-and-followup-fixes]] (decisions 6, 7, 8
 with this bug; decision 5 is in [[143-touch-t-mtime-reverted-on-mount]]).
-Branch `worktree-agent-a2cdc488706c6015b`, base main 47db0afc: 98589295
-(tests first), ccd8014e (fix, design.md §5.2, runbook.md §2).
+Branch `worktree-agent-a2cdc488706c6015b`, base main 4db25ece: 53c12706
+(tests first), 32e2845e (fix, design.md §5.2, runbook.md §2).
 
 - **154: fixed.** `item.create` takes `mayAlreadyExist` (Swift:
   `options.contains(.mayAlreadyExist)`) and `size` (the template's
@@ -83,7 +83,7 @@ Branch `worktree-agent-a2cdc488706c6015b`, base main 47db0afc: 98589295
   `mapDeleteError`). Empty baseVersion, dirty files, directories and
   packages aren't checked.
 
-Tests (red at 98589295, green at ccd8014e):
+Tests (red at 53c12706, green at 32e2845e):
 - Go `session/mutation_decisions_test.go`: before the fix, the reimport
   tests failed with `op-failed: creating item: opening content "": open :
   no such file or directory` (directory case: `already-exists`), and the
@@ -92,12 +92,12 @@ Tests (red at 98589295, green at ccd8014e):
   out at 10 m once while three other agents ran `go test ./...`, and
   passed alone (`ok ... session 384.624s`).
 - Swift on the guest, `make vm-test-swift ARGS="--fixture ext"` at
-  98589295: `Executed 204 tests, with 1 test skipped and 9 failures`, all
+  53c12706: `Executed 204 tests, with 1 test skipped and 9 failures`, all
   in the new tests, e.g. `testReimportDatalessFileWithNoMatchAnswersNilItem154:
   XCTAssertNil failed: "Error Domain=NSFileProviderErrorDomain Code=-1004
   "op-failed: creating item: opening content "" ..."`,
   `testDeleteWithOutOfDateBaseVersionIsRejected: ("nil") is not equal to
-  ("Optional(-1006)")`. At ccd8014e (`ARGS=--fixture`): ext 204, 1
+  ("Optional(-1006)")`. At 32e2845e (`ARGS=--fixture`): ext 204, 1
   skipped, 0 failures; app 91, 0 failures.
 - `make vm-e2e`: PASS (accept, write-accept).
 - actionaudit over a guest window I made (mkdir, create, append, two
@@ -116,21 +116,21 @@ Tests (red at 98589295, green at ccd8014e):
 
 ## Update 2026-11-12
 
-- After these Findings, 24322756 (2026-11-11) changed `reimportMatch`'s mtime test (ops.go) to "less than 1 s apart" instead of "same truncated second", after a flaky guest test; the 164 final gate passed with it. In host Release c28b6ef0 (dd4e66ec).
+- After these Findings, 40281093 (2026-11-11) changed `reimportMatch`'s mtime test (ops.go) to "less than 1 s apart" instead of "same truncated second", after a flaky guest test; the 164 final gate passed with it. In host Release c707c79f (89cb1086).
 - Live check left (user): only a real reimport (after a stream reset or a domain re-add over existing state) tests this. Check the log for a `createItem start ... mayAlreadyExist=true` line (logged at .info) with no endless retry, then mark it done.
 
 ## Live check 2026-11-15 (guest): done, with one fix
 
 The user chose to trigger a reimport on the guest instead of waiting for one on the host. Branch `fix-154`:
 
-- **8c87f979: making it visible and triggering it.**
+- **fd60e3e6: making it visible and triggering it.**
   - item.create's answer carries `reimport` (`matched` / `none` / `created`), because a Release build discards Go's log. Go test `TestReimportAnswerSaysHowItWasHandled`: it failed first and passes now.
   - Swift logs `.mayAlreadyExist` creates (start and done) at `.error`, so a natural reimport on the host is kept in the persisted log.
   - Debug-only app flag `--reimport-domain <id|name>`, which calls `reimportItems(below: .rootContainer)` (runbook §2, 2026-11-15).
-- **First guest reimport (8c87f979) found a bug.** `link-to-readme` (a symlink) was answered `already-exists` on every retry (0, 5, 11, 18 s, …), because symlinks never matched. That is the retry-forever shape this issue forbids.
-- **cd0257ad: the fix.** A symlink now matches a Clean record with the same target. This is the analogue of decision 6 for symlinks, which the decision didn't cover. Tests: Go `TestReimportMatchesCleanSymlinkByTarget`, which failed first with the same already-exists; Swift `testReimportMatchesTheExistingSymlink154`.
-- **Guest reimports on cd0257ad.** Every root item matched (`reimport=matched`), including `link-to-readme` on the first try. A leftover dataless test file answered `reimport=none` (the nil-item path, seen live). Locally created or edited files that were not yet uploaded (`new154.txt`, `aud154.txt`, `empty.txt` after an append) collided with `already-exists` on fileproviderd's backoff, then matched once their debounce upload made them Clean (about 35–40 s). Nothing retried forever.
-- **Gate on cd0257ad:**
+- **First guest reimport (fd60e3e6) found a bug.** `link-to-readme` (a symlink) was answered `already-exists` on every retry (0, 5, 11, 18 s, …), because symlinks never matched. That is the retry-forever shape this issue forbids.
+- **63cd9702: the fix.** A symlink now matches a Clean record with the same target. This is the analogue of decision 6 for symlinks, which the decision didn't cover. Tests: Go `TestReimportMatchesCleanSymlinkByTarget`, which failed first with the same already-exists; Swift `testReimportMatchesTheExistingSymlink154`.
+- **Guest reimports on 63cd9702.** Every root item matched (`reimport=matched`), including `link-to-readme` on the first try. A leftover dataless test file answered `reimport=none` (the nil-item path, seen live). Locally created or edited files that were not yet uploaded (`new154.txt`, `aud154.txt`, `empty.txt` after an append) collided with `already-exists` on fileproviderd's backoff, then matched once their debounce upload made them Clean (about 35–40 s). Nothing retried forever.
+- **Gate on 63cd9702:**
   - `make test` PASS;
   - `vm-test-swift ARGS=--fixture`: ext 222 tests, 1 skipped, 0 failures; app 94, 0 failures;
   - `vm-ui-smoke` PASS; `vm-package-roundtrip` PASS; `vm-e2e` PASS (accept, write-accept); `vm-fixture` restored.

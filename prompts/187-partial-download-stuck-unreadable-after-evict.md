@@ -10,7 +10,7 @@ tags: [fileprovider, partial-content, evict, download, materialize]
 related: [182, 179, 180]
 ---
 
-## Seen (guest, build a30196c8, 2026-11-25 04:20–04:40)
+## Seen (guest, build 6f44ace0, 2026-11-25 04:20–04:40)
 
 Found during 182, not part of it. Domain KopiaTest, item i15,
 `t182cli/ThumbCLI.rtfd/big.bin` (1 GB random), in a package snapshotted by
@@ -52,7 +52,7 @@ Guest needs ≥ 4 GB free; `make vm-fixture` resets.
 
 ## Update 2026-11-26 (guest): reproduced, only for a member of a package we report as a folder
 
-Branch `investigate-187`, guest build 9e93d0c0 (main plus the 182 fix),
+Branch `investigate-187`, guest build 80aa757e (main plus the 182 fix),
 new script `tools/vm/partial-evict-check.sh` (`prep`, then
 `run folder|file|race|none`; `SAMPLE=0`, `KILL=1`, `REL=`/`EVDIR=` to test
 a file already in the mount). `run` samples the file as on 2026-11-25
@@ -120,7 +120,7 @@ a package (a fix that would also cover the 182 kind-kept case).
 
 ## Update 2026-11-28 (guest): not about packages or evict; the trigger is a partial reply below an earlier one
 
-Branch `fix-187`, guest build 88003d7f (main 2dccd8e9 plus this branch's
+Branch `fix-187`, guest build b517b5d5 (main 9d4af792 plus this branch's
 scripts). Replica test: `make vm-partial-range` (`tools/vm/partial-range-check.sh`).
 
 **The 2026-11-26 rule was wrong.** On this build the plain `t187` file
@@ -490,7 +490,7 @@ cover persistence, the ObjectID reset, survival of Evict and cap
 eviction, and the cap exemption. Live: `make vm-partial-range` all PASS,
 with no VFSFileError, then the full runbook §10 list.
 
-## Update 2026-11-28, implemented on fix-187 (67294c69, 7786eaef)
+## Update 2026-11-28, implemented on fix-187 (ff031416, 6913d45f)
 
 **Rule 3, corrected while writing the model test.** Two guest results
 contradicted "always 64 MiB past the held end": `[0, 544)` over a held
@@ -526,12 +526,12 @@ result above.
 
 **Verified:**
 - `make test`, and `go test -race ./prefetch`, pass.
-- `make vm-partial-range` on guest build 67294c69: all 7 cases PASS
+- `make vm-partial-range` on guest build ff031416: all 7 cases PASS
   (down, down-mid, tail-evict, forward, hole, stride, control), with 0
   VFSFileError lines. Before the fix, down, down-mid, tail-evict and
   stride failed every time, and forward and hole failed with 32 MiB chunk
   replies (prototype).
-- Runbook §10 gate on guest build 67294c69 (later commits change only
+- Runbook §10 gate on guest build ff031416 (later commits change only
   tests and docs): `make vm-test-swift ARGS=--fixture` (ext 225, 1 skipped;
   app 104; 0 failures), `vm-ui-smoke`, `vm-package-roundtrip` and
   `vm-e2e` (accept, write-accept) all PASS. One Swift test
@@ -555,12 +555,12 @@ result above.
 
 ## Update 2026-11-28: merged and deployed to the host
 
-Merged into main as 7c5abc77 (not pushed). Host Release 7c5abc77 (build
+Merged into main as 680d200d (not pushed). Host Release 680d200d (build
 3742) deployed with nothing mounted. Notarization was Accepted and
 stapled. The DMG step failed on the known ambiguous Developer ID
 (harmless). ArchiveIntermediates records were unregistered (count 0),
 pluginkit points at `dist/export`, and the Go archive's vcs.revision is
-7c5abc77. The user remounts.
+680d200d. The user remounts.
 
 **Still to watch on the host:** fileproviderd log lines with
 `cannotMaterialize` / `VFSFileError 33` on the KopiaBrowser domains.
@@ -588,7 +588,7 @@ The user remounted (bins, debugexercise, vmimages). Read-only tests on
 ## Closed 2026-11-28
 
 Closed by the user after the clean host check on build 3742. Fix: main
-7c5abc77 (`prefetch.ReplyRange`, held ranges in `prefetch.bbolt`, Swift
+680d200d (`prefetch.ReplyRange`, held ranges in `prefetch.bbolt`, Swift
 per-item fetch lock, whole-file dirty replies). Replica test: `make
 vm-partial-range`. Follow-up, only if it matters in practice: the pinned
 pieces of a partly read big file use uncapped disk until the file is read

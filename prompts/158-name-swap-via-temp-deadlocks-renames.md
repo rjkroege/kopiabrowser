@@ -104,7 +104,7 @@ the snapshot and the disk all agreeing. No rename is retried forever.
   "swapB.txt" already exists under "root"`. `TestParkedRecordExcludedFromSnapshot`
   and the store tests (`TestRenameParkingMovesOccupantAway`,
   `TestUnparkAll`) failed with `already exists`. All pass after.
-- **Guest, 2026-11-10 (build 0d3ab43b, macOS 27.2).**
+- **Guest, 2026-11-10 (build afa17c08, macOS 27.2).**
   - `make vm-test-swift ARGS=--fixture`: PASS. ext: 193 tests, 1 skipped,
     0 failures. app: 91 tests, 0 failures. The three new Swift tests passed.
   - fp120 scenario (`fp120-20261110T233112Z`): **the swapA/swapB

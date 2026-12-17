@@ -27,7 +27,7 @@ tags: [package, quarantine, xattr, sandbox, materialize, prefetch-cache]
   (2b), or document the limit in design.md Q5 (2c). Keep a stored
   quarantine with another agent, and keep removing the package mark.
 - **Landed since 2026-10-31:**
-  - 113 closed (64bb030e, live 2026-11-03 on `debugexercise`): import stores
+  - 113 closed (9ab0b801, live 2026-11-03 on `debugexercise`): import stores
     a package's BSD flags and birth time; restore treats a flag or birth time
     it can't set as a warning. Live, an evicted package came back `hidden`
     and born 2020, and still quarantined. 118 is the remaining gap.
@@ -66,7 +66,7 @@ Conclusions:
 - The sandbox tags **every file the Provider creates, at creation**,
   whatever the location (its temp dir or the App Group). fileproviderd
   doesn't add it. Go can read it.
-- 115's strip was not early. 3d95b6e5 ran as a release build with Go
+- 115's strip was not early. 05191be8 ran as a release build with Go
   logging off, so its `sandbox kept` line (EPERM) was never written. The
   "no line logged" evidence in Context below is void.
 - The plain-file path is not clean at the source: cache file and clone are
@@ -140,7 +140,7 @@ quarantine is still EPERM (probe: remove, `0000;…;Provider;`,
 inside a package still can't be restored (now: comes back untagged, not
 Provider-tagged).
 
-**Correction (06:10, build `0992c6c1`, branch `118-qtn-user`).** Test 2's
+**Correction (06:10, build `0386f277`, branch `118-qtn-user`).** Test 2's
 build still had test 1's `files.user-selected.executable`. The fix branch
 shipped `(allow qtn-user)` alone, and live the package files came back
 `0082;6aeb12bd;Provider;` (hard bit 0x04 gone, sandbox bit 0x02 kept).
@@ -153,7 +153,7 @@ So both entitlements are needed:
 | `(allow qtn-user)` only | `0082;…;Provider;` |
 | both | none |
 
-**Closed 2026-11-04 06:15:** release build `f876e222` (both
+**Closed 2026-11-04 06:15:** release build `a99bc5c5` (both
 entitlements, notarized) live on `debugexercise`; after Evict Downloaded
 Files and a re-read, `Gap113b.nib/{classes,info,keyedobjects}.nib` show
 only `com.apple.provenance`, no quarantine; `stream reset: no`.
@@ -246,11 +246,11 @@ Found in prompts/115 (Problem 3), on domain `making`, clone
 - Harmless for a `.nib`. A materialized `.app` would be treated by
   Gatekeeper as downloaded.
 - **Removing the tag from inside the Provider does not work.** 115 tried
-  it (ccc45cc8, then 3d95b6e5) and both were reverted:
-  - 11:16, release 356cceb5: `Lremovexattr` on the restore's root
+  it (509889c5, then 05191be8) and both were reverted:
+  - 11:16, release 8abf9768: `Lremovexattr` on the restore's root
     directory failed with EPERM, which failed every package fetch
     (`fetchContents failed item=i73…i76 … operation not permitted`).
-  - 11:38, release 3d95b6e5 (EPERM tolerated and logged): the files still
+  - 11:38, release 05191be8 (EPERM tolerated and logged): the files still
     had the tag, and no `[materialize] … sandbox kept` line was logged.
     So the strip found no Provider quarantine to remove at the time it
     ran. The tag is probably added after the strip, maybe when

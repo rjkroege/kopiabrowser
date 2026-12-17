@@ -61,7 +61,7 @@ designed.
 
 Worked 2026-11-10 (group A of [[164-fp120-decisions-and-followup-fixes]],
 with [[160-persist-pending-working-set-changes-on-close]]), branch
-`worktree-agent-a9cc7623c6af95a39` from main 97063e95. Decision 3 done as
+`worktree-agent-a9cc7623c6af95a39` from main 0f947fcf. Decision 3 done as
 written.
 
 **What changed.**
@@ -108,7 +108,7 @@ Swift: `ExtensionTests.testInvalidateDetachesAWriterSessionAndTheNextProviderAdo
 (an in-process stand-in transport records ops: `repo.detach`, no
 `repo.close`, the next Extension adopts the same handle) passes on the guest.
 
-**Live, guest (build 97063e95-dirty = this branch's tree, 2026-11-10 PST):**
+**Live, guest (build 0f947fcf-dirty = this branch's tree, 2026-11-10 PST):**
 - 15:09:10 `createItem done item=i9 name=live156b.txt`, then
   `--reload-domains`: 15:09:11 `invalidate: detaching session 2`, writer
   `repo.detach handle 2 … session stays open`. No `repo.close`. The writer

@@ -12,14 +12,14 @@ related: [074, 124, 132]
 
 ## Status (2026-11-09): done
 
-Confirmed and fixed; merged to main as 37cd210e after the full merge gate.
+Confirmed and fixed; merged to main as b4ecf66a after the full merge gate.
 
 ## Problem (suspected, not verified)
 
 132 found on the VM that the writer (sandboxed launch agent) can't create
 files in FileProvider's temp dir (`NSFileProviderManager.temporaryDirectoryURL`):
 every `content.ensure` with a `destPath` there failed. The fix
-(`28035bed`) has the writer write into `<App Group>/writer-outgoing` and
+(`2ab4b0cc`) has the writer write into `<App Group>/writer-outgoing` and
 the Provider move the file into place.
 
 `DomainSession.materializePackage` (`app/KopiaExtension/DomainSession.swift`,
@@ -54,7 +54,7 @@ with `kopia restore`, unmounts and remounts (`attach.sh --reset`), copies the
 package back out of the mount and compares paths, modes, sizes, mtimes and
 content hashes.
 
-- Build 7afa4e8b (before the fix): the snapshot and `kopia restore` were
+- Build 9e58c4f3 (before the fix): the snapshot and `kopia restore` were
   correct; copying out of the remounted domain failed (`ditto: … Operation
   timed out`), with `package.materialize failed: … mkdir
   ~/Library/Containers/org.liqui.kopiabrowser.provider/Data/tmp/<uuid>:

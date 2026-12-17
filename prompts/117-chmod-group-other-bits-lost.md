@@ -49,7 +49,7 @@ mode the user set, as far as FileProvider allows. The common case,
 
 ## Context
 
-**Seen live, 2026-10-31** (112 Task 9, release 43ccc667, domain `making`,
+**Seen live, 2026-10-31** (112 Task 9, release 80626758, domain `making`,
 clone `_drafts/supragenius-hybrid-74d`):
 - `chmod 755 BlotApp.h` (it was `0644`).
 - fileproviderd sent `modifyItem fields=256` (fileSystemFlags). The item's
@@ -317,7 +317,7 @@ the Go log for `item.modify mode:`.
 
 ## Live result (2026-11-02, closed)
 
-Release 90c427d4 from `dist/export`, `debugexercise` (a slice of
+Release 6fc8df28 from `dist/export`, `debugexercise` (a slice of
 `rjkroege@adaskin:/a`) mounted r/w:
 - `echo x > r117`: the disk shows `-rw-r--r--`. The debounced snapshot
   (`kdaa1b75…`, manifest `bde93f4b…`) stores `-rw-r--r--`.

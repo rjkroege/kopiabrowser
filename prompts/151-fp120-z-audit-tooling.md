@@ -147,9 +147,9 @@ Not in the table, by design: a package's descendants (fileproviderd knows
 the package as one item, 074), and directory versions (fpstate's info-only
 `dir-version`, a built-in known limit in fpaudit).
 
-### Guest dry run (2026-11-09/10, KopiaTest, build 1acc58a2 + the fpaudit fixes below)
+### Guest dry run (2026-11-09/10, KopiaTest, build c71df648 + the fpaudit fixes below)
 
-Guest macOS 27.2 (26B123), `make vm-deploy` (guest revision 1acc58a2,
+Guest macOS 27.2 (26B123), `make vm-deploy` (guest revision c71df648,
 host Provider and registrations unchanged), `make vm-health` healthy,
 `make vm-fixture` (fresh repo and domain), `tools/vm/fpstate-probe.sh
 install`, then on the guest `~/Deploy/fp120-scenario.sh -t fp120-dry1 all`.

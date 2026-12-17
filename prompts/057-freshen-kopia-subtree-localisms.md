@@ -83,9 +83,9 @@ either; that would require the `_builds/kopia` side to stop rebasing
    flake).
 
 6. Committed as three separate commits, per design.md §Q12's "kopia subtree
-   changes always committed separately from main-tree commits": `ed8f7f5f`
-   (kopia/ only), `aac81698` (the two API-compat fixes above + this file),
-   `73662f87` (see below).
+   changes always committed separately from main-tree commits": `a87e7f33`
+   (kopia/ only), `7bd8d268` (the two API-compat fixes above + this file),
+   `8ee5befe` (see below).
 7. Full build + test + live restart, done as an explicit follow-up once it
    was safe to touch the running extension:
    - Checked for pending un-snapshotted work first. `store.bbolt` itself
@@ -108,11 +108,11 @@ either; that would require the `_builds/kopia` side to stop rebasing
      `EvictionSafetyTests.swift`, `ItemMappingTests.swift`, and
      `ExtensionTests.swift` all construct `FFIItem` by hand and none had
      been updated when `underGit` was added to `FFIItem.init` back in
-     `a12fdfac` (prompts/049) — nothing to do with this session's kopia
+     `5fbb4334` (prompts/049) — nothing to do with this session's kopia
      work, just latent breakage nobody had hit because `make test-swift`
      hadn't been run since. Fixed (threaded a default `nil`/`false` through,
      matching the existing optional-flag style) and committed separately as
-     `73662f87`. Reran: 104/104 Swift tests pass.
+     `8ee5befe`. Reran: 104/104 Swift tests pass.
    - Relaunched with `open KopiaBrowser.app --args --reload-domains`
      (`DomainModel.reloadExtension` — disconnect/reconnect, tells
      fileproviderd the extension is going away on purpose). Old
@@ -158,8 +158,8 @@ either; that would require the `_builds/kopia` side to stop rebasing
   fix-forward-on-build-errors procedure applies; `git subtree pull` is not
   usable against that branch as long as it keeps getting rebased (no stable
   shared history with what's already split into this repo).
-- Four commits total: `ed8f7f5f` (kopia/ subtree), `aac81698` (gokopiafp
-  API-compat fixes + this file), `73662f87` (unrelated pre-existing Swift
+- Four commits total: `a87e7f33` (kopia/ subtree), `7bd8d268` (gokopiafp
+  API-compat fixes + this file), `8ee5befe` (unrelated pre-existing Swift
   `underGit` test breakage, fixed because it blocked a clean
   `make test-swift`).
 - `gokopiafp/cmd/kvdump`'s runbook.md §4 description ("read-only; safe

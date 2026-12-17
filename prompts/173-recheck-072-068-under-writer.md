@@ -47,7 +47,7 @@ On the guest (KopiaTest):
 - `PutBackView.runPutBack` passed that `dirPath` unchanged to `history.putback.accept` on the destination slice. `tipDirForPath` resolves it from the slice's root, so it re-creates `lifestages/x/y` inside the slice.
 - The item lands at `/a/lifestages/lifestages/x/y`: "grafted, but at an unexpected location".
 
-Fix (branch fix-173-putback-slice, ee7ab6e0): `PutBackPath.destinationDirPath` moves the path from the source root to the destination root when both domains are of the same kopia source:
+Fix (branch fix-173-putback-slice, 15c067b8): `PutBackPath.destinationDirPath` moves the path from the source root to the destination root when both domains are of the same kopia source:
 - the full path is the source's subpath + `dirPath`;
 - the destination's subpath is stripped;
 - a path outside the destination slice is refused with a message saying where the item was;
@@ -69,6 +69,6 @@ The first Swift run failed to build because `PutBackViewTests` lacked `import Ko
 
 ## Closed 2026-11-22
 
-The user closed 173. Host Release 2b98a186 (build 3677). Live Put Back at 10:39:03: Finder's Put Back action moved `juggler.pdf` from the pinned snapshot `declutter@synthetic:/all-pdfs` (at `1996/08/06/juggler.pdf`) into the debugexercise slice of `/a`. It landed at `debugexercise/juggler.pdf`, not under `debugexercise/debugexercise/`. It was committed to `/a` at 10:39:38 (file count +1, size and mtime kept) and shows on the `a` mount.
+The user closed 173. Host Release 20c1529c (build 3677). Live Put Back at 10:39:03: Finder's Put Back action moved `juggler.pdf` from the pinned snapshot `declutter@synthetic:/all-pdfs` (at `1996/08/06/juggler.pdf`) into the debugexercise slice of `/a`. It landed at `debugexercise/juggler.pdf`, not under `debugexercise/debugexercise/`. It was committed to `/a` at 10:39:38 (file count +1, size and mtime kept) and shows on the `a` mount.
 
 This run used Finder's action. debugexercise was the only r/w domain, so `resolvePutBackDestination` grafted at the slice root. The app's File › Put Back… path translation (whole-source pin → slice, the code this issue fixed) was not exercised live. Its tests are in `PutBackViewTests`.

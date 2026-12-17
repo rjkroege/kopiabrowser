@@ -13,7 +13,7 @@ related: [055, 112]
 ## Restart notes (2026-12-16): do this next
 
 **State.** Nothing started. Last session closed 191 (merged main
-c03a0948) and filed 196; main is at a60fc072, clean, nothing pushed.
+899d1427) and filed 196; main is at bcb0f7ee, clean, nothing pushed.
 Host runs Release build 3810; nothing about this issue touches the app,
 the host deploy, or the VM.
 

@@ -10,7 +10,7 @@ tags: [ui, picker, pinned, readonly, deploy]
 related: [071, 075, 091]
 ---
 
-## Seen live (host, Release 887b5a25, 2026-11-21)
+## Seen live (host, Release 3e1d7c6b, 2026-11-21)
 
 Before a host redeploy, the user looked in KopiaBrowser and reported
 "nothing mounted". But one domain was still mounted:
@@ -55,7 +55,7 @@ Nothing at the top level says that a pinned snapshot is mounted.
   shows with the source collapsed. Under each source: live subpath and r/o
   rows first, then pinned rows by name. Row IDs carry the manifest. A
   domain whose source listing failed still gets a source row above it.
-- Guest check (build 2b11d168): `--add-domain Pin184 <source> --manifest
+- Guest check (build 1b5f8845): `--add-domain Pin184 <source> --manifest
   1a418ad3...` with the source collapsed; `ui-smoke.sh --dump` shows the
   `Pin184` / `snapshot, read-only` row. Its Unmount → "Loss Check and
   Unmount" removed the domain (gone from CloudStorage and
@@ -64,7 +64,7 @@ Nothing at the top level says that a pinned snapshot is mounted.
 
 ## Merge gate (2026-11-23)
 
-Runbook §10 on build 2b11d168 (guest): make test PASS; vm-test-swift
+Runbook §10 on build 1b5f8845 (guest): make test PASS; vm-test-swift
 --fixture PASS (ext 224, 1 skipped; app 104); vm-ui-smoke PASS;
 vm-package-roundtrip PASS; vm-e2e PASS (accept, write-accept);
 vm-fixture restored. actionaudit not needed (UI-only change).

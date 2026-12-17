@@ -98,7 +98,7 @@ why it's low priority.
 
 ## Done 2026-11-16
 
-Merged with 167 (main 0bcdbdf7), not pushed.
+Merged with 167 (main d9df0129), not pushed.
 - `opRepoOpen` decides to adopt under `Manager.mu` and counts the adopt in `prev.inflight` there. So `Session.close`'s `waitInflight` waits for the answer.
 - `Manager.adopt` builds the answer, then re-checks `m.sessions[prevHandle] == prev`. If a close removed the session, adopt releases its count, waits for that close through `closeOnce` (so the store is closed before it is reopened), and the open falls through to a fresh session.
 - `adopt_race_test.go` (`TestAdoptRacingCloseDomainNeverReturnsAClosedHandle`) uses the `adoptPauseHook` test hook.

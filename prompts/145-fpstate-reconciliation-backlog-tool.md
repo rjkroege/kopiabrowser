@@ -75,7 +75,7 @@ Built on branch `145-fpstate`. Everything in "Work" is done; see
   `-shm` written next to the source, explicit path, errors).
 - Every 080 capture replays with `-capture`; census matches in all of
   them; e6-a's `notCommitted` 1 = store dirty 1.
-- Guest (65fc5145, Debug, KopiaTest): each sample cloned the database once
+- Guest (44c072e4, Debug, KopiaTest): each sample cloned the database once
   and ran both `fpstate -headline -json` and a raw histogram; a separate
   classifier written from the W7 text agreed with `fpstate` in every
   sample (E6 129, E10 91, E13 199, E14(d) 47; 0 mismatches).
@@ -100,7 +100,7 @@ Built on branch `145-fpstate`. Everything in "Work" is done; see
   no new files after the runs. backlogserver on the host found the three
   domains by xattr and charted zeros. Not done: a host run during a real
   backlog (the issue's "ideally"; run `fpstate` the next time one occurs).
-- Full runbook §10 gate on 65fc5145: `make test`, `vm-test-swift
+- Full runbook §10 gate on 44c072e4: `make test`, `vm-test-swift
   ARGS=--fixture` (172 + 91, 0 failures), `vm-ui-smoke`,
   `vm-package-roundtrip`, `vm-e2e`, `vm-fixture`: all pass.
 

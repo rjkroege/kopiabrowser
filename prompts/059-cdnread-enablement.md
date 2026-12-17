@@ -60,7 +60,7 @@ layout) and §8 (config/token import flow).
 1. **Confirmed the built app already includes the rebased kopia tree.** The
    only Debug build present (`app/build/Debug/KopiaBrowser.app`, no Release
    build exists yet) was built 2026-08-22 18:06 — the same session/timestamp
-   as the 057 kopia-subtree freshen commit (`ed8f7f5f`, authored
+   as the 057 kopia-subtree freshen commit (`a87e7f33`, authored
    2026-08-22T18:06:01) — so the currently-built app is not stale relative to
    the subtree; the missing piece was purely the backend registration, not a
    rebuild-vs-subtree mismatch.

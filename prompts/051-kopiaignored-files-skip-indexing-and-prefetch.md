@@ -72,6 +72,6 @@ measured cost like 050.
 
 ## Update 2026-11-12
 
-- Third Task bullet (050's prefetch seeding must skip kopiaignore'd records) is moot: 050 closed 2026-11-07 via the persisted content version (76ad85de); seeding (`prefetch.Cache.Adopt`) was never built.
+- Third Task bullet (050's prefetch seeding must skip kopiaignore'd records) is moot: 050 closed 2026-11-07 via the persisted content version (d3c8685c); seeding (`prefetch.Cache.Adopt`) was never built.
 - Spotlight/enumeration half unchanged and unverified; the broader Spotlight lead is 081 (backlog).
 - Resolution (2026-11-12, user): closed, not needed. Ignored files are real local files and must be enumerated; indexing them reads local delta bytes only (no repo fetch), so it is correct and cheap; prefetch only serves repo content, which they never have. Spotlight's real cost is repo content on production (081).

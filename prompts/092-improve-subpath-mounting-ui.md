@@ -12,7 +12,7 @@ tags: [ui, domain-model, sub-path-mount]
 ## Session handoff, 2026-09-16 (read this first if resuming after a restart)
 
 > **Superseded 2026-09-19:** everything listed below as uncommitted is now
-> committed (`7f9c95b2`, "092: fix subpath rebase/commit nesting…"), the deployment
+> committed (`1592c656`, "092: fix subpath rebase/commit nesting…"), the deployment
 > gap it describes was closed on 2026-09-18, and the current restart/install
 > instructions are in [[013-release-target-keychain-icloud-auth]]'s "Session
 > handoff, 2026-09-19". Kept below as history.
@@ -235,9 +235,9 @@ behavior (mounting, disjointness rejection, removal-with-cleanup).
 
 ## Update 2026-11-12
 
-- Shipped in `7f9c95b2` (2026-09-19), in every build since: bordered destructive "Unmount" button with a confirmation dialog in `subpathDomainRow`, slice rows ordered under their source (`SnapshotPickerView.swift` `filteredSources` ordering), full-source toggle fix (`DomainModel.fullSourceReadWriteDomain`).
-- Confirmation dialog now offers "Loss Check and Unmount" / "Force Unmount" (116, `787908c5`); its wording is still the reassuring text the 2026-09-20 note asks to reword.
-- Disjointness rule narrowed by 125 (`355ba778`): only r/w slices are checked for overlap; r/o subdomains mount beside anything.
+- Shipped in `1592c656` (2026-09-19), in every build since: bordered destructive "Unmount" button with a confirmation dialog in `subpathDomainRow`, slice rows ordered under their source (`SnapshotPickerView.swift` `filteredSources` ordering), full-source toggle fix (`DomainModel.fullSourceReadWriteDomain`).
+- Confirmation dialog now offers "Loss Check and Unmount" / "Force Unmount" (116, `6224024e`); its wording is still the reassuring text the 2026-09-20 note asks to reword.
+- Disjointness rule narrowed by 125 (`1186942d`): only r/w slices are checked for overlap; r/o subdomains mount beside anything.
 - Still open: Finder-sidebar Unmount (no such action in `app/Provider/Info.plist`), claimed-dir hints while browsing, unlabeled `folder.badge.plus` trigger, breadcrumb, cancel, search, multi-slice without reopening.
 - Resolution (2026-11-12, user): stays backlog, low. The general issue exists, but UI polish can be a large effort and waits until the fundamentals work.
 

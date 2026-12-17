@@ -113,29 +113,29 @@ Acceptance met. Times are guest time (PST).
 
 - **Before:** `make vm-health` on the guest as found. Writer pid 30626
   (started 03:53:28) mapped other inodes than the deployed executable
-  and framework, and logged Go revision `d04949508687`. The deployed
-  Info.plist said `103ec63f9de6-dirty`. So the guest was already running
-  a stale writer, and the new check caught it. `d04949508687` is the
+  and framework, and logged Go revision `4069b4c0b508`. The deployed
+  Info.plist said `c9ed31d6037d-dirty`. So the guest was already running
+  a stale writer, and the new check caught it. `4069b4c0b508` is the
   host's release revision. Most likely that earlier VM build linked a
   release-stamped `build/libkopiafp.a` (one archive, shared). build.sh's
   stamp file now forces a rebuild in that case.
 - **Setup:** `make vm-fixture` (fresh r/w KopiaTest). A guest loop wrote
   `probe130-{0..4}.txt` into the mount once a second, so the Provider
   kept calling the writer through both deploys.
-- **Deploy A** (`make vm-deploy`, 946c13355f9e). rsync done 04:31:57.
+- **Deploy A** (`make vm-deploy`, 20e8f5bac4a4). rsync done 04:31:57.
   Writer 32703 started 04:32:00, mapped the deployed inodes, Go revision
-  `946c13355f9e (matches)`. Exit 0.
+  `20e8f5bac4a4 (matches)`. Exit 0.
 - **Found during A:** the stop's wait loop waited until no KopiaWriter
   ran, so a relaunched one kept it going for the full 120 s. Fixed in
-  36aef417: wait for the signalled pids only. After that each stop took
+  4b9e4bfb: wait for the signalled pids only. After that each stop took
   a second or two.
-- **Deploy B** (`make vm-deploy`, 36aef4174cf9). The race happened and
+- **Deploy B** (`make vm-deploy`, 4b9e4bfba091). The race happened and
   was handled. The first stop ended 32703. launchd relaunched 33400 at
   04:34:39, before the rsync, and it logged the old Go revision
-  `946c13355f9e`. The second stop ended 33400. The deploy's check found
+  `20e8f5bac4a4`. The second stop ended 33400. The deploy's check found
   no writer yet (passes). `make vm-health` right after: writer 33509,
   started 04:34:50 (after the 04:34:43 registration), deployed inodes,
-  Go revision `36aef4174cf9 (matches)`. The unified log's
+  Go revision `4b9e4bfba091 (matches)`. The unified log's
   `KopiaWriter started pid … rev …` lines agree for all four writers.
 - **Negative control:** on the guest, `cp -p` the deployed framework
   binary and `mv` it back (same bytes, new inode 4584489). `make
@@ -145,4 +145,4 @@ Acceptance met. Times are guest time (PST).
 - **Host:** build.sh's before/after showed the same live Provider (pid
   87610, `dist/export`) and registration in both deploys, no warnings.
 - **Left:** loop stopped and removed, `make vm-fixture`, `make vm-health`
-  healthy (writer 34290, deployed inodes, Go revision `36aef4174cf9`).
+  healthy (writer 34290, deployed inodes, Go revision `4b9e4bfba091`).

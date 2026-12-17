@@ -1,7 +1,7 @@
 ---
 id: 122
 title: "Check empirically what kvdump does against a live domain's store.bbolt, and make design.md and runbook.md say the same thing"
-status: done  # merged to main ae9e84a6 (not pushed)
+status: done  # merged to main d6d99e5f (not pushed)
 priority: low
 type: research
 created: 2026-11-03
@@ -12,11 +12,11 @@ related: [080, 120, 124, 129, 130, 142]
 
 ## Restart notes (2026-11-09)
 
-Start here. Branch `122-kvdump-live-store` (from main 7fd0330e).
+Start here. Branch `122-kvdump-live-store` (from main 856f1448).
 
 **State (2026-11-09, later):** measured on the guest (see "Results"
 below). design.md §5, runbook §4 (statement + path fix), kvdump's doc
-comment and 120 step 2 updated. Merged to main ae9e84a6. Decided: `cp -c`
+comment and 120 step 2 updated. Merged to main d6d99e5f. Decided: `cp -c`
 (clonefile) is the sound way to read a live store, and it's sufficient
 for 080 W2 (see "For 080 W2" at the end). That paragraph was copied into 080 W2 on the unmerged branch
 `080-measure-reconciliation-backlog`. The guest was restored with `make vm-fixture`
@@ -157,9 +157,9 @@ and `runbook.md` describe that one behaviour in matching words.
   reader doesn't see a contradiction.
 - Never `find` under `~/Library/CloudStorage`. Never `kill` the Provider.
 
-## Results (2026-11-09, guest goldenmac macOS 27.2 26B123, deployed e757e42907cf)
+## Results (2026-11-09, guest goldenmac macOS 27.2 26B123, deployed 205a1d757de7)
 
-kvdump built on the host from c0b8aa4c (`go build ./cmd/kvdump`, arm64) and
+kvdump built on the host from 41f6556a (`go build ./cmd/kvdump`, arm64) and
 copied to the guest's `~/Deploy/bin`.
 
 **Live r/w store** (KopiaTest, domain `31EA8229-…`, held by KopiaWriter pid

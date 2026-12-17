@@ -14,7 +14,7 @@ tags: [package, kopia, fork, restore, xattr, fetch-contents, part-of-112]
 **The gap.** Restore writes whatever the snapshot holds, but a package made
 through the mount never stored its BSD flags or birth time: `importTree` read
 only xattrs, and `EffectiveAttributes` took flags and birth time from the
-Base alone. Seen live on `debugexercise` (release 90c427d4): `Gap113.nib`
+Base alone. Seen live on `debugexercise` (release 6fc8df28): `Gap113.nib`
 copied in with `info.nib` `hidden` and `classes.nib` born 2020. The
 snapshot (`4e5ec2d2…`) kept the xattr on `classes.nib`, but neither the flag
 nor the birth time. The user chose to capture them.
@@ -39,7 +39,7 @@ in the same session and after a remount. Against the unfixed code, all
 six checks fail. Symlinks inside a package were already covered:
 `writeBundle` makes one, and every materialize test compares it.
 
-**Live, 2026-11-03** (release 64bb030e, `debugexercise` r/w): `Gap113b.nib`
+**Live, 2026-11-03** (release 9ab0b801, `debugexercise` r/w): `Gap113b.nib`
 copied in with `info.nib` `hidden` and `classes.nib` born 2020 (mtime 2022).
 The snapshot (manifest `360d560b…`) stores `flags: 32768` (UF_HIDDEN) on
 `info.nib` and `btime 2020-01-02T08:04:00Z` on `classes.nib`.
@@ -74,7 +74,7 @@ copy already has `restore.Entry` and `FilesystemOutput`.
   after a snapshot (tombstoned base children plus dirty ones), a `0755`
   mode and an mtime.
 
-**Done on the 112 branch (af456a9b, after the rebase onto main):** the
+**Done on the 112 branch (f46edf66, after the rebase onto main):** the
 fork's restore writes xattrs, flags and birth time by default, through the
 overlay's `ExtendedAttributes`. Task 4 is done: `Repo.Materialize` removes
 `org.liqui.kopiabrowser.packageType` from `destDir` after the restore. The
@@ -106,7 +106,7 @@ third option listed there), and it replaces the "x/sys/unix in gokopiafp" and
 
 - Came from the user's review of 074 (2026-10-30): a package materialize is
   "fetch whole directory", and package support should reuse the existing
-  read/write paths rather than repeat them. 074's refactor (c683ea4f) got
+  read/write paths rather than repeat them. 074's refactor (7f9d1859) got
   package.go down to one copy of each per-item step: `createEntry`,
   `registerBaseChildren`, `readContent`. The recursion and the attribute
   writing are still ours. kopia has both.

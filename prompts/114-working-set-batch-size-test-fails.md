@@ -19,7 +19,7 @@ storms. Read "Efficiency gotchas" before changing any Go code.
 
 ## Context
 
-**The failure** (found 2026-10-30 while testing 074, c683ea4f):
+**The failure** (found 2026-10-30 while testing 074, 7f9d1859):
 
 ```
 EnumeratorTests.swift:448: XCTAssertGreaterThan failed: ("0") is not greater than ("1")
@@ -29,10 +29,10 @@ EnumeratorTests.swift:448: XCTAssertGreaterThan failed: ("0") is not greater tha
 ```
 
 It fails every time: 3 of 3 runs with `-only-testing`. It fails the same way
-on `main` (13b8354c) and on 074's c9fe55d7, so it is older than 074. All
+on `main` (fcbd615c) and on 074's 687d418d, so it is older than 074. All
 other Swift tests pass.
 
-**What the test does** (added by 078, 39fafba9, 2026-09-03): it creates a
+**What the test does** (added by 078, bf3b25d2, 2026-09-03): it creates a
 directory plus 10 child directories through `session.createItem`, then calls
 `WorkingSetEnumerator.enumerateChanges` with `suggestedBatchSize: 3`. It
 expects more than one `didUpdate` call, each with 3 or fewer items. It was
@@ -57,8 +57,8 @@ snapshot (or a shorter quiet period).
 
 ## Task
 
-1. **Find the commit where it broke.** Bisect between 39fafba9 and
-   13b8354c, running only this test:
+1. **Find the commit where it broke.** Bisect between bf3b25d2 and
+   fcbd615c, running only this test:
    `make quit-app build/libkopiafp.a`, then
    `cd app && xcodebuild test -project KopiaBrowser.xcodeproj -scheme KopiaExtensionTests -configuration Debug SYMROOT=$PWD/build -destination 'platform=macOS,arch=arm64' -only-testing:KopiaExtensionTests/EnumeratorTests/testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`.
    Each step rebuilds the Swift tests (minutes). Nothing may be mounted
@@ -114,12 +114,12 @@ snapshot (or a shorter quiet period).
 ## Notes
 
 **Closed 2026-11-02: the test was wrong; no product change.** No bisect (the
-user's call): no commit broke this. The test landed in 39fafba9 and 078's own
-notes say it was "not confirmed passing" (that run was killed), and 31a2a405
-closed 078 on production evidence without re-running it. At 39fafba9
+user's call): no commit broke this. The test landed in bf3b25d2 and 078's own
+notes say it was "not confirmed passing" (that run was killed), and e310888a
+closed 078 on production evidence without re-running it. At bf3b25d2
 `item.create` already didn't call `markItemsChanged`, the same as now, so the
 feed was empty then too. The "how did it pass" question above has the answer
-"it never did" (inferred from those notes and the code, not by running 39fafba9).
+"it never did" (inferred from those notes and the code, not by running bf3b25d2).
 
 The fix fills the feed the way production does: the test now calls
 `snapshotNow()`, and `snapshot.create` queues the dirty items

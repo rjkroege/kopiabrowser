@@ -124,7 +124,7 @@ an accidental duplicate read-write domain for a source that already has
 one — is a plausible contributor to the very ID-churn pattern
 [[project_live_domain_topology]] already tracks as a live nuisance.
 
-**Fixed 2026-08-31** (`d67069d6`, alongside [[070]]): `DomainConfig.saveAll`
+**Fixed 2026-08-31** (`36148eea`, alongside [[070]]): `DomainConfig.saveAll`
 now posts a `.domainConfigChanged` notification on every persist; `DomainModel`
 observes it, plus `NSApplication.didBecomeActiveNotification` as a foreground
 fallback, and resyncs `domains = DomainConfig.loadAll()` on either — the first

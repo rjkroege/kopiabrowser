@@ -27,7 +27,7 @@ under Unavailable.
 
 **Fix.** `SnapshotPickerView.loadSources` (the re-list on appear and on every app activation) now re-lists both the pinned domains' sources and every source whose snapshot rows are cached. `BackingCheck.refreshedSnapshotRows` then replaces each cached row list of a re-listed source, newest first. Attached rows (`source\0subpath[\0ro]`) are included. A source whose re-list failed keeps its rows. Test: `testRelistReplacesCachedSnapshotRows`.
 
-**Guest (macOS 27.2, branch build a29521b5).**
+**Guest (macOS 27.2, branch build 07547217).**
 1. Pinned the oldest fixture snapshot `ee651b00…` as `Pin176` (`--add-domain … --manifest`).
 2. The picker, expanded by searching "testrepo" via System Events, showed three snapshot rows, `ee651b00…` switched on.
 3. Ran `vkopia snapshot delete ee651b00… --delete`, activated Finder, then KopiaBrowser.

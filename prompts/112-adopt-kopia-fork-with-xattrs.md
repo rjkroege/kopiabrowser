@@ -370,13 +370,13 @@ fixture.
 
 ## Progress 2026-10-30
 
-- 074 merged to main (b209b02c, closed 796de10d). This branch was rebased
+- 074 merged to main (10c19745, closed 57b2b422). This branch was rebased
   onto it. The conflicts were the overlay dirty marking (main's
   `markModified` vs this branch's `capturedMeta`; now one visitor does
   both), and `Item`/`item.create`/`item.modify` fields plus the Swift
   `CreateArgs`/`ModifyArgs`/`FFIItem` fields (both sides kept). Go builds
   and vets against the fork; the Swift extension typechecks.
-- **Task 7 done (af456a9b).**
+- **Task 7 done (f46edf66).**
   - `importTree` reads each bundle entry's xattrs with kopia's `localfs`
     (`bundleXattrs`) and stores them with `SetMetadata`.
   - The package root gets the bundle root's xattrs plus
@@ -399,7 +399,7 @@ fixture.
     `session.TestPackageXattrsAndMarkSurviveSnapshotAndRemount` (import,
     whole-set replace, snapshot, materialize, then a fresh store on the same
     source).
-- **Tests (43ccc667), on this branch's fixture:** `go test -count=1 ./...`
+- **Tests (80626758), on this branch's fixture:** `go test -count=1 ./...`
   passes. `make test-swift`: the Swift side of 112 built and ran for the
   first time, and all 7 `ItemMetadataTests` pass. The only failure is the
   known one from main (prompts/114). Two rebase fallouts were fixed:
@@ -407,11 +407,11 @@ fixture.
     now-private namespace, so it moved to `org.example.fixture`;
   - `FFIItem.packageType` (074) needed a nil default for 112's memberwise
     inits.
-- **Released and deployed:** `make release` from 43ccc667, notarized and
+- **Released and deployed:** `make release` from 80626758, notarized and
   stapled in `dist/export`. The `.dmg` signing failed on the duplicate
   Developer ID as usual. pluginkit chose ArchiveIntermediates; that was
   unregistered, so `dist/export` is the only copy. The framework contains
-  af456a9b's strings.
+  f46edf66's strings.
 - **Not yet:** Task 9 live. The user's Provider shutdown removed `making`
   (App Group `domains` was `[]`), so it has to be added again first. Then
   Task 10.
@@ -421,7 +421,7 @@ fixture.
   cause is git hard-linking objects and fileproviderd not creating items
   for new hard links (inferred). This needs its own issue.
 
-## Task 9 live, 2026-10-31 (release 43ccc667, domain `making`)
+## Task 9 live, 2026-10-31 (release 80626758, domain `making`)
 
 Clone `_drafts/supragenius-hybrid-74d`, made with `git clone --no-hardlinks`.
 - **Clone stored completely:** snapshot `k47215759…` added 232 files,

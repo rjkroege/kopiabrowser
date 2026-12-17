@@ -50,7 +50,7 @@ docs). The domain flag was never tried.
 
 A domain added before this change gets the flag only after a remove and re-add.
 
-**Gate (branch try-172, a6a957ec):**
+**Gate (branch try-172, 89dc11f0):**
 - `make test` PASS;
 - vm-test-swift: ext 224 tests, 1 skipped, 0 failures; app 95, 0 failures;
 - vm-ui-smoke, vm-package-roundtrip and vm-e2e PASS;

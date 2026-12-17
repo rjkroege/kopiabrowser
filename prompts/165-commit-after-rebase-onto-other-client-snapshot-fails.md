@@ -46,6 +46,6 @@ and subpath domains. Test first.
 
 ## Notes
 
-- Fix on group B's branch, commit 0b48623d; findings in prompts/155
+- Fix on group B's branch, commit 30abb45d; findings in prompts/155
   "New bugs". The upload handle is used only inside `CreateSnapshot`, under
   `lockSourceCommit`, so a refresh can't race an upload on it.

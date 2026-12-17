@@ -101,10 +101,10 @@ fetches all succeed before the crash.
 
 - Crash loop stopped 04:47 JST by removing the `all-pdfs` domain
   (`--remove-domain-id 776F5185-…`).
-- Go fix (Task 1 + 3) in `d030ce04`; `go test ./...` green. Swift fallback
+- Go fix (Task 1 + 3) in `12806eea`; `go test ./...` green. Swift fallback
   (Task 2) not done yet.
 - With every domain unmounted, `make release` built, notarized and stapled
-  `dist/export/KopiaBrowser.app` at `d030ce04d961` (build 3331); `spctl`
+  `dist/export/KopiaBrowser.app` at `12806eea766d` (build 3331); `spctl`
   says `accepted, source=Notarized Developer ID`. The make run then failed
   signing the `.dmg`: the login keychain holds two identical
   "Developer ID Application: Robert Kroeger (L3UL39T9CD)" identities

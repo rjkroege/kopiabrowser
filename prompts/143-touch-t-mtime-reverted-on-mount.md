@@ -60,8 +60,8 @@ Two layers drop it:
 ## Findings
 
 Fixed by group F of [[164-fp120-decisions-and-followup-fixes]] (decision
-5), branch `worktree-agent-a2cdc488706c6015b`: 98589295 (tests first),
-ccd8014e (fix). Details of the run also in
+5), branch `worktree-agent-a2cdc488706c6015b`: 53c12706 (tests first),
+32e2845e (fix). Details of the run also in
 [[154-create-mayalreadyexist-without-contents-retries-forever]] Findings.
 
 - **Swift:** `modifyItem` forwards `modTime` whenever
@@ -89,7 +89,7 @@ ccd8014e (fix). Details of the run also in
   before: `("1600000000.0") is not equal to ("1577836800.0")`; after:
   passes, plus a `[.creationDate, .contentModificationDate]` call with
   nothing pending).
-- **Live on the guest (macOS 27.2, KopiaTest, build ccd8014e):**
+- **Live on the guest (macOS 27.2, KopiaTest, build 32e2845e):**
   `touch -t 202001010000 README.txt` (materialized) and
   `touch -t 202101010000 f143dir/new.txt` (local). The Provider log has
   exactly one `modifyItem start ... fields=192 ... contents=false` per
@@ -106,6 +106,6 @@ ccd8014e (fix). Details of the run also in
   shows in the diff (the same for a chmod). A tool limit, not a lost write.
 - Not run: `fpstate-probe.sh rows` (the absence of a second `fields=192`
   showed nothing was looping).
-- **Live on the host (2026-11-11, Release c28b6ef0):** the user set a
+- **Live on the host (2026-11-11, Release c707c79f):** the user set a
   file's date with `touch` in a r/w mount and confirmed it kept the
   correct time. Done.

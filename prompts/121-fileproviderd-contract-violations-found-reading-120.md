@@ -151,23 +151,23 @@ non-bugs get a one-line refutation with the evidence.
 - 9: fixed in [[135-rw-capabilities-cached-after-domain-turns-ro]]
   (branch `135-rw-capabilities-after-ro`, VM-verified 2026-11-07 for create/modify): r/o
   create/modify → `.cannotSynchronize`, delete → `.deletionRejected`.
-- 6: fixed by 050 (`76ad85de`, `commit_refetch_test.go`), found by 120's
+- 6: fixed by 050 (`d3c8685c`, `commit_refetch_test.go`), found by 120's
   drift check 2026-11-09.
 - 7: refuted, the state can't be reached. Pinned by
-  `TestDirtySymlinkWithBaseIsUnreachable` (146, b2083d92).
-- 8: fixed in [[146-fp120-item-builders-item-for]] (b2083d92): `itemFromDirEntry`
+  `TestDirtySymlinkWithBaseIsUnreachable` (146, 0ac66f0a).
+- 8: fixed in [[146-fp120-item-builders-item-for]] (0ac66f0a): `itemFromDirEntry`
   sets `UnderGit`.
-- 12: fixed in 146 (fca0588b): `makeItem(_:from:)` takes the answering
+- 12: fixed in 146 (5bb70a4e): `makeItem(_:from:)` takes the answering
   session; VM test red then green.
-- 1: fixed in [[148-fp120-mutation-answers-create-modify-delete]] (4998f974):
+- 1: fixed in [[148-fp120-mutation-answers-create-modify-delete]] (04588f89):
   `store.ErrUnknownItem` → success.
-- 10: fixed in 148 (4998f974): the header requires it; purged descendants go
+- 10: fixed in 148 (04588f89): the header requires it; purged descendants go
   to `markItemsRemoved`.
 - 5, 11: decision proposals in 148, waiting on the user (5's mtime half is
   143).
-- 3: fixed in [[147-fp120-working-set-feed-anchors-lifecycle]] (9e2391c5,
-  44d03433).
-- 4: dead signalling removed in 147 (70489009); 044 worked through the feed.
+- 3: fixed in [[147-fp120-working-set-feed-anchors-lifecycle]] (be8f44c9,
+  fe00e728).
+- 4: dead signalling removed in 147 (2c248dfc); 044 worked through the feed.
 - 2: mostly fixed by the writer move; residual windows W1-W4 in 147, the
   graceful-exit case filed as [[156-invalidate-closes-writer-session]];
   stage 1 is [[160-persist-pending-working-set-changes-on-close]], batching is [[161-page-working-set-feed-by-suggested-batch-size]], W2/W3 measurement (journal decision after it) is [[162-measure-working-set-loss-windows-w2-w3]].
@@ -176,14 +176,14 @@ non-bugs get a one-line refutation with the evidence.
 
 - Status → done. Every item has a result; the remaining work is tracked
   in named issues.
-- 1: 148 (4998f974). 2: writer move + 156/160 (stage 1, group A a2e8704d)
-  + 161 (paging, 3142e79f); journal (stage 2) decided from 162's numbers
-  (162 review). 3: 147 (9e2391c5, 44d03433). 4: 147 (70489009). 5: 143 +
-  164 decision 5 (group F 31803d01): mtime stored alone,
+- 1: 148 (04588f89). 2: writer move + 156/160 (stage 1, group A 1f14d489)
+  + 161 (paging, d4756c7d); journal (stage 2) decided from 162's numbers
+  (162 review). 3: 147 (be8f44c9, fe00e728). 4: 147 (2c248dfc). 5: 143 +
+  164 decision 5 (group F 0a7929f1): mtime stored alone,
   `stillPendingFields` always empty; unstored fields documented in
-  design.md §5.2. 6: 050 (76ad85de). 7: refuted (146). 8: 146 (b2083d92).
-  9: 135. 10: 148 (4998f974). 11: 164 decisions 6 (`.mayAlreadyExist`
+  design.md §5.2. 6: 050 (d3c8685c). 7: refuted (146). 8: 146 (0ac66f0a).
+  9: 135. 10: 148 (04588f89). 11: 164 decisions 6 (`.mayAlreadyExist`
   matching) and 8 (stale delete → `.deletionRejected`), group F
-  31803d01; modify stays LWW (Q8); live reimport check pending in 154
-  (review). 12: 146 (fca0588b).
+  0a7929f1; modify stays LWW (Q8); live reimport check pending in 154
+  (review). 12: 146 (5bb70a4e).
 - Unfixed and untracked: none.

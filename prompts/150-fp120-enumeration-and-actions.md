@@ -69,7 +69,7 @@ token.
 
 ### Findings
 
-Branch `worktree-agent-af37a0376a047bf3c` (base d250c64f).
+Branch `worktree-agent-af37a0376a047bf3c` (base 32e5df17).
 
 - **B step 1 (I1, I2): property test added, passes after the B3 fix.**
   `TestDirEnumerateProperty` (`session/enumerate_property_test.go`, 915ffa0b):
@@ -82,7 +82,7 @@ Branch `worktree-agent-af37a0376a047bf3c` (base d250c64f).
   (fixed, below) and a rebase bug (New bugs 1). To keep it green until that
   is fixed, `propCommitMovesBeforeRebase = true` makes A commit pending
   moves before a rebase; set it false to reproduce.
-- **B step 3: confirmed and fixed** (d7f06648). The header
+- **B step 3: confirmed and fixed** (10af524a). The header
   (`NSFileProviderReplicatedExtension.h`, `enumeratorForContainerItemIdentifier`)
   says: a container that "does not exist in the provider" → `NoSuchItem`;
   "This is also used to subscribe to live updates for a single document";
@@ -101,7 +101,7 @@ Branch `worktree-agent-af37a0376a047bf3c` (base d250c64f).
   Tests: `TestOpDirEnumerateErrors` (changed), `TestPackageEnumerateListsNothing`,
   and Swift `testDirectoryEnumeratorUnknownContainerFinishesWithError` (now
   asserts `noSuchItem`) and `testDirectoryEnumeratorNonDirectoryContainerListsNothing`.
-- **B step 2: guarantee decided and pinned** (d7f06648, Swift,
+- **B step 2: guarantee decided and pinned** (10af524a, Swift,
   `EnumeratorTests`; design.md §6). Within one `DirectoryEnumerator`
   instance, every child is listed exactly once, as of the first page. That
   includes children deleted between pages, which are still listed. A
@@ -124,7 +124,7 @@ Branch `worktree-agent-af37a0376a047bf3c` (base d250c64f).
   either path (Release builds log nothing). Side observation: 9
   `enumerator(for: root)` and 32 `enumerator(for: trash)` lines have no
   following `enumerateItems`/`enumerateChanges` line.
-- **C step 3: done** (a72eb3b1). `DirectoryEnumerator.enumerateChanges` now
+- **C step 3: done** (eb3b439f). `DirectoryEnumerator.enumerateChanges` now
   logs `dir.enumerateChanges called …` at `.error`, and runbook §2 has the
   grep. The answer is unchanged. **Decision proposal:** keep "no changes,
   same anchor" until a hit shows up. Don't answer `.syncAnchorExpired` there
@@ -153,7 +153,7 @@ Branch `worktree-agent-af37a0376a047bf3c` (base d250c64f).
   line raised to `.error`/`.notice` so the call is seen. That's one line,
   left for the user to approve. If counts drop after re-enumeration, seed
   with `ModifiedRecords`.
-- **K (I5, I9): store side confirmed for all four actions** (bb66baba,
+- **K (I5, I9): store side confirmed for all four actions** (59ced2f3,
   `session/actions_test.go`, all pass). For each action, every item the
   working-set feed reports is reported once and equals `item.get` and its
   parent's `dir.enumerate` entry (`reflect.DeepEqual`).
@@ -171,8 +171,8 @@ Branch `worktree-agent-af37a0376a047bf3c` (base d250c64f).
   completes with `noSuchItem` (`Extension.swift` performAction). It's a
   completion error, not an item answer, so there's no disk effect; not
   checked against a header.
-- **Swift tests, VM run 2026-11-09** (guest 27.2, build a72eb3b1-dirty =
-  6d409b0d; `make vm-test-swift ARGS=--fixture`): ext 177 tests, 0 failures,
+- **Swift tests, VM run 2026-11-09** (guest 27.2, build eb3b439f-dirty =
+  321aa519; `make vm-test-swift ARGS=--fixture`): ext 177 tests, 0 failures,
   1 skipped (an existing SharedConstants test). App 91 tests, 0 failures.
   The six new or changed `EnumeratorTests` passed. `make vm-health` was
   healthy, and `make vm-fixture` restored the fixture afterwards.

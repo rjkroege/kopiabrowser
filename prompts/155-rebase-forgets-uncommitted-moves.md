@@ -63,7 +63,7 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
 
 ## Findings
 
-2026-11-10, group B of prompts/164 (worktree branch, base main 97063e95).
+2026-11-10, group B of prompts/164 (worktree branch, base main 0f947fcf).
 
 - **Both shapes confirmed independently**, plus three more of the same root
   cause (pairing a record with the upstream listing by its *current* name).
@@ -112,7 +112,7 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
   `KFP_PROP_SEEDS=300` (80 steps each, 526 s). `go test .` and
   `./store/` pass.
 - design.md §5.2 "Transitions" gains a **Rebase** bullet.
-- **Guest (build 7d911fd0, 155+157):** `make vm-deploy`, `vm-health`
+- **Guest (build 85a1bd53, 155+157):** `make vm-deploy`, `vm-health`
   healthy; `vm-test-swift ARGS=--fixture` ext 190 tests (1 skipped, 0
   failures), app 91 (0 failures); `vm-e2e` PASS (accept, write-accept).
   A write+rebase exercise with uncommitted moves (mount commit 4a0d459d →
@@ -154,7 +154,7 @@ writer's snapshot, the same way an uncommitted content edit does (LWW).
     reads, but `Refresh` there was already called concurrently with reads
     (every poll and listing).
   - design.md §8 "Concurrency" says so.
-- **Guest rerun on 0b48623d (155 + 157 + 165):** `vm-health` healthy;
+- **Guest rerun on 30abb45d (155 + 157 + 165):** `vm-health` healthy;
   `vm-test-swift ARGS=--fixture` ext 190 tests (1 skipped, 0 failures), app 91
   (0 failures). The same exercise: mount commit ecc64187 (b155/f1, f2,
   sub/) → `mv b155/f1 b155/sub/f1`, `mv b155/f2 b155/g2` → CLI snapshot

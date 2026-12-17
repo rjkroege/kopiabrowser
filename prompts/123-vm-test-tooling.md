@@ -215,7 +215,7 @@ registration, nothing in the host log.
 - [x] One command starts the VM and reports health, and fails if the guest is
   signed in (`make vm-start`; verdict `icloud`, exit 4).
 - [x] One command builds on the host and deploys the app and kopia CLI
-  (`make vm-deploy`); guest `KopiaGitRevision` = host build (`987733794e8b-dirty`).
+  (`make vm-deploy`); guest `KopiaGitRevision` = host build (`7a25aaabda05-dirty`).
 - [x] Throwaway repo created on the guest, attached, KopiaTest mounted and
   serving; `vm-kopia` deleted a snapshot and ran `maintenance run --full`.
 - [x] UI smoke test passes (`make vm-ui-smoke`: the window lists KopiaTest).

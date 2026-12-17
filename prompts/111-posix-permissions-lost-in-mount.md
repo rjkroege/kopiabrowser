@@ -10,7 +10,7 @@ tags: [permissions, mode, fileprovider, fidelity, resume]
 ---
 
 > **Done 2026-10-31 by prompts/112, within FileProvider's limit** (live check on
-> `making`, release 43ccc667). kopia now keeps and restores the full mode,
+> `making`, release 80626758). kopia now keeps and restores the full mode,
 > and the mount shows the owner's real bits, execute included
 > (`BlotApp.h` `-rwx------`). Group/other cannot be expressed through
 > FileProvider: an item that came from a snapshot shows them empty
@@ -71,7 +71,7 @@ changes made in the mount should reach the next snapshot.
    (see the `kopiabrowser-deployment` skill). Unified log: `/usr/bin/log`,
    never bare `log`. Never `find` recursively on the mount. Read `store.bbolt`
    only from a `cp` copy (`go run ./cmd/kvdump -store <copy> -item <id>`).
-2. **State on 2026-10-15:** release build `b4dc84d2` (branch
+2. **State on 2026-10-15:** release build `b5e1c0e8` (branch
    `074-package-create-stores-contents`) deployed from `dist/export`;
    `making` mounted as domain state directory
    `domains/4B0DBBE9-02A8-4DD9-8C8F-443F05F3F3A0`. Re-check all of this

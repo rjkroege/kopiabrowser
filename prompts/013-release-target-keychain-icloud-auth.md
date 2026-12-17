@@ -25,7 +25,7 @@ flow (§0).
 **Closed out:**
 
 1. ~~Fresh release dmg from a clean commit~~ — DONE 2026-09-21: `make release`
-   (SIGN=devid, NOTARIZE=1) from clean commit `8e11f889` built
+   (SIGN=devid, NOTARIZE=1) from clean commit `6b51904e` built
    `releases/KopiaBrowser-8e11f8899acc.dmg`; notarization Accepted (submission
    `ed6d44ca-5835-4e0c-ba8f-ad4fb2789091`), app and dmg stapled, both `spctl` checks
    `accepted, source=Notarized Developer ID`. Copied to the VM 2026-09-22 (see item 2).
@@ -34,7 +34,7 @@ flow (§0).
    - `8e11f8899acc.dmg` installed and launched on the VM (macOS 26.6.2): mounted a
      domain (`moviez`) using the repository connection already present from the
      2026-09-20 run, cross-process (app→Keychain→extension), no token pasted.
-     Extension log: `extension init for domain ... rev 8e11f8899acc` →
+     Extension log: `extension init for domain ... rev 6b51904e9b7b` →
      `opened domain moviez` → `session opened`.
    - Attempted to test **deletion** in isolation: turned off "Passwords and Keychain"
      sync on the VM, deleted the local Keychain item, turned sync back on, rebooted.
@@ -68,7 +68,7 @@ flow (§0).
 
 **Also 2026-09-21:** `make test-swift-app` now passes `ENABLE_DEBUG_DYLIB=NO` (Xcode 27's
 debug-dylib app left the hosted test bundle unable to load `@rpath/KopiaBrowser.debug.dylib`;
-`3313df8e`). Results: `make test` green; `make test-swift` 140 pass, 1 known failure
+`59544e52`). Results: `make test` green; `make test-swift` 140 pass, 1 known failure
 ([[094-enumeratorTests-working-set-batch-size-test-fails]]); `make test-swift-app` 61 pass.
 `kopia/` was checked against the fork with the new `tools/vendor-kopia.sh` (runbook §7.1):
 identical to `localisms` `b19700a1`.

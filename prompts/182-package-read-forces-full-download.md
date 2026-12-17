@@ -16,7 +16,7 @@ related: [074, 076, 179, 180, 181, 187]
 to a type conforming to `com.apple.package` is reported as a package, and
 evicting it makes the package root dataless. ThumbnailsAgent leaves a
 dataless root alone. See "Fix" and "Update 2026-11-26 (host)" at the end.
-Branch `fix-182`, Release 530631de (build 3704) on the host.
+Branch `fix-182`, Release 116d35e6 (build 3704) on the host.
 
 Left over:
 - Item 4 of the revised plan below: **answered 2026-11-26, it passes.**
@@ -29,7 +29,7 @@ Left over:
 
 ## Restart notes (2026-11-26, historical)
 
-**State.** Branch `investigate-182` (off main f492db57), nothing
+**State.** Branch `investigate-182` (off main 0be96810), nothing
 committed, no app code changed. Uncommitted: `tools/vm/package-thumbnail-check.sh`
 (`stubtype`, `prep`, `run icon|list|live|ql|coord|none`; `KIND=vm`,
 `PKGSRC=cli`, `NAME=`, `EVICT=hierarchy`), `tools/check-182-host.sh` (since
@@ -121,7 +121,7 @@ So evicting any large package that a Finder window shows brings it straight
 back. Question 1 is answered. The open work is questions 2–5: how to stop
 the thumbnail read, or keep it from forcing a recursive materialize.
 
-## Seen live (host, Release 887b5a25, 2026-11-15)
+## Seen live (host, Release 3e1d7c6b, 2026-11-15)
 
 Domain "software" (C67C81C8), folder `virtual-machines`, holding two UTM bundles: `Debian 11 (Xfce).utm` (~2 GB) and `macOS 2.utm` (56.3 GB disk image).
 
@@ -173,7 +173,7 @@ Next for question 2/3: does the thumbnailer still read if the package's members 
 
 Branch investigate-182, new script `tools/vm/package-thumbnail-check.sh`
 (`prep`, then `run icon|list|live|ql|none`; `PKGSRC=cli`, `EVICT=hierarchy`).
-Guest build a30196c8, a `.rtfd` holding a 1 GB random `big.bin`.
+Guest build 6f44ace0, a `.rtfd` holding a 1 GB random `big.bin`.
 
 **A package written through the mount** (the writer records it with the
 `org.liqui.kopiabrowser.packageType` xattr, so we report it as one package
@@ -268,7 +268,7 @@ fix from the restart notes.
   doesn't depend on what makes the thumbnailer read.
 - `prep` now refuses with under 4 GB free (see 5).
 
-Guest a30196c8, runs of 2026-11-26 (the guest clock reads 11-25 ~20:40–21:00).
+Guest 6f44ace0, runs of 2026-11-26 (the guest clock reads 11-25 ~20:40–21:00).
 
 1. **The mechanism is reproduced.** A `.t182vm` snapshotted by the kopia CLI
    (no packageType, reported as a folder), all members downloaded, then
@@ -329,7 +329,7 @@ were back by 13:55:17.66, in 0.75 s, because the local kopia cache (137)
 served them, not the repository. With a cold cache this is a real download.
 Afterwards the root's flags are 0 and every member's are 0x40 (local).
 
-**Guest (a30196c8), `evictUbiquitousItem` on the package directory (the
+**Guest (6f44ace0), `evictUbiquitousItem` on the package directory (the
 script's default evict, `run none`), after every member was read:**
 
 | Package | Reported as | Root after evict | Members |
@@ -390,7 +390,7 @@ Tests: `store.TestPackageTypeByExtension`,
 reported as a package after a remount: lists nothing, one evictable
 candidate, materializes whole). `go test ./...` passes.
 
-Guest (build f492db57-dirty, fresh fixture), CLI-snapshotted `.t182vm`:
+Guest (build 0be96810-dirty, fresh fixture), CLI-snapshotted `.t182vm`:
 - It now arrives as a package: root 0x40, members untracked.
 - `EVICT=hierarchy run none`: the root goes **dataless** (0x40000060).
 - `run coord`: one package fetch, with no "demoted package" or recursive
@@ -409,7 +409,7 @@ already in snapshots are now packages too.
 
 ## Update 2026-11-26 (host): the fix holds
 
-Host Release 530631de (build 3704), after a remount of "software". The
+Host Release 116d35e6 (build 3704), after a remount of "software". The
 user ran Remove Download on `Debian 11 (Xfce).utm` itself. Its root went
 dataless, and it stayed dataless with `virtual-machines` open in Finder
 icon view: ThumbnailsAgent did not re-download it. This is the first host

@@ -11,7 +11,7 @@ tags: [eviction, package, quarantine, xattr, hardlink, git]
 
 ## Update 2026-10-31: live check; quarantine strip removed
 
-- **Problem 1 verified live** (release 3d95b6e5, domain `making`). The
+- **Problem 1 verified live** (release 05191be8, domain `making`). The
   user ran Evict Downloaded Files on the whole
   `_drafts/supragenius-hybrid-74d` (item i40) at 11:37:39:
   `EvictHierarchy done: evicted=227 skippedDirty=0 failed=0`. All four
@@ -19,10 +19,10 @@ tags: [eviction, package, quarantine, xattr, hardlink, git]
   `compressed,dataless` on the package directory); the files inside were
   not listed separately. Re-reading `MainMenu.nib` ran
   `package.materialize` (`fetchContents done item=i82 bytes=0`).
-- **Problem 3's strip removed** (reverted ccc45cc8 and 3d95b6e5). Live:
-  - Release 356cceb5: `Lremovexattr` on the restore root failed with EPERM,
+- **Problem 3's strip removed** (reverted 509889c5 and 05191be8). Live:
+  - Release 8abf9768: `Lremovexattr` on the restore root failed with EPERM,
     which failed every package fetch (`fetchContents failed item=i73…i76`).
-  - Release 3d95b6e5, EPERM tolerated: the re-read `MainMenu.nib` files
+  - Release 05191be8, EPERM tolerated: the re-read `MainMenu.nib` files
     still had `0086;6ae5548c;Provider;`, and the strip logged nothing, so
     it found no tag to remove when it ran.
   - The approach is out. Problem 3 is now prompts/118: build package files
@@ -44,8 +44,8 @@ tags: [eviction, package, quarantine, xattr, hardlink, git]
 
 ## Update 2026-10-31: rebased onto main after 112
 
-- Rebased onto main (79f93252 + 7f69ccfe), as e4e8806e, ccc45cc8 and
-  666326e7. Problem 1's commit applied cleanly.
+- Rebased onto main (d413fd4e + 8c869e24), as 89027a0d, 509889c5 and
+  293a139f. Problem 1's commit applied cleanly.
 - Problem 3, adjusted for 112. Since 112, restore writes an item's stored
   xattrs, and its `setxattr` overwrites the sandbox's tag. So after a
   restore, a quarantine that the item really had names the downloading app

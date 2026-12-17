@@ -18,7 +18,7 @@ Terms as in design.md §0.
 - **First check whether the 13 s was a warm cache** (see "Is the comparison
   fair?"). If it was, the gap is smaller than 8x, and the first job is a
   fair measurement, not a fix.
-- The host runs the notarized release with KopiaWriter (124, `f07ae4b4`
+- The host runs the notarized release with KopiaWriter (124, `ea61ea23`
   plus a `-dirty` stamp). Every download goes through the writer.
 
 - 124 closed 2026-11-07; its download-speed re-test and any performance
@@ -128,8 +128,8 @@ per-byte overhead (the sequential 4 MB fill of the prefetch cache file, then the
 
 ## Update 2026-11-12
 
-- Side finding fixed: the prefetch cache is now byte-capped (132 done, `007f4c14`, `prefetch.DefaultMaxBytes` = 2 GiB), so a 13 GB Download Now no longer leaves 13 GB in `store/prefetch`; with the writer the clone is Go-side into the App Group (`28035bed`).
-- Core gap unchanged: none of the four measurements made; `prefetch.Cache.growTo` still a sequential 4 MB `growChunk` loop (only change: errors on a short read, `dea9d9af`).
+- Side finding fixed: the prefetch cache is now byte-capped (132 done, `4da46e57`, `prefetch.DefaultMaxBytes` = 2 GiB), so a 13 GB Download Now no longer leaves 13 GB in `store/prefetch`; with the writer the clone is Go-side into the App Group (`2ab4b0cc`).
+- Core gap unchanged: none of the four measurements made; `prefetch.Cache.growTo` still a sequential 4 MB `growChunk` loop (only change: errors on a short read, `db478a51`).
 
 ## Update 2026-11-12
 
@@ -165,10 +165,10 @@ Folder `moviez/G`: 21 files, 30.2 GB (largest 5.62 GB). Both caches cleared befo
 | new, 8 readers | 37.9 s, 113 MB/s | — |
 
 - Five files under 1.2 GB, legacy, warm: ~400 MB/s each, 1.1 GB/s total; the reopen cost grows with file size.
-- §10 gate on 887b5a25: `make test`, `vm-test-swift --fixture` (ext 214/0 failed, app 91/0), `vm-e2e` (accept, write-accept), `vm-package-roundtrip` pass; `vm-ui-smoke` PASS after the guest was unlocked.
-- Host Release 887b5a25 (build 3607, notarized) deployed 2026-11-13 (user go-ahead). Same Download Now of `moviez/G`, app kopia cache emptied first (build/dl128-fixed-2026-11-13.ndjson):
+- §10 gate on 3e1d7c6b: `make test`, `vm-test-swift --fixture` (ext 214/0 failed, app 91/0), `vm-e2e` (accept, write-accept), `vm-package-roundtrip` pass; `vm-ui-smoke` PASS after the guest was unlocked.
+- Host Release 3e1d7c6b (build 3607, notarized) deployed 2026-11-13 (user go-ahead). Same Download Now of `moviez/G`, app kopia cache emptied first (build/dl128-fixed-2026-11-13.ndjson):
 
-| run | `kopia restore` | before (2026-11-13 04:50) | after (887b5a25) |
+| run | `kopia restore` | before (2026-11-13 04:50) | after (3e1d7c6b) |
 |---|---|---|---|
 | cold | 349.2 s, 88 MB/s | 351.8 s, 86 MB/s | 264.8 s, 114 MB/s |
 | warm | 34.5 s, 896 MB/s | 70.3 s, 430 MB/s | 28.5 s, 1063 MB/s |

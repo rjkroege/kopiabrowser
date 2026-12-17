@@ -17,7 +17,7 @@
 #   control     read whole, evict the file, read whole. Must pass.
 #
 # Before the fix: down, down-mid, tail-evict FAIL every time (2026-11-28,
-# guest build 88003d7f); forward and hole fail with 32 MiB chunk replies
+# guest build b517b5d5); forward and hole fail with 32 MiB chunk replies
 # (prototype). PASS when every case reads back the file.
 #
 #   tools/vm/partial-range-check.sh [CASE ...]     default: all

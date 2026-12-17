@@ -298,7 +298,7 @@ fileproviderd lines from `/usr/bin/log`, process `fileproviderd`.
 
 ### Closed (2026-11-07)
 
-Done by the persisted content version (76ad85de): a file this session
+Done by the persisted content version (d3c8685c): a file this session
 uploads is no longer re-downloaded after its commit, verified live in the
 VM. The title's approach, seeding the prefetch cache from the delta file,
 was not built. It would only help after fileproviderd evicts its own copy
@@ -306,7 +306,7 @@ was not built. It would only help after fileproviderd evicts its own copy
 still needs the byte-cap vs. size-threshold decision. File it separately if
 that case matters.
 
-### Host live check (2026-11-07, release d04949508687)
+### Host live check (2026-11-07, release 4069b4c0b508)
 
 Domain debugexercise (throwaway source, r/w, via KopiaWriter,
 `stream reset: no`). 50 MB random file `c050-live-060959.bin` (item i8,

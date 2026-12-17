@@ -35,12 +35,12 @@ rebase stats log a removal that the repository diff doesn't show.
 
 ## Evidence
 
-- 2026-12-15, guest build of `fix-191-stall` (14ab16ac): 3 of 3 runs fail
+- 2026-12-15, guest build of `fix-191-stall` (6098f8dc): 3 of 3 runs fail
   identically (build/gate-191stall.log, build/merge126-rerun1.log,
   build/merge126-rerun2.log).
-- 2026-12-15, guest build of main ee8f2876 (no fix-191-stall): same
+- 2026-12-15, guest build of main 8841bfbb (no fix-191-stall): same
   mismatch (build/merge126-main.log). So it is not the 191 stall fix.
-- 2026-12-08: the same code (fix-191 rebased onto 190, now main a5c43ef4)
+- 2026-12-08: the same code (fix-191 rebased onto 190, now main d070795d)
   passed vm-merge126 with actionaudit clean, twice. Something other than
   the session code changed since: the guest fixture, the kopia CLI on the
   guest, timing, or the check script.

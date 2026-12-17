@@ -104,7 +104,7 @@ untouched and will start accumulating drift again the next time it (rather
 than `--reset-domains` or the UI's `removeDomain(_:)`) is used to quiesce a
 single domain. Root cause and task below are still open.
 
-**Fixed 2026-08-31** (`d67069d6`, done alongside
+**Fixed 2026-08-31** (`36148eea`, done alongside
 [[071-domainmodel-stale-toggle-state]] under the same "notify running
 providers of config changes" umbrella): `--remove-domain-id`'s completion
 handler now calls `DomainConfig.saveAll(DomainConfig.loadAll().filter { $0.id

@@ -170,7 +170,7 @@ WhereFroms, FinderComment, `org.example.plain169`, and
 A1 and A2 are checked by `kopia restore` from the next snapshot. B is
 checked with `xattr -l`.
 
-| name | A: mount→repo, main (24322756) | A: mount→repo, with key | B: repo→mount, main | B: repo→mount, with key |
+| name | A: mount→repo, main (40281093) | A: mount→repo, with key | B: repo→mount, main | B: repo→mount, with key |
 |---|---|---|---|---|
 | `kMDItemWhereFroms` | lost | **stored** | not on disk | **on disk** |
 | `kMDItemFinderComment` | lost | **stored** | not on disk | **on disk** |
@@ -210,7 +210,7 @@ disk. That settles the Task's open guest check.
 This seems reasoanble.
 ## Result (2026-11-11)
 
-Fixed on branch `fix-166-169` (5dcd691c), as in Task:
+Fixed on branch `fix-166-169` (0a85b25d), as in Task:
 
 - The Info.plist key lists WhereFroms and FinderComment.
 - `Item.additionalSyncableXattrs` and `fileProviderSyncs` count a listed

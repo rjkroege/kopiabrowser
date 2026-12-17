@@ -12,7 +12,7 @@ related: [018, 050, 125]
 
 ## Problem
 
-Found in the VM during 125's live check (2026-11-07, build `103ec63f9de6-dirty`,
+Found in the VM during 125's live check (2026-11-07, build `c9ed31d6037d-dirty`,
 fresh `make vm-fixture`). `cat empty.txt` (the fixture's 0-byte file) fails
 with `Operation timed out` (ETIMEDOUT) on every mount: the r/w `KopiaTest`,
 pinned, and live read-only domains alike. It still fails on a second
@@ -26,7 +26,7 @@ The Provider logs, once per attempt:
 
 ## Status (2026-11-08): done (reviewed and accepted by the user)
 
-Done. Fixed on branch `136-empty-file-partial-fetch` (`2108523d`, rebased from `a55290e2`). Go
+Done. Fixed on branch `136-empty-file-partial-fetch` (`e376d555`, rebased from `a55290e2`). Go
 tests pass on the host, Swift tests pass on the VM, and the live check
 on the VM passes on r/w, r/o and pinned subdomains (see Live check). Merged
 to main.

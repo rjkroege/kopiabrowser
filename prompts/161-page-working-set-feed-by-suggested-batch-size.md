@@ -73,7 +73,7 @@ commit or rebase is.
 
 ## Findings (2026-11-10, group G of prompts/164)
 
-### 1. Experiment, base build 47db0afc (guest KopiaTest, macOS 27.2)
+### 1. Experiment, base build 4db25ece (guest KopiaTest, macOS 27.2)
 
 **The 100x limit is per finish, not per call.** So paging is a bug fix,
 not hardening. `suggestedBatchSize` was 200 throughout.
@@ -112,7 +112,7 @@ not hardening. `suggestedBatchSize` was 200 throughout.
   loses the drained reply, and fileproviderd counts it as an unannounced
   death (a stream-reset risk, runbook §0).
 
-### 2. The fix (commit 76a69cdc)
+### 2. The fix (commit 9f48452c)
 
 - `Session.drainPendingPage(n)` takes at most `n` IDs from the pending
   sets: removed first, then updated, each sorted. The rest stays pending,
@@ -144,7 +144,7 @@ not hardening. `suggestedBatchSize` was 200 throughout.
   After it, all four pass (`151 IDs in 151 pages for suggestedBatchSize
   1`), and so does `make test` (session 512 s, 0 FAIL).
 
-### 3. Rerun, paged build 76a69cdc
+### 3. Rerun, paged build 9f48452c
 
 - **Create** (`batch161-paged`): this time the import took 4 min, so **one
   commit covered all 20,100 files** (manifest `97f07952…`,
@@ -164,7 +164,7 @@ not hardening. `suggestedBatchSize` was 200 throughout.
   Skipping the rebase while `more` is pending would avoid that. Not done:
   the issue didn't ask for it.
 
-### Gate (branch build 76a69cdc on the guest)
+### Gate (branch build 9f48452c on the guest)
 
 - `make test`: PASS (0 FAIL).
 - `make vm-test-swift ARGS=--fixture`: ext 200 tests, 1 skipped, 0

@@ -122,7 +122,7 @@ KopiaBrowser.app/Contents/MacOS/KopiaBrowser --list-domains [--json]
 
 ## Update 2026-11-12
 
-- Partial building block only: `gokopiafp/fpdb/domains.go` `Mounted()`/`Resolve()` (145, `65fc5145`) lists mounted domains (id, name, mount) from the CloudStorage folder xattr, used by `fpstate` and `backlogserver -domain`. No `--list-domains` in the app; no DomainConfig/fileproviderd/Provider-binary cross-check; `tools/quit-app.sh` still uses `pgrep`.
+- Partial building block only: `gokopiafp/fpdb/domains.go` `Mounted()`/`Resolve()` (145, `44c072e4`) lists mounted domains (id, name, mount) from the CloudStorage folder xattr, used by `fpstate` and `backlogserver -domain`. No `--list-domains` in the app; no DomainConfig/fileproviderd/Provider-binary cross-check; `tools/quit-app.sh` still uses `pgrep`.
 - 075's `BackingCheck` now exists for reuse (142 item 6).
 - Resolution (2026-11-12, user): closed, no need to do. The 2026-09-20 problems (ghost domains, stale build copies) have not recurred since single-location builds and the `quit-app` guard; `fpdb.Mounted()` / `fpstate` answer what is mounted.
 

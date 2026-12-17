@@ -10,7 +10,7 @@ tags: [vm, testing, e2e, merge-gate]
 related: [123, 139]
 ---
 
-## Status (2026-11-09): done, merged to main (e757e429)
+## Status (2026-11-09): done, merged to main (205a1d75)
 
 Implemented, verified, merged (fast-forward; not pushed).
 
@@ -33,7 +33,7 @@ Implemented, verified, merged (fast-forward; not pushed).
 - Negative check: one build with the `--poll-now` loop emptied and a 1 h
   debounce, guest only. accept FAILed (nothing in the mount in 90 s),
   write-accept FAILed (no snapshot in 180 s). Main's code redeployed after.
-- Full gate on e757e429 deployed: `tools/e2e.sh --vm` (Go, Swift 172+91,
+- Full gate on 205a1d75 deployed: `tools/e2e.sh --vm` (Go, Swift 172+91,
   ACCEPT + WRITE-ACCEPT PASS), vm-ui-smoke PASS, vm-package-roundtrip PASS,
   vm-fixture, vm-health healthy.
 
@@ -43,7 +43,7 @@ Start here.
 
 **State:** not started. It is the last hole in the merge gate (runbook
 §10): every merge since 139 says "e2e live phases not run". 137 (merged
-dbb59055) removed the gate's other manual step, the stale test kopia
+170ea8a6) removed the gate's other manual step, the stale test kopia
 cache, so `make vm-fixture` / `vm-test-swift ARGS=--fixture` now need no
 cleanup and can be called freely from the new script.
 

@@ -69,7 +69,7 @@ Do 120 sub-prompt A steps 1-5 as written, with these updates:
 
 _(confirmed: test + commit; refuted: evidence; decision: proposal awaiting the user)_
 
-**Step 1: builder inventory (2026-11-09, base d250c64f).** Every Go `Item`
+**Step 1: builder inventory (2026-11-09, base 32e5df17).** Every Go `Item`
 comes from one of three builders:
 
 | Field | `itemFromRecord` (+`Live`) | `itemFromDirEntry` | `neverIndexSentinelItemFor` |
@@ -88,14 +88,14 @@ children, registered packages), create, modify, put-back, the change feed,
 capsresync and repo.open's root. The bare `itemFromRecord` is used only by
 `ItemFromRecord` for `cmd/fpstate`. No other builder exists.
 
-- **121 item 8 (UnderGit)**: **confirmed and fixed**, b2083d92.
+- **121 item 8 (UnderGit)**: **confirmed and fixed**, 0ac66f0a.
   `TestConsistencyRecordStatesEnumerateMatchesItemGet` failed before the fix
   on its fresh-store-from-commit phase, with only this difference:
   `.git/annex.mp4: dir.enumerate and item.get disagree: UnderGit: false ≠ true`.
   `itemFromDirEntry` now sets `UnderGit: s.underGitLive(parentID)`, the same
   call the record path makes. Passes after.
 - **I1 field by field (step 2)**: **confirmed to hold**, other than item 8.
-  `session/consistency_test.go` (b2083d92):
+  `session/consistency_test.go` (0ac66f0a):
   `TestConsistencyFixtureEnumerateMatchesItemGet` (whole P0 fixture: fresh
   store, second listing, reopen; all three walks equal) and
   `TestConsistencyRecordStatesEnumerateMatchesItemGet` (created file, dir and
@@ -104,32 +104,32 @@ capsresync and repo.open's root. The bare `itemFromRecord` is used only by
   fresh store from the commit). Every `Item` field matched, including Mode
   and Xattrs from the two decoders and the version after the commit.
 - **121 item 7 (dirty symlink with a Base)**: **refuted**, pinned by
-  `TestDirtySymlinkWithBaseIsUnreachable` (b2083d92): `UpdateContent` and
+  `TestDirtySymlinkWithBaseIsUnreachable` (0ac66f0a): `UpdateContent` and
   `item.modify` with contents both refuse a symlink, and the record stays
   clean with its target. The only other way to become dirty is reconcile,
   which needs a delta file named after the record, and only file content is
   ever written there. Reconcile doesn't check the type itself.
 - **Step 3, Swift through `Item`**: `EnumeratorTests.
-  testEnumeratedItemsMatchItemForOnFreshAndReopenedStore` (0be182f4) walks
+  testEnumeratedItemsMatchItemForOnFreshAndReopenedStore` (773b5947) walks
   the fixture through `DirectoryEnumerator` and compares every
   `NSFileProviderItem` property with `item(for:)`, on a fresh store and
   after a reopen. **Passes** (VM, guest macOS 27.2, 2026-11-09, both on
   the pre-fix and the fixed tree).
-- **VM runs** (`make vm-test-swift ARGS=--fixture`, deploy a7309f9d,
-  healthy): on 0be182f4's app sources, ext 174 tests, 1 failure, which is
+- **VM runs** (`make vm-test-swift ARGS=--fixture`, deploy cfaacc54,
+  healthy): on 773b5947's app sources, ext 174 tests, 1 failure, which is
   `testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`
   (ExtensionTests.swift:273, XCTAssertFalse failed); app 91 tests, 0
-  failures. On fca0588b: ext 175 tests, 0 failures (1 skip, the
+  failures. On 5bb70a4e: ext 175 tests, 0 failures (1 skip, the
   source-tree check); app 91 tests, 0 failures. `make vm-fixture` afterwards.
 - **121 item 12 (`makeItem` r/o fallback)**: **confirmed and fixed**,
-  fca0588b. `makeItem(ffi)` called `session()` a second time and answered
+  5bb70a4e. `makeItem(ffi)` called `session()` a second time and answered
   read-only when it threw. That happens when the cached session was dropped
   between the two calls (`invalidate`, `writerLost`, `reopenThroughWriter`
   run off `queue`) and the reopen fails. Since 135 that reopen can also wait
   ~30 s for the writer. capsMode records only the session's own mode, so a
   r/w item answered read-only was never re-reported. Failing test
   `ExtensionTests.testMakeItemKeepsTheSessionsModeWhenTheSessionCannotReopen`
-  (0be182f4). Fix: `makeItem(_:from:)` takes the session the item came from,
+  (773b5947). Fix: `makeItem(_:from:)` takes the session the item came from,
   at every call site (item(for:), fetch, partial fetch, create, modify, the
   directory enumerator, which now caches the session with its pages, and
   the working-set baseline/feed). `mapDeleteError` takes the refusing

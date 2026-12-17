@@ -16,11 +16,11 @@ related: [180, 179, 072, 182, 074]
 as a plain file modify (not a package modify), and each one `io.Copy`s the
 whole file into the delta area. Next: clone instead of copy, then debounce.
 
-**State.** Nothing started on 181. main is at the 182 merge (bfed5863)
-plus the 182 host note (b64ba2d7), not pushed. Branch `investigate-187`
-(8338647f) holds 187's repro and README note, not merged. Host runs
-Release 530631de (build 3704), code-identical to main for 182. Guest runs
-9e93d0c0 (fix-182), fixture fresh, `/Applications/T182Type.app`
+**State.** Nothing started on 181. main is at the 182 merge (2f45f60e)
+plus the 182 host note (e0250c81), not pushed. Branch `investigate-187`
+(1f39efbe) holds 187's repro and README note, not merged. Host runs
+Release 116d35e6 (build 3704), code-identical to main for 182. Guest runs
+80aa757e (fix-182), fixture fresh, `/Applications/T182Type.app`
 registered.
 
 **182 changes this issue, check it first.** Since 182 a `.utm` is
@@ -96,7 +96,7 @@ The user ran `virtual-machines/Debian 11 (Xfce).utm` from the r/w "software" dom
 - Guest: a ~4 GB image in KopiaTest, rewritten every 30 s for 10 minutes. One snapshot after the writes stop, not one every 5 minutes.
 - actionaudit over the window, and the full runbook §10 list before merging.
 
-## Update 2026-11-27: guest check (build 9e93d0c0)
+## Update 2026-11-27: guest check (build 80aa757e)
 
 Ran the first step from the restart notes. `KIND=vm PKGSRC=cli` prep
 (`t182cli/ThumbCLI.t182vm`, 1 GB `Data/disk.img`), materialized it with
@@ -143,7 +143,7 @@ snapshot time.
 Fixture state after the check: `t182cli/ThumbCLI.t182vm` is in KopiaTest
 with three extra snapshots. `make vm-fixture` resets it.
 
-## Update 2026-11-27: part 1 done (branch fix-181-clone, 7105acfe)
+## Update 2026-11-27: part 1 done (branch fix-181-clone, 4c3e12f5)
 
 `Store.writeContent` now `fclonefileat`s an `*os.File` source into the
 delta area and falls back to the copy when it can't clone (not a regular
@@ -156,7 +156,7 @@ by disabling the clone: both tests fail with "copied, not cloned").
 `go test -race ./...` passes (after `tools/rmrepo.sh && tools/mkrepo.sh`:
 the host fixture was half-built, with no `config`).
 
-Guest, same 3-minute loop on the deployed 7105acfe:
+Guest, same 3-minute loop on the deployed 4c3e12f5:
 - `modifyItem` 8–13 ms (was 900–1500 ms). The first took 345 ms,
   including the writer's launch.
 - Free space didn't drop 1 GB on the first modify (8396 → 8392 MB; before
@@ -223,9 +223,9 @@ disk). Each step also checks that the delta file is a clone, so the test
 covers the clone path. Checked by mutation: skipping the xattr store in
 item.create or in `importTree` fails both tests.
 
-## Update 2026-11-27: §10 gate PASS on d78fe2be
+## Update 2026-11-27: §10 gate PASS on b12b434f
 
-Guest build d78fe2be: `make test` PASS; `vm-test-swift ARGS=--fixture`
+Guest build b12b434f: `make test` PASS; `vm-test-swift ARGS=--fixture`
 (ext 224 tests, 1 skipped, 0 failures; app 104 tests, 0 failures);
 `vm-ui-smoke`, `vm-package-roundtrip`, `vm-e2e` (accept, write-accept)
 PASS; `vm-fixture` restored.
@@ -243,7 +243,7 @@ the mount's (e76f8c4f1ff4).
 
 ## Update 2026-11-27: merged and deployed to the host
 
-Merged into main as 1d18df45 (not pushed). Host Release 1d18df45
+Merged into main as fc8237e7 (not pushed). Host Release fc8237e7
 (build 3714) deployed with nothing mounted: notarization Accepted, and
 the DMG step failed on the known ambiguous Developer ID (harmless).
 ArchiveIntermediates records unregistered (count 0), and pluginkit
@@ -257,9 +257,9 @@ after shutdown, part 2 (200 MB / 10-min hold) isn't needed. Still
 avoid starting `macOS 2.utm` (56 GB, dataless) from the mount: the first
 read materializes all of it.
 
-## Update 2026-11-27: regression on the host, fixed (ef45b9b6)
+## Update 2026-11-27: regression on the host, fixed (663d4c19)
 
-The host's first Debian run on 1d18df45 failed every package modify of
+The host's first Debian run on fc8237e7 failed every package modify of
 `Debian 11 (Xfce).utm`: the sandboxed writer got EPERM removing
 `com.apple.quarantine` from a member's clone, and part 1 failed the whole
 write over it. `replacePackageContents` had already cleared the package,
@@ -268,12 +268,12 @@ Filed as 189 (a package replace isn't atomic). The local bundle was
 cloned to `~/kopiabrowser-181-backup/` first; the user said the run's
 changes needn't be kept.
 
-Fix (2e5233a2, merged ef45b9b6): the strip is best-effort, since
+Fix (0c1e2b2f, merged 663d4c19): the strip is best-effort, since
 snapshots and the op layer take xattrs from the record, not from the
 delta file. Tests fake the EPERM in the store and through a package
-modify. §10 gate PASS on 2e5233a2. actionaudit skipped: the only change
+modify. §10 gate PASS on 0c1e2b2f. actionaudit skipped: the only change
 is that an xattr removal failure no longer fails the write, and nothing
-on the guest's audit path removes xattrs that way. Host Release ef45b9b6 (build
+on the guest's audit path removes xattrs that way. Host Release 663d4c19 (build
 3718) deployed with nothing mounted (notarization Accepted, ArchiveIntermediates
 count 0, pluginkit → dist/export).
 
@@ -322,7 +322,7 @@ shutdown.
 
 ## Update 2026-11-28: part 2 done, merged, deployed with 189
 
-Branch fix-181-hold (936200f7), merged into main as ffec32b4. Design as
+Branch fix-181-hold (d3a29fd8), merged into main as c3f9a4a6. Design as
 in the Update above: a debounce snapshot holds a file of 200 MB or more,
 or a package whose files total that, while it was written less than
 10 minutes ago (`session/hold.go`). The overlay leaves a held item out
@@ -344,7 +344,7 @@ marking held tombstones captured, and no reschedule at close each fail a
 test (the last two only after tightening the tests: the first close test
 called doSnapshot directly, and ignored waitForEvent's result).
 
-Gate PASS on 936200f7 (`go test -race -timeout 30m ./...` 14 min,
+Gate PASS on d3a29fd8 (`go test -race -timeout 30m ./...` 14 min,
 `make test`, Swift, ui-smoke, package-roundtrip, e2e, fixture). Live on
 the guest: a 300 MB file and a small one written through the mount; the
 debounce snapshot a3c2fc67 has `small181.txt` and not `big181.bin`
@@ -354,13 +354,13 @@ Known limits: a held item renamed while held is absent from snapshots
 until its hold ends (its old placement is tombstoned); holds are in
 memory, so a writer restart releases them.
 
-Host Release ffec32b4 (build 3726), with 189, deployed with nothing
+Host Release c3f9a4a6 (build 3726), with 189, deployed with nothing
 mounted: notarization Accepted (DMG step failed on the known ambiguous
 Developer ID), ArchiveIntermediates count 0, pluginkit → dist/export.
 
 ## Closed 2026-11-28: host Debian run on build 3726
 
-Debian run from "software" on host Release ffec32b4 (build 3726), the
+Debian run from "software" on host Release c3f9a4a6 (build 3726), the
 VM's QEMU process holding the `.qcow2` and `efi_vars.fd` open from
 04:45:25 to 04:58:01:
 

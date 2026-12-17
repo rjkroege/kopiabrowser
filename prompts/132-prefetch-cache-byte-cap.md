@@ -18,7 +18,7 @@ call, 2026-11-07). The user reviewed and accepted the clone-into-Go
 change.
 
 Rebased onto main (after 130, 136, 135) before the merge: `0311183a` is
-now `007f4c14`, `8d95baba` is now `28035bed`. The VM results below name
+now `4da46e57`, `8d95baba` is now `2ab4b0cc`. The VM results below name
 the pre-rebase builds that ran. Two conflicts, both in
 `DomainSession.ensureMaterialized`: the `content.ensure` call goes
 through the session's own transport (135), and the choice to stage in
@@ -218,10 +218,10 @@ sparse). A recreated file would hand fileproviderd zeros. Now:
 - Not checked: the prefetch evict/evict-oversized stat counts. This build
   wrote no stats file under the media subdomain's state dir.
 
-## VM results after the rebase (2026-11-08, build `7afa4e8b6c53`)
+## VM results after the rebase (2026-11-08, build `9e58c4f31978`)
 
 Main with 130, 136 and 135 merged, plus 132 rebased on it.
-- `make vm-deploy`: the guest runs `7afa4e8b6c53`, the same as the host build.
+- `make vm-deploy`: the guest runs `9e58c4f31978`, the same as the host build.
 - Guest test cache (`$TMPDIR/kopiabrowser-test-container/kopia/cache`)
   cleared by hand, then `make vm-fixture`.
 - `make vm-test-swift ARGS=--fixture`: ext 170 tests (1 skipped), app 91,

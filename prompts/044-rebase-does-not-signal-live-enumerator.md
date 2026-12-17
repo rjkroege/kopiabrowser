@@ -88,7 +88,7 @@ live personal-data domain.
 
 ## Task — fixed in code 2026-08-15, live verification still outstanding
 
-Landed in `972fd8e3` ("gokopiafp+app: signal FileProvider's per-container
+Landed in `83c451bc` ("gokopiafp+app: signal FileProvider's per-container
 enumerator on rebase (issue 044)"):
 
 - `gokopiafp/rebase.go`: `Rebase` now computes and returns

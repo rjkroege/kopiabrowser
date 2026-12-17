@@ -14,7 +14,7 @@ related: [081, 120, 121, 122, 058, 124, 143, 144, 145]
 
 W1–W9 carried out (see "Results"). The decision this proposal had to make:
 measure from a clone of fileproviderd's own database, not `fileproviderctl
-dump`; the tool is built in 145. Gate on 3a54b3ba deployed to the guest:
+dump`; the tool is built in 145. Gate on a0d41cc3 deployed to the guest:
 `tools/e2e.sh --vm` (Go; Swift 172 (1 skipped) + 91; ACCEPT, WRITE-ACCEPT
 PASS), vm-ui-smoke PASS, vm-package-roundtrip PASS, vm-fixture, vm-health
 healthy. actionaudit not run: no write, snapshot or rebase path changed
@@ -232,7 +232,7 @@ Follow-up work is tracked in 145 (build `fpstate`, switch backlogserver),
 143 and 144 (bugs found here), and 081 (the Spotlight lead).
 
 Every experiment ran on the guest (macOS 27.2, 26B123), against the
-KopiaTest fixture, on the Debug build of `61d56b5a` plus this branch's
+KopiaTest fixture, on the Debug build of `207dd158` plus this branch's
 fault injection. The host was only read, in W8. Raw captures:
 `build/fpstate/<label>/` (not committed). The labels are the experiment
 numbers below.
@@ -809,9 +809,9 @@ supersedes this reference where they differ, e.g. `is_pending` 2,
   running the `GROUP BY is_pending` query every ~6 min and republishing a
   hand-maintained `reconciliation_backlog.html` Artifact; also the
   screen-lock flat-line explanation and the `12` finding.
-- `gokopiafp/cmd/backlogserver` (commits `e38bb245`, `5dd683c5`,
-  `ff74414a`, `00912088`, `1ae3a327`, `f53474fd`, `91455034`,
-  `75e4498e`) — standalone Go dashboard that replaced that loop. It polls
+- `gokopiafp/cmd/backlogserver` (commits `2dbd2e86`, `983220ae`,
+  `136460c7`, `bb888ddb`, `d47aa31f`, `ca58ace9`, `7aee73fc`,
+  `6e387af3`) — standalone Go dashboard that replaced that loop. It polls
   `reconciliation_table` `is_pending` counts via `sqlite3 -readonly`
   (`reconcile.go`), log-scale chart, paired with extension request rate,
   fileproviderd + extension CPU% via libproc (`cpustats.go`), cold-start

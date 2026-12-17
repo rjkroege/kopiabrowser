@@ -10,7 +10,7 @@ tags: [subpath, conflict, commit, logging, 091, 124, 126]
 related: [091, 124, 126, 162]
 ---
 
-## Seen live (host, Release 887b5a25, 2026-11-16)
+## Seen live (host, Release 3e1d7c6b, 2026-11-16)
 
 At 06:14:35 the lifestages Provider (pid 5477) logged:
 
@@ -102,7 +102,7 @@ and the other subpath tests pass.
 
 ## Merge gate (2026-11-23)
 
-Runbook §10 on guest build a89543f1: make test PASS; vm-test-swift
+Runbook §10 on guest build 7fafdffa: make test PASS; vm-test-swift
 --fixture PASS (ext 224, 1 skipped; app 104); vm-ui-smoke PASS;
 vm-package-roundtrip PASS (the first run refused with "KopiaWriter isn't
 running" right after vm-deploy, before anything had connected; it passed
@@ -114,7 +114,7 @@ no CONFLICT line after a sibling's commit.
 
 ## Restart notes (2026-11-23 evening)
 
-Deployed to host as Release c1bbbbfa (build 3692). The live check was
+Deployed to host as Release 2db2b9f9 (build 3692). The live check was
 started but not finished: the session stopped when the user switched
 networks. To finish it: mount two or more slices of /a, commit in one, and
 then in another. Watch with `/usr/bin/log stream --level info --style compact

@@ -12,7 +12,7 @@ tags: [tests, swift, enumerator, workingset, regression-test]
 ## Goal
 
 Either the change-feed paging behavior fixed by
-[[078-workingset-enumerate-changes-missing-pagination-crashes-large-reorg]] (commit `39fafba9`) works as the
+[[078-workingset-enumerate-changes-missing-pagination-crashes-large-reorg]] (commit `bf3b25d2`) works as the
 test claims, or the test is corrected — and in both cases the test passes,
 so it can guard the live-crash fix it was written for.
 
@@ -73,7 +73,7 @@ in Finder until a later poll), (b) is only test rot. Do not assume (b).
 - **Appears complete, 2026-11-03**: superseded by
   [[114-working-set-batch-size-test-fails]], a duplicate filed 2026-10-30
   (same test, same `EnumeratorTests.swift:448` failure) without reference to
-  094. 114 carried the fix in `08935791` ("fix(114): Swift tests commit to
+  094. 114 carried the fix in `037c9ed9` ("fix(114): Swift tests commit to
   private sources; fix the batch-size test"), status `done`. Status is
   `superseded` rather than `done` because no work was done under 094; the
   investigation, decision and commit all live in 114.
@@ -82,7 +82,7 @@ in Finder until a later poll), (b) is only test rot. Do not assume (b).
     local creates reach the working-set feed only when a snapshot commits
     them (by design, to keep fileproviderd traffic off the write path). 114
     reached this from the code and from 078's notes ("not confirmed
-    passing"), with no bisect and no run of `39fafba9`.
+    passing"), with no bisect and no run of `bf3b25d2`.
   - Fix (test only, no product change):
     `testWorkingSetEnumeratorEnumerateChangesHonorsSmallSuggestedBatchSize`
     now uses `TestDomainHarness.makePrivateSourceDomain()` and calls

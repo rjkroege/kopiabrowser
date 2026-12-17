@@ -131,7 +131,7 @@ whether the underlying tactic still worked on this OS version first — which
 
 ## Update 2026-11-12
 
-- Cause found and fixed in code: `opItemModify` lacked `opItemGet`'s `isNeverIndexSentinelID` short-circuit and answered not-found — fileproviderd's `update-item` on the sentinel. Fixed by 085 Bug 2 (eb79ba28, also `opItemDelete`); the resulting mtime-0001 modify loop fixed and live-verified by 119 (e14ac0a9).
-- `.snapshots` instance gone with 054 (8c00479d); sentinel answered only under a live `.git` since 164 decision 20 (3aaf2c57).
+- Cause found and fixed in code: `opItemModify` lacked `opItemGet`'s `isNeverIndexSentinelID` short-circuit and answered not-found — fileproviderd's `update-item` on the sentinel. Fixed by 085 Bug 2 (9fd042e5, also `opItemDelete`); the resulting mtime-0001 modify loop fixed and live-verified by 119 (02994556).
+- `.snapshots` instance gone with 054 (b6d154e7); sentinel answered only under a live `.git` since 164 decision 20 (10aa8284).
 - Not done: this issue's before/after throttled-`itemNotFound` count on production, and `skills-reconciliation-monitoring.md`'s "Known permanent floor" still describes `.snapshots`.
 - Resolution (2026-11-12, user): done without the production before/after count (the August baseline predates three code changes). `skills-reconciliation-monitoring.md` "Known permanent floor" updated: both old floor causes marked fixed; a lasting 🛑 on either is now a regression.

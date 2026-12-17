@@ -12,7 +12,7 @@ related: [047, 075, 088, 126, 142, 156, 181, 183, 188]
 
 ## Restart notes (2026-12-16)
 
-**State.** main ea3b79fa has the first version of 191: 1/2/5-minute retries,
+**State.** main 186452ab has the first version of 191: 1/2/5-minute retries,
 then giving up; network following; and the stall watch that parses
 kopia's retry log text. Host build 3799 runs it. Host check B still hangs
 on it (see History). Branch `fix-191-progress` implements the **current
@@ -161,7 +161,7 @@ that holds the repository.
   without restarting mDNSResponder). Expect slow, then the timeout
   failure, the 4-minute retry, and the stop and try-again buttons.
 
-### What stays from the first version (main a5c43ef4 / ea3b79fa)
+### What stays from the first version (main d070795d / 186452ab)
 
 - Network following:
   - The writer's `NWPathMonitor` sends `net.state`.
@@ -190,7 +190,7 @@ that holds the repository.
   10–15 min to fail. Each storage call took ~51 s of kopia and minio
   retries, and kopia carried on past them. The fix, `commitwatch.go`,
   cancelled after 3 min of kopia "before retrying" log lines (merged as
-  ea3b79fa).
+  186452ab).
 - 2026-12-16 host check B on build 3799 still hung. The writer was stuck
   in `getaddrinfo` → mDNSResponder, so kopia logged retries minutes
   apart and the log watch never fired. That led to the current plan,
@@ -200,7 +200,7 @@ that holds the repository.
 
 ### 2026-12-16: current plan implemented on fix-191-progress; VM gate run
 
-Branch `fix-191-progress` from main ea3b79fa; tip 23914b40 (plus this
+Branch `fix-191-progress` from main 186452ab; tip 09f5917b (plus this
 note). Not merged, host not redeployed.
 
 **Code.**
@@ -227,7 +227,7 @@ note). Not merged, host not redeployed.
 - README "Upload problems" rewritten. `tools/t191.sh` b/c rewritten:
   IPv6 blocked too, no mDNSResponder HUP.
 
-**Gate on 23914b40.**
+**Gate on 09f5917b.**
 - `make test`: ok. `go test -race ./session`: ok (764 s).
 - `vm-test-swift --fixture`: ext 232 (1 skipped), app 105, 0 failures.
 - `vm-ui-smoke`: PASS.
@@ -258,7 +258,7 @@ note). Not merged, host not redeployed.
   `TestStopEndsSlowAttemptAndHoldsEdits`, `TestProgressingAttemptNotCut`).
   The host check `tools/t191.sh b` / `c` covers it after deploy.
 
-### 2026-12-16: host build 3805 (a96bd695), t191 a and b
+### 2026-12-16: host build 3805 (56365b10), t191 a and b
 
 **A: PASS** (second run).
 - Edit at 08:43:29, offline 08:43:33. At 08:43:59: `snapshot.waiting
@@ -267,7 +267,7 @@ note). Not merged, host not redeployed.
   At 08:47:03: committed.
 - The first run's early exit was the script: its countdown's `(( left
   -= 5 ))` returns 1 at 0, and under `err_return` the stage ended (fixed
-  in c11cf626).
+  in b60c73b1).
 - The recorder's `networkUnavailable` column stayed unset while
   offline. It reads the plist file, which cfprefsd hadn't flushed. The
   banner is the check.
@@ -277,7 +277,7 @@ note). Not merged, host not redeployed.
   gave up in about 52 s. That's a hard error: failing, a retry at +4 min,
   then 30 min. It never got slow.
 - `block` now points the host at a root listener on loopback:443 that
-  accepts and never answers (c7e6ae28, 983a0e7c).
+  accepts and never answers (861ce4fb, 7f40e8f3).
 
 **B, second run.** Slow and cut work; the retry came late.
 - Edit at 09:04:20. Attempt at 09:04:50. Slow at 09:06:50 (2 min).
@@ -288,7 +288,7 @@ note). Not merged, host not redeployed.
   working-set enumeration whose `rebaseToLatest` was waiting for the
   slot. It got the slot at 09:10:50 and sat in `repo.Refresh` against the
   blocked host until the block came off.
-- Fix (73a73ad7): `watchRead` cuts a rebase's or poll's storage calls
+- Fix (ce0e9b75): `watchRead` cuts a rebase's or poll's storage calls
   after the stall threshold with no completed call. A retry is at most
   about 2 min late now. Moving those reads out of the slot is filed as
   195. t191 b waits 8 min for the retry.
@@ -297,17 +297,17 @@ note). Not merged, host not redeployed.
 
 C not run yet.
 
-### 2026-12-16: host build 3810 (c12cd50a), t191 b and c PASS
+### 2026-12-16: host build 3810 (6298fb7a), t191 b and c PASS
 
 - **B, first run.** The app was right: slow at 10:20:01, 200 s into
   the attempt. That is the fresh writer's default threshold,
   20 × 10 s; you said "limits are fine". The script missed the event:
   it matched only the Provider's `"state":"slow"`, and with the Provider
-  idle only the writer's `state=slow` line existed. Fixed in 4f2db21b.
+  idle only the writer's `state=slow` line existed. Fixed in 5fee4358.
 - **B PASS.**
   - Edit at 10:31:51. The commit started at 10:33:51 rather than at
     10:32:21, because a rebase holding the slot was cut at its 2-min
-    threshold (73a73ad7 working).
+    threshold (ce0e9b75 working).
   - Slow at 10:35:51 (+2 min). Cut at 10:39:51 ("upload made no
     progress", +6 min). Failing.
   - A rebase took the slot after the failure and was cut at 10:41:51.
