@@ -44,11 +44,23 @@ in the Tangled webapp."); `gokopiafp/go.mod` (module path and the kopia
 
 **Ask the user first (outward-facing; pushing publishes):**
 1. Private or public.
+
+public
+
 2. Keep Tangled as a second remote, or retire it.
+
+retire it after 
+
 3. Full history (kopia's included), or not. Recommended: keep it,
    plain repository (not a fork: `rjkroege/kopia` already is one).
+
+keep it all.
+
 4. Which branches to push (see the list above), and what to do with
    `readme-improvements`.
+
+push main.
+
 
 Then follow "Task" below: scan if public, `gh repo create`, add the
 remote, push, repoint `origin` (rename Tangled to `tangled` if kept),
@@ -115,3 +127,9 @@ fix README line 25, and record the result here as an Update section.
 - README names the new place to file bugs.
 - If public: the scan ran, and its findings were resolved or accepted by
   the user.
+
+# Additional Tasks
+
+- create a "release flow" tool that uses git-lfs to push the notarized version with
+release notes
+
