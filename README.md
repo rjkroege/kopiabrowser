@@ -22,7 +22,7 @@ Instead:
 
 - Write issues like the ones in `prompts` and submit as PRs and I'll make the AI do them
 if they seem sensible.
-- Or file bugs in the Tangled webapp.
+- Or file bugs in [GitHub Issues](https://github.com/rjkroege/kopiabrowser/issues).
 
 # Installation and Use
 Easiest way to get up and running:
