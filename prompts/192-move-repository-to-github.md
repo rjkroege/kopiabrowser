@@ -1,7 +1,7 @@
 ---
 id: 192
 title: "Move the repository's home to GitHub (github.com/rjkroege/kopiabrowser)"
-status: in-progress
+status: done
 priority: medium
 type: chore
 created: 2026-12-07
@@ -157,9 +157,10 @@ release notes
   at all six commits that changed the rewritten test files. Swift wasn't
   rebuilt, because nothing under `app/` changed.
 
-**Left to do**
+**Closed 2026-12-17.**
 
-1. Tangled: retire the repository there (user).
+1. Tangled: retired. The user asked Tangled to delete the old copies
+   (2026-12-17).
 
 **Release flow: done.** GitHub Releases, not git-lfs: `make release`, then
 `make publish-release NOTES=release-notes/<date>.md` (runbook, "Publishing to
