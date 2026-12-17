@@ -160,5 +160,8 @@ release notes
 **Left to do**
 
 1. Tangled: retire the repository there (user).
-2. Release flow (Additional Tasks). Suggested: GitHub Releases rather than
-   git-lfs. Then replace README's Google Drive download link.
+
+**Release flow: done.** GitHub Releases, not git-lfs: `make release`, then
+`make publish-release NOTES=release-notes/<date>.md` (runbook, "Publishing to
+GitHub"). First release: v1.0.3825 (`a8ec6415`), notarized. README links to
+`releases/latest`.
