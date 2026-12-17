@@ -48,7 +48,7 @@ TAGFLAG    := $(if $(KFPTAGS),-tags $(KFPTAGS),)
 GOEXTRA     ?=
 
 .PHONY: vm-start vm-stop vm-restart vm-health vm-ssh vm-build vm-deploy vm-make-repo vm-attach vm-fixture vm-ui-smoke vm-ui-picker-check vm-enable-extension vm-run vm-kopia vm-test-swift vm-package-roundtrip vm-e2e vm-merge126 vm-feedloss-check vm-partial-range vm-upload191
-.PHONY: release-preflight check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
+.PHONY: release-preflight publish-release check-entitlements quit-app libkopiafp smoke test test-cover cover test-swift test-swift-cover test-swift-html test-swift-app app release clean
 
 # Every xcodebuild invocation writes its products to app/build/<Config>, for
 # targets AND schemes. Without SYMROOT, `xcodebuild -scheme ... test` uses
@@ -154,6 +154,11 @@ else
 endif
 	./tools/package-release.sh "$(RELEASE_APP)" "$(DMG)" "$(SIGN)" "$(NOTARIZE)" "$(NOTARY_PROFILE)"
 	@echo "release: built revision $(REV) -> $(DMG)"
+
+# Publish the dmg `make release` built for HEAD as a GitHub Release
+# (tools/publish-release.sh): make publish-release NOTES=release-notes/<date>.md
+publish-release:
+	@./tools/publish-release.sh "$(NOTES)"
 
 release-preflight:
 	@SIGN=$(SIGN) NOTARIZE=$(NOTARIZE) NOTARY_PROFILE=$(NOTARY_PROFILE) ./tools/release-preflight.sh

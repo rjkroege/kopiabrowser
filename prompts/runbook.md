@@ -261,6 +261,20 @@ Every executable in the bundle (app, `Provider.appex`, `KopiaExtension.framework
 needs the hardened runtime and a secure timestamp or notarization rejects it;
 the export step normally handles that.
 
+**Publishing to GitHub** (prompts/192). Commit the release notes and push main
+first, since the dmg is named after the commit it was built from:
+
+```sh
+make release
+DRY_RUN=1 ./tools/publish-release.sh release-notes/<date>.md   # checks only
+make publish-release NOTES=release-notes/<date>.md
+```
+
+It refuses unless the dmg was built from GitHub's `main` and is notarized. It
+uploads a draft, downloads it again to compare checksums, then makes it public
+as `v1.0.<build number>`. README links to `releases/latest`, so it needs no
+change.
+
 **Which revision is running?** Every release build stamps
 `REV = git describe --always --dirty --abbrev=12` (`-dirty` for an unclean tree)
 and `BUILDNUM = git rev-list --count HEAD`:

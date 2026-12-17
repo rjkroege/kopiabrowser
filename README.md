@@ -27,7 +27,7 @@ if they seem sensible.
 # Installation and Use
 Easiest way to get up and running:
 
-- download latest [release](https://drive.google.com/file/d/1Nz1fRmyL8zmiDqfuat9AfyUXQS_gm1vI/view?usp=sharing)
+- download latest [release](https://github.com/rjkroege/kopiabrowser/releases/latest)
 - copy it to Applications. Should be signed etc.
 - get a Kopia repository token from somewhere else.
 - launch the KopiaBrowser
